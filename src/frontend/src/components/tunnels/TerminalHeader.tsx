@@ -193,10 +193,12 @@ export function TerminalHeader({
                             type="button"
                             onClick={() => navigator.clipboard.writeText(syncedPath)}
                             title={t("terminal.pathTitle", { path: syncedPath })}
-                            className="hidden min-w-0 flex-[0_1_14rem] items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground @7xl:flex"
+                            aria-label={t("terminal.pathTitle", { path: syncedPath })}
+                            className="hidden min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground md:flex @7xl:flex-[0_1_14rem]"
                         >
-                            <FolderOpen size={12} className="shrink-0" />
-                            <span className="truncate font-mono">{syncedPath}</span>
+                            <FolderOpen size={14} className="shrink-0" />
+                            {/* 窄的時候只剩圖示，還是能按。/ Only the icon when narrow; it still copies. */}
+                            <span className="hidden truncate font-mono @7xl:inline">{syncedPath}</span>
                         </button>
                     )}
                     <span className="ml-auto flex shrink-0 items-center gap-1 md:hidden">
@@ -213,7 +215,6 @@ export function TerminalHeader({
 
                 <div className="ml-auto hidden flex-wrap items-center justify-end gap-x-1.5 gap-y-2 md:flex">
                     <Segmented
-                        kind="tabs"
                         size="sm"
                         value={mainView === "browser" ? "browser" : "terminal"}
                         onChange={setMainView}

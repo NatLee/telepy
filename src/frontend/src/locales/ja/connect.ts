@@ -10,7 +10,7 @@ export const connect: Record<keyof typeof source, string> = {
     "connect.noTunnels": "デバイスがまだありません。先に追加してから、ここでターミナルを開いてください。",
     "connect.device": "デバイス",
     "connect.account": "デバイス上のアカウント",
-    "connect.noAccountHint": "このデバイスにあなたのアカウントがありません。所有者に頼むか、下から申請してください。",
+    "connect.noAccountHint": "このデバイスにあなたのアカウントがありません。所有者に許可を頼んでください。",
     "connect.jumpAccountHint": "中継に使うデバイスのアカウント。",
     "connect.linkShell": "シェルを開く",
     "connect.linkLan": "ローカルネットワーク、ポート {port}",

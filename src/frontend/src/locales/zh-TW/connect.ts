@@ -10,7 +10,7 @@ export const connect: Record<keyof typeof source, string> = {
     "connect.noTunnels": "還沒有裝置。先新增一台，再從這裡開它的終端機。",
     "connect.device": "裝置",
     "connect.account": "裝置上的帳號",
-    "connect.noAccountHint": "你在這台裝置上沒有帳號。請洽擁有者，或在下方申請。",
+    "connect.noAccountHint": "你在這台裝置上沒有帳號。請擁有者開放一個給你。",
     "connect.jumpAccountHint": "跳板那一跳用的裝置帳號。",
     "connect.linkShell": "開一個 shell",
     "connect.linkLan": "區網，埠 {port}",

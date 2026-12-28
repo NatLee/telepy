@@ -44,6 +44,7 @@ import { EMPTY_ZOOM, type ZoomInfo } from "@/hooks/useDesktopZoom";
 import { followsWindow, requestedSize } from "@/lib/desktopDisplay";
 import { viewNoteKey } from "@/components/remote/ConnectionBar";
 import { measureScreen } from "@/components/remote/ResolutionChain";
+import { useInertPage } from "@/hooks/useInertPage";
 import { useImmersive } from "@/hooks/useImmersive";
 import type { FlowContext } from "@/components/desktop/DesktopFlow";
 import { useDesktopPage } from "@/hooks/useDesktopPage";
@@ -108,6 +109,8 @@ function DesktopPageInner() {
     const { tunnels, loading, tunnel, host, form, phase, failure, session, connectedAt, endedNormally, address, stats, unstable, framebuffer, scale, screens, viewportId, customArea, selecting, ctrlAsCmd, pixelRatio, isRustDesk, probeState, rdSession, rdInfo, rdPassword, quality } = state;
     const viewerRef = useRef<DesktopViewerHandle | null>(null);
     const rdViewerRef = useRef<RustDeskViewerHandle | null>(null);
+    // 畫面蓋住整頁時，底下的頁面 Tab 走不到。/ While the picture covers the page, Tab cannot reach what is under it.
+    const pageRef = useRef<HTMLDivElement | null>(null);
     // 用 state 接：CoverHost 晚一拍才畫出這一塊，用 ref 的話連上那一刻的 effect 拿到的是 null，就不會捲。
     // Held in state: CoverHost draws this block one step later, so with a ref the effect on connecting found null and never scrolled.
     const [card, setCard] = useState<HTMLDivElement | null>(null);
@@ -121,11 +124,22 @@ function DesktopPageInner() {
     // 遠端複製的文字，綁在當時的 session 上（換 session 就不顯示）。/ Remote clipboard text, tied to its session.
     const [remoteClipState, setRemoteClipState] = useState<{ sid: string; text: string } | null>(null);
     const liveId = session?.session_id ?? rdSession?.session_id ?? null;
+    // 換了連線：還沒送出的文字不留給下一台，開著的對話框也關上（在 render 裡調整，不用 effect）。
+    // Another connection: text not sent yet is not kept for the next device, and an open dialog closes (adjusted during render).
+    const [draftFor, setDraftFor] = useState(liveId);
+    if (draftFor !== liveId) {
+        setDraftFor(liveId);
+        setPasteOpen(false);
+        setPasteText("");
+        setTypeOpen(false);
+        setTypeText("");
+    }
     const remoteClip = remoteClipState && liveId !== null && remoteClipState.sid === liveId ? remoteClipState.text : null;
     // 版面：頁面裡 / 佔滿瀏覽器視窗（蓋住側欄與頁首，工具列還在）/ 全螢幕（工具列收成頂端的連線列，畫面框 = 整個螢幕）。
     // The layout: in the page, filling the browser window (toolbar stays), or full screen (the toolbar becomes the
     // connection bar at the top edge, so the picture frame is the whole screen).
     const view = useImmersive(liveId !== null);
+    useInertPage(view.covering, pageRef);
     const frameBoxRef = useRef<HTMLDivElement | null>(null);
     // 觸控裝置：鍵盤鈕（點畫面不會叫出鍵盤）、指標 / 觸控模式（和遠端瀏覽器同一個選擇，留在這台裝置上）。
     // Touch devices: the keyboard button (a tap on the picture brings up no keyboard) and pointer / touch mode
@@ -243,6 +257,12 @@ function DesktopPageInner() {
     }), [flowPhase, flowFailure, rdNative, form.protocol, form.port, form.account, tunnel, host, clipboard, clipboardLimited, t, state.savedLogin, stats, session, rdSession, state.clipboard.limit, soundOn, muted, decoder, sound, fileTransfer, filesOpen, filesOpenNow, fileActivity]);
 
     const targetLabel = host ? `${hostName(host)} · ${address}` : t("desktop.targetDeviceShort", { address });
+    // 框選完（或取消）：框選層收走時焦點會掉在 body 上，還給畫面。/ After selecting an area (or giving up): the layer took the focus with it, so the picture gets it back.
+    const wasSelecting = useRef(false);
+    useEffect(() => {
+        if (wasSelecting.current && !selecting && !coarse) viewerRef.current?.focus();
+        wasSelecting.current = selecting;
+    }, [selecting, coarse]);
     const noteKey = viewNoteKey(view.kind, view.keysLocked);
     const barNote = noteKey ? t(noteKey) : null;
     // ⌘（Mac）或 Win：補充鍵列上那顆鍵的字。/ ⌘ for a Mac, Win otherwise: the label on the extra keys row.
@@ -382,7 +402,10 @@ function DesktopPageInner() {
     );
     const focusPicture = () => {
         // 觸控裝置上焦點 = 叫出鍵盤，不自己給。/ On touch devices focus means the keyboard, so it is not given back by itself.
-        if (!coarse) (viewerRef.current ?? rdViewerRef.current)?.focus();
+        const viewer = viewerRef.current ?? rdViewerRef.current;
+        if (coarse || !viewer) return false;
+        viewer.focus();
+        return true;
     };
     const sized = (size: { width: number; height: number }) => `${size.width}×${size.height}`;
     // 「設定」面板最上面：看哪個螢幕。VNC = 偵測到的 / 等分 / 自己框的；RustDesk = 對方回報的。
@@ -463,7 +486,7 @@ function DesktopPageInner() {
     );
 
     return (
-        <div className="animate-fade-in-up space-y-6">
+        <div ref={pageRef} className="animate-fade-in-up space-y-6">
             <PageHeader icon={<ScreenShare />} title={t("desktop.title")} description={t("desktop.description")} actions={!session && !rdSession && headerActions} />
 
             {session ? (

@@ -23,11 +23,11 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /* 卡片夠寬（56rem，看的是卡片不是視窗：側欄旁、字級放大時卡片比視窗窄得多）工具列才一行：目標名稱讓位（截斷），按鈕不換行。
- * 不夠寬就維持兩行，不然後面的按鈕（中斷連線）會被擠出卡片外。
+ * 不夠寬就維持兩行；一行模式也允許換行：真的放不下時寧可多一行，也不能把後面的按鈕（中斷連線）裁掉。
  * One row only when the card is wide enough (56rem — the card, not the window: beside the sidebar and at a large
- * display size the card is much narrower): the target name gives way (truncates) and buttons never wrap. Narrower
- * cards keep two rows, or the last buttons (Disconnect) would leave the card. */
-const BAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 @4xl:flex-nowrap @4xl:gap-x-1.5";
+ * display size the card is much narrower): the target name gives way (truncates). Narrower
+ * cards keep two rows, and even the one-row bar may wrap: a second row beats cutting off its last button (Disconnect). */
+const BAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 @4xl:gap-x-1.5";
 /** 全螢幕的連線列：一律可以換行、置中（字級放大時一行放不下，連線列又不能比螢幕寬）。
  * The connection bar in full screen: always free to wrap, centred (at a large display size one row doesn't fit, and the bar can't be wider than the screen). */
 const BAR_FULL = "flex flex-wrap items-center justify-center gap-x-1 gap-y-2 border-b border-border px-3 py-2 sm:gap-x-1.5";
@@ -71,6 +71,8 @@ interface Props {
 export function DesktopToolbar({ view, note, below, focusPicture, connected, selecting, name, detail, title, elapsedMs, stats, touchTools, coarse, onType, onCtrlAltDel, onPaste, sound, files, settings, onInfo, onEnd }: Props) {
     const { t } = useI18n();
     const off = !connected || selecting;
+    // 觸控裝置多兩顆按鈕，字要更寬才放。/ Touch devices have two more buttons, so the words need more room.
+    const words = coarse ? "hidden @min-[84rem]:inline" : TOOL_LABEL;
     const endButton = (className: string) => (
         <Button size="sm" variant="destructive" className={className} onClick={onEnd} title={t("desktop.disconnect")} aria-label={t("desktop.disconnect")}>
             <MonitorX size={15} /> <span className="hidden @sm:inline">{t("desktop.disconnect")}</span>
@@ -85,8 +87,8 @@ export function DesktopToolbar({ view, note, below, focusPicture, connected, sel
     const fullLabel = t(view.full ? "desktop.exitFullscreen" : "desktop.fullscreen");
     return (
         <ConnectionBar full={view.full} className={view.full ? BAR_FULL : BAR} note={note} onHidden={focusPicture} below={below}>
-            <div className="flex min-w-0 basis-full items-center gap-2 @4xl:flex-initial @4xl:basis-auto">
-                <SessionName dot={<StatusDot online={connected} />} name={name} detail={<span className={coarse ? "@4xl:hidden @min-[69rem]:inline" : undefined}>{detail}</span>} title={title} />
+            <div className="flex min-w-0 basis-full items-center gap-2 @4xl:max-w-[24rem] @4xl:flex-initial @4xl:basis-auto">
+                <SessionName dot={<StatusDot online={connected} />} name={name} detail={<span className={coarse ? "@4xl:hidden @min-[84rem]:inline" : undefined}>{detail}</span>} title={title} />
                 {elapsedMs !== null && <Chip mono className={ELAPSED}>{formatElapsed(elapsedMs / 1000)}</Chip>}
                 {endButton("ml-auto shrink-0 @4xl:hidden")}
             </div>
@@ -95,18 +97,18 @@ export function DesktopToolbar({ view, note, below, focusPicture, connected, sel
             {touchTools}
             {onPaste && (
                 <Button size="sm" variant="ghost" className={WIDE} onClick={onPaste} disabled={off} title={t("desktop.pasteTitle")} aria-label={t("desktop.paste")}>
-                    <ClipboardPaste size={15} /> <span className={TOOL_LABEL}>{t("desktop.paste")}</span>
+                    <ClipboardPaste size={15} /> <span className={words}>{t("desktop.paste")}</span>
                 </Button>
             )}
             {direct && (
                 <Button size="sm" variant="ghost" className={WIDE} onClick={onType} disabled={off} title={typeLabel} aria-label={typeLabel}>
-                    <TextCursorInput size={15} /> <span className={TOOL_LABEL}>{typeLabel}</span>
+                    <TextCursorInput size={15} /> <span className={words}>{typeLabel}</span>
                 </Button>
             )}
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                     <Button size="sm" variant="ghost" className={cn(TOOL, direct && "sm:hidden")} disabled={off} title={menuTitle} aria-label={menuTitle}>
-                        {coarse ? <MoreHorizontal size={15} /> : <Keyboard size={15} />} <span className={TOOL_LABEL}>{menuTitle}</span>
+                        {coarse ? <MoreHorizontal size={15} /> : <Keyboard size={15} />} <span className={words}>{menuTitle}</span>
                         <ChevronDown size={13} className="hidden text-muted-foreground sm:block" aria-hidden />
                     </Button>
                 </DropdownMenuTrigger>
@@ -148,20 +150,20 @@ export function DesktopToolbar({ view, note, below, focusPicture, connected, sel
             </DropdownMenu>
             {files && (
                 <Button size="sm" variant={files.open ? "secondary" : "ghost"} className={WIDE} onClick={files.toggle} disabled={!connected || !files.allowed} aria-pressed={files.open} aria-label={t("desktop.files.button")} title={files.allowed ? t("desktop.files.button") : t("desktop.files.err.disabled")}>
-                    <FolderOpen size={15} /> <span className={TOOL_LABEL}>{t("desktop.files.button")}</span>
+                    <FolderOpen size={15} /> <span className={words}>{t("desktop.files.button")}</span>
                 </Button>
             )}
             {sound}
             {settings}
             {view.mode === "fill" && (
                 <Button size="sm" variant="secondary" className={WIDE} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
-                    <Shrink size={15} /> <span className={TOOL_LABEL}>{t("desktop.display.fillExit")}</span>
+                    <Shrink size={15} /> <span className={words}>{t("desktop.display.fillExit")}</span>
                 </Button>
             )}
             <Button size="sm" variant="ghost" className={WIDE} onClick={onInfo} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
                 <Info size={15} />
             </Button>
-            <Button size="sm" variant={view.full ? "secondary" : "ghost"} className={WIDE} onClick={view.toggleFull} title={fullLabel} aria-label={fullLabel}>
+            <Button size="sm" variant={view.full ? "secondary" : "ghost"} className={view.full ? TOOL : WIDE} onClick={view.toggleFull} title={fullLabel} aria-label={fullLabel}>
                 {view.full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 {view.full && <span className="hidden sm:inline">{fullLabel}</span>}
             </Button>

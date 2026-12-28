@@ -9,7 +9,7 @@
  * window, the chain it comes from, HiDPI), keyboard, then what only the next connection takes (quality, clipboard, sound).
  * What applies now and what applies next time are kept apart. Shared by RDP / VNC and RustDesk; what a way lacks is null.
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Crop, Info, Minus, Plus, RefreshCw, Settings2, XCircle } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -65,8 +65,8 @@ interface Props {
     sound: boolean;
     view: Immersive;
     onOpen: () => void;
-    /** 關上後把焦點還給畫面。/ Gives the focus back to the picture on closing. */
-    focusPicture: () => void;
+    /** 關上後把焦點還給畫面；false = 沒有給（觸控裝置：焦點就是鍵盤），焦點留在「設定」按鈕。/ Gives the focus back to the picture on closing; false = it did not (touch: focus is the keyboard), so the Settings button keeps it. */
+    focusPicture: () => boolean;
     disabled?: boolean;
     className?: string;
 }
@@ -94,14 +94,16 @@ export function DesktopSettingsPanel({ state, actions, screen, info, commands, r
     const [open, setOpen] = useState(false);
     const [chain, setChain] = useState<ChainView | null>(null);
     const [why, setWhy] = useState(false);
+    const nextId = useId();
     // 「HiDPI 是什麼」放在面板外面（面板一關，裡面的東西就卸載了）。/ The HiDPI explanation lives outside the panel, which unmounts its content on closing.
     const [hidpiInfo, setHidpiInfo] = useState(false);
-    // 這次關上是要去別的地方（對話框、框選）：焦點不還給畫面。/ Closing to go somewhere else (a dialog, selecting an area): the picture does not take the focus.
-    const leaving = useRef(false);
+    // 關上後要去的地方（對話框、框選）：等焦點先回到畫面才打開，那個對話框關上時焦點才會回到畫面，而不是掉在 body 上。
+    // Where closing leads (a dialog, selecting an area). It opens once the focus is back on the picture, so that dialog in
+    // turn gives the focus back to the picture and not to nothing.
+    const next = useRef<(() => void) | null>(null);
     const leave = (then: () => void) => {
-        leaving.current = true;
+        next.current = then;
         setOpen(false);
-        then();
     };
     useEffect(() => {
         if (!open) return;
@@ -122,9 +124,11 @@ export function DesktopSettingsPanel({ state, actions, screen, info, commands, r
                     data-session-settings
                     className="w-[min(22rem,calc(100vw-1rem))] divide-y divide-border"
                     onCloseAutoFocus={(e) => {
-                        e.preventDefault();
-                        if (!leaving.current) focusPicture();
-                        leaving.current = false;
+                        if (focusPicture()) e.preventDefault();
+                        const then = next.current;
+                        next.current = null;
+                        // 輸入框的焦點是延後給的（InputSink.focus）。/ The input takes the focus a moment later (InputSink.focus).
+                        if (then) setTimeout(then, 60);
                     }}
                 >
                     {screen && (
@@ -220,11 +224,13 @@ export function DesktopSettingsPanel({ state, actions, screen, info, commands, r
                             <SwitchRow label={t("desktop.keyboard.ctrlAsCmd")} hint={t("desktop.keyboard.ctrlAsCmdHint")} checked={state.ctrlAsCmd} onChange={(on) => actions.setCtrlMode(on ? "on" : "off")} />
                         </div>
                     )}
-                    <div className={cn(GROUP, "bg-surface")}>
-                        <p className="text-xs text-muted-foreground">{t("desktop.settings.next")}</p>
+                    <div className={cn(GROUP, "bg-surface")} role="group" aria-labelledby={nextId}>
+                        <p id={nextId} className="text-xs text-muted-foreground">{t("desktop.settings.next")}</p>
                         {!rustdesk && <QualityField state={state} actions={actions} hint={false} />}
                         <ClipboardField state={state} actions={actions} rustdesk={rustdesk} hint={false} />
                         {sound && <SwitchRow label={t("desktop.field.sound")} checked={state.audio} onChange={actions.setAudio} />}
+                    </div>
+                    <div className="px-4 py-2">
                         <Button size="xs" variant="ghost" className="-mx-1.5" onClick={() => leave(() => openPreferences("desktop"))}>
                             <Settings2 /> {t("desktop.display.settings")}
                         </Button>

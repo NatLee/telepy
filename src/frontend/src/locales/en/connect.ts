@@ -9,7 +9,7 @@ export const connect = {
     "connect.noTunnels": "No device yet. Add one first, then open a terminal on it here.",
     "connect.device": "Device",
     "connect.account": "Account on the device",
-    "connect.noAccountHint": "You have no account on this device. Ask the owner, or request access below.",
+    "connect.noAccountHint": "You have no account on this device. Ask its owner to allow you one.",
     "connect.jumpAccountHint": "The device account used for the jump.",
     "connect.linkShell": "Opens a shell",
     "connect.linkLan": "Local network, port {port}",

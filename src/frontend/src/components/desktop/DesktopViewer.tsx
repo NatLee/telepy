@@ -670,7 +670,8 @@ function AreaSelector({ toFramebuffer, framebuffer, onDone }: {
         return { left: Math.min(ax, bx) - r.left, top: Math.min(ay, by) - r.top, width: Math.abs(bx - ax), height: Math.abs(by - ay) };
     };
     const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-        if (e.button !== 0) return;
+        // 按在「取消」上不是開始框選：抓住指標的話，按鈕收不到這一下。/ A press on Cancel starts no selection: capturing the pointer would keep the click from the button.
+        if (e.button !== 0 || (e.target as Element).closest("button")) return;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         startRef.current = { x: e.clientX, y: e.clientY };
@@ -713,7 +714,8 @@ function AreaSelector({ toFramebuffer, framebuffer, onDone }: {
                     style={{ left: box.left, top: box.top, width: box.width, height: box.height, boxShadow: "0 0 0 9999px rgba(0,0,0,0.45)" }}
                 />
             )}
-            <div className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 rounded-md bg-background/95 px-3 py-1.5 text-xs text-foreground shadow-pop">
+            {/* 放在下緣：全螢幕時上緣是連線列，會蓋住「取消」。/ At the bottom: in full screen the connection bar at the top would cover Cancel. */}
+            <div className="pointer-events-none absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-md bg-background/95 px-3 py-1.5 text-xs text-foreground shadow-pop">
                 <span>{t("desktop.screen.selectHint")}</span>
                 <Button size="xs" variant="outline" className="pointer-events-auto" onClick={() => onDone(null)}>{t("common.cancel")}</Button>
             </div>
