@@ -143,7 +143,7 @@ export function ConnectedAppDialog({ grantId, onClose, onRevoked }: ConnectedApp
                                     <p className="flex items-start gap-3">
                                         <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                                             <span className="text-foreground">{t(s.label)}</span>
-                                            {whereNote(s.scope) && <span className="text-xs text-muted-foreground">{t(whereNote(s.scope)!)}</span>}
+                                            {whereNote(s.scope, isCli) && <span className="text-xs text-muted-foreground">{t(whereNote(s.scope, isCli)!)}</span>}
                                         </span>
                                         <ScopeCode scope={s.scope} className="shrink-0" />
                                     </p>

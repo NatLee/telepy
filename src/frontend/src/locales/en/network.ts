@@ -280,7 +280,7 @@ export const network = {
     "network.configTitle": "ssh config",
     "network.configHint": "Add this below the {alias} block from the tunnel's SSH config (Tunnels → SSH config).",
     "network.configThen": "Then connect with {command}.",
-    "network.configDepends": "This block goes through {alias}. When that name changes (the tunnel is renamed, or you set a name prefix), copy this block again.",
+    "network.configDepends": "This block goes through {alias}, a name your ssh config has to have. When that name changes (the tunnel is renamed, or you set a name prefix), copy this block again.",
     "network.field.address": "Address",
     "network.field.hostname": "Hostname",
     "network.field.mac": "MAC",

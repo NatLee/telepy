@@ -56,7 +56,7 @@
 
 `tunnels:read` には、デバイスの背後にある LAN ホストの一覧も含まれます（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 
-`ssh`・`scp`・`sftp` に必要なのは `tunnels:read` だけです。Telepy は ssh config を渡すだけで、その先はシステムの OpenSSH があなたの個人用 SSH 鍵でゲートウェイ経由でログインします。接続前の確認（`telepy keys check` と同じもの）では、必要なときに Telepy 自身がデバイス上のそのアカウントの鍵ファイルを見に行きます。トークンが受け取るのは答えで、ファイルそのものではありません。
+`ssh`・`scp`・`sftp` に必要なのは `tunnels:read` だけです。Telepy は ssh config を渡すだけで、その先はシステムの OpenSSH があなたの個人用 SSH 鍵でゲートウェイ経由でログインします。接続前の確認（`telepy keys check` と同じもの）では、必要なときに Telepy 自身がデバイス上のそのアカウントの鍵ファイルを見に行きます。トークンが受け取るのは答えで、ファイルそのものではありません。Telepy が入れたはずの鍵がなくなっていれば、入れ直します。
 
 ### トークンでトンネルを共有する
 

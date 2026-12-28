@@ -281,7 +281,7 @@ export const network: Record<keyof typeof source, string> = {
     "network.configTitle": "ssh config",
     "network.configHint": "トンネルの SSH config（トンネル → SSH config）の {alias} ブロックの下に追加します。",
     "network.configThen": "その後 {command} で接続します。",
-    "network.configDepends": "このブロックは {alias} を経由します。その名前が変わったら（トンネルの名前を変えた、名前の接頭辞を設定した）、このブロックをもう一度コピーしてください。",
+    "network.configDepends": "このブロックは {alias} を経由するので、ssh の設定にこの名前が必要です。その名前が変わったら（トンネルの名前を変えた、名前の接頭辞を設定した）、このブロックをもう一度コピーしてください。",
     "network.field.address": "アドレス",
     "network.field.hostname": "ホスト名",
     "network.field.mac": "MAC",

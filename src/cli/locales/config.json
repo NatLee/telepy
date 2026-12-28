@@ -107,9 +107,9 @@
     "ja": "何も書き込んでいません：どの名前も {0} で使われています（{1}）。",
     "zh-TW": "什麼都沒寫入：每個名稱在 {0} 裡都已經被用了（{1}）。"
   },
-  "Point them at a name that exists (their ProxyJump or ProxyCommand line); a LAN host's block can be copied again from Telepy's Network page.": {
-    "ja": "それらを今ある名前に向け直してください（ProxyJump または ProxyCommand の行）。LAN ホストのブロックは Telepy の「ネットワーク」ページからもう一度コピーできます。",
-    "zh-TW": "請把它們改成現有的名稱（它們的 ProxyJump 或 ProxyCommand 那一行）；區網主機的區塊可以到 Telepy 的「網路拓撲」頁重新複製。"
+  "Point them at a name that exists (their ProxyJump or ProxyCommand line). A machine on a device's network needs no block at all: telepy ssh <tunnel>/<host>.": {
+    "ja": "それらを今ある名前に向け直してください（ProxyJump または ProxyCommand の行）。デバイスの先の LAN にあるマシンなら、ブロックはそもそもいりません：telepy ssh <tunnel>/<host>",
+    "zh-TW": "請把它們改成現有的名稱（它們的 ProxyJump 或 ProxyCommand 那一行）。裝置後面的區網主機其實不需要這一段：telepy ssh <tunnel>/<host>"
   },
   "Removed {0} from {shown}.": {
     "ja": "{shown} から {0} を削除しました。",
