@@ -27,17 +27,17 @@
     "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら、次を試してください：{1} ssh {target} --no-check",
     "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，可以試試：{1} ssh {target} --no-check"
   },
-  "  Fix: telepy keys add": {
-    "ja": "  対処：telepy keys add",
-    "zh-TW": "  解法：telepy keys add"
+  "  Fix: {add}": {
+    "ja": "  対処：{add}",
+    "zh-TW": "  解法：{add}"
   },
-  "  Fix: telepy keys add   (adds {0}.pub in your browser)": {
-    "ja": "  対処：telepy keys add   （ブラウザーで {0}.pub を追加します）",
-    "zh-TW": "  解法：telepy keys add   （在瀏覽器新增 {0}.pub）"
+  "  Fix: {add}   (adds {0}.pub in your browser)": {
+    "ja": "  対処：{add}   （ブラウザーで {0}.pub を追加します）",
+    "zh-TW": "  解法：{add}   （在瀏覽器新增 {0}.pub）"
   },
-  "  Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)": {
-    "ja": "  対処：telepy keys add   （ssh-keygen で ~/.ssh/id_ed25519 を作り、ブラウザーで追加します）",
-    "zh-TW": "  解法：telepy keys add   （用 ssh-keygen 建立 ~/.ssh/id_ed25519，再到瀏覽器新增它）"
+  "  Fix: {add}   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)": {
+    "ja": "  対処：{add}   （ssh-keygen で ~/.ssh/id_ed25519 を作り、ブラウザーで追加します）",
+    "zh-TW": "  解法：{add}   （用 ssh-keygen 建立 ~/.ssh/id_ed25519，再到瀏覽器新增它）"
   },
   "  Fix: {fix}   (puts it on the list; Telepy installs it within seconds)": {
     "ja": "  対処：{fix}   （リストに追加し、Telepy が数秒でインストールします）",
@@ -383,9 +383,9 @@
     "ja": "{t} では、先に Telepy の Web アプリで本人確認（step-up）が必要です。それまでゲートウェイは ssh を拒否します。",
     "zh-TW": "{t} 要你先在 Telepy 網頁上確認是你本人（step-up）；在那之前閘道會拒絕 ssh。"
   },
-  "{t} is offline right now, so there is nothing to connect to (telepy status {t}).": {
-    "ja": "{t} は今オフラインなので、接続先がありません（telepy status {t}）。",
-    "zh-TW": "{t} 現在離線，沒有東西可以連（telepy status {t}）。"
+  "{t} is offline right now, so there is nothing to connect to ({0}).": {
+    "ja": "{t} は今オフラインなので、接続先がありません（{0}）。",
+    "zh-TW": "{t} 現在離線，沒有東西可以連（{0}）。"
   },
   "{t} won't let your key {0} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.": {
     "ja": "{t} はキー {0} で {a} として入ることを許しません。{t} の {a} 用キーリストになく、そのアカウントの authorized_keys にもありません。",

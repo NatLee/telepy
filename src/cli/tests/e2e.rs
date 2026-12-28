@@ -773,7 +773,8 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     let o = telepy(h, &ssh).await;
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert!(o.stderr.contains("Telepy doesn't know any SSH key this computer offers") && o.stderr.contains(&fp), "{}", o.stderr);
-    assert!(o.stderr.contains("belongs to another computer") && o.stderr.contains("adds ~/.ssh/id_ed25519.pub"), "{}", o.stderr);
+    // 這次連線用 `-i` 指定了金鑰，說的就是登記那一把。/ This connection named its key with `-i`, so that one is to be registered.
+    assert!(o.stderr.contains("belongs to another computer") && o.stderr.contains(&format!("Fix: telepy keys add {key_arg}   (adds ~/.ssh/id_ed25519.pub")), "{}", o.stderr);
     let o = telepy(h, &["keys"]).await;
     assert!(o.stdout.contains("carol-laptop") && o.stdout.contains("None of these is on this computer"), "{}", o.stdout);
     let o = telepy(h, &["doctor"]).await;
@@ -817,7 +818,7 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     assert!(r.status.is_success(), "{}", r.text);
     let o = telepy(h, &ssh).await;
     assert_eq!(o.code, 1, "{}", o.stderr);
-    assert!(o.stderr.contains("box won't let your key \"carol-mac\"") && o.stderr.contains("telepy keys check box@pi --yes"), "{}", o.stderr);
+    assert!(o.stderr.contains("box won't let your key \"carol-mac\"") && o.stderr.contains(&format!("Fix: telepy keys add {key_arg} --device box@pi ")), "{}", o.stderr);
     assert!(!o.stderr.contains("Permission denied"), "{}", o.stderr);
 
     // 5) `keys check --yes`：一關一關列出，放上清單（只到 pi），等裝好。/ Hop by hop, placed (pi only), installed.

@@ -377,7 +377,8 @@ fn declined_key(t: &Target, fp: &str) -> String {
 
 /// `telepy ssh` 之前：Telepy 知道的部分都沒問題 = Ok；確定會失敗又沒修好 = [`Stopped`]（說明已印）。
 /// Before `telepy ssh`: Ok when nothing Telepy knows of is in the way; [`Stopped`] (explained) on a certain failure.
-pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[String]) -> Result<()> {
+/// `own_key` = 這次自己指定了金鑰。/ `own_key` = this connection named its key.
+pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[String], own_key: bool) -> Result<()> {
     if std::env::var_os("TELEPY_NO_KEY_CHECK").is_some() {
         return Ok(());
     }
@@ -394,7 +395,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
     let (mut agreed, mut said) = (Agreed::default(), false);
     for _round in 0..5 {
         if !agreed.to_all_of(&v) {
-            in_words(api, t, &v, &offered, &agreed, Ran::Connect).iter().for_each(|(_, x)| say(x));
+            in_words(api, t, &v, &offered, &agreed, Ran::Connect { own_key }).iter().for_each(|(_, x)| say(x));
             said = true;
         }
         let next = put_right(api, t, &offered, &v, &mut agreed, true)?;
@@ -427,7 +428,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
     let refused = left.iter().any(|p| keys::certain(p, &offered));
     let still_pending = !refused && left.iter().any(|p| p == "pending");
     if !said {
-        in_words(api, t, &v, &offered, &agreed, Ran::Connect).iter().filter(|(p, _)| !(still_pending && p == "pending")).for_each(|(_, x)| say(x));
+        in_words(api, t, &v, &offered, &agreed, Ran::Connect { own_key }).iter().filter(|(p, _)| !(still_pending && p == "pending")).for_each(|(_, x)| say(x));
     }
     if refused {
         return Err(Stopped.into());
