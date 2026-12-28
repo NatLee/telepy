@@ -588,7 +588,7 @@ Step 'CLI (Windows): keys check goes by the device''s key file as it is now' {
     Must ($n -eq '1') "the key is in the file $n time(s)"
     $after = & $others
     Must ($after -eq $before) "the other lines changed:`n$before`n---`n$after"
-    "installed; taken out by hand: said at once; written once the open file was free ($([regex]::Match("$waited", 'waited_ms=\d+').Value)), back $([int]$t.Elapsed.TotalSeconds) s after that, the other lines as they were"
+    "installed; taken out by hand: said at once; written once the open file was free ($([regex]::Match(("$waited" -replace '\x1b\[[0-9;]*m'), 'waited_ms=\d+').Value)), back $([int]$t.Elapsed.TotalSeconds) s after that, the other lines as they were"
 }
 
 # ══ 裝置後面的主機 / A machine behind the device ══════════════════════════════════════════════════════════════════════
