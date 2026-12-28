@@ -188,6 +188,7 @@ pub struct Machine {
     telepy_keys: Arc<Mutex<Vec<String>>>,
     holds: Arc<Holds>,
     dropped: Arc<AtomicUsize>,
+    in_use: Arc<Mutex<InUse>>,
 }
 
 /// 測試控制的「不回答開 session」（[`Machine::hold_session_opens`]）。russh 的 `ChannelOpenHandle` 一 drop 就自動拒絕，
@@ -251,6 +252,75 @@ impl Holds {
     }
 }
 
+/// 假的 Windows 裝置上，別的程式正開著的檔（[`Machine::files_in_use`]）。/ Files some program has open on the pretend Windows device ([`Machine::files_in_use`]).
+#[derive(Default)]
+struct InUse {
+    /// 每個檔要拒絕幾次，與已經拒絕了幾次。/ How often each file is to be refused, and has been.
+    times: usize,
+    refused: HashMap<String, usize>,
+    /// 那個程式存進檔案的內容（附加在後面，一次）。/ What that program saves into the file (appended, once).
+    saves: Option<String>,
+}
+
+impl InUse {
+    fn refuses(&mut self, path: &str) -> bool {
+        let refused = self.refused.entry(path.to_string()).or_default();
+        // 還沒有的檔沒有人開著。/ Nobody has a file open that isn't there yet.
+        if *refused >= self.times || !Path::new(path).exists() {
+            return false;
+        }
+        *refused += 1;
+        if let Some(text) = self.saves.take() {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+        }
+        true
+    }
+}
+
+/// 假的 Windows 裝置的 SFTP：一個封包一個封包轉給 sftp-server。正開著的檔（[`InUse`]）換不掉（`posix-rename`，回
+/// 「Permission denied」）、也打不開來寫（回「Failure」），跟 Win32-OpenSSH 一樣：它開來讀的檔，別人不能刪，開來寫的人也不准別人讀。
+/// SFTP on the pretend Windows device, passed on to sftp-server packet by packet. A file that is open ([`InUse`]) can't be
+/// replaced (`posix-rename`: "Permission denied") nor opened for writing ("Failure"), as with Win32-OpenSSH: what it has
+/// open for reading can't be deleted, and whoever opens a file for writing lets nobody read it.
+async fn sftp_as_windows(mut from: impl tokio::io::AsyncRead + Unpin, to: &mut tokio::process::ChildStdin, back: &tokio::sync::Mutex<impl tokio::io::AsyncWrite + Unpin>, in_use: &Mutex<InUse>) -> std::io::Result<()> {
+    const OPEN: u8 = 3;
+    const EXTENDED: u8 = 200;
+    const STATUS: u8 = 101;
+    loop {
+        let mut packet = vec![0; from.read_u32().await? as usize];
+        from.read_exact(&mut packet).await?;
+        // 種類（1 byte）、編號（4 bytes），之後是欄位；字串 = 長度加內容。/ The kind (1 byte), the id (4), then the fields; a string is its length and its bytes.
+        let number = |at: usize| packet.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
+        let string = |at: usize| -> Option<(&str, usize)> {
+            let end = at + 4 + number(at)? as usize;
+            Some((std::str::from_utf8(packet.get(at + 4..end)?).ok()?, end))
+        };
+        let writes = match packet.first() {
+            // 寫（0x02），而且不是「要新建一個」（0x20）。/ Writing (0x02), and not "create a new one" (0x20).
+            Some(&OPEN) => string(5).filter(|(_, next)| number(*next).is_some_and(|flags| flags & 0x22 == 0x02)).map(|(path, _)| path),
+            Some(&EXTENDED) => string(5).filter(|(name, _)| *name == "posix-rename@openssh.com").and_then(|(_, next)| string(next)).and_then(|(_, next)| string(next)).map(|(path, _)| path),
+            _ => None,
+        };
+        if writes.is_some_and(|path| in_use.lock().unwrap().refuses(path)) {
+            let (code, why) = if packet[0] == OPEN { (4u32, "Failure") } else { (3, "Permission denied") };
+            let mut answer = vec![STATUS];
+            answer.extend_from_slice(&packet[1..5]);
+            answer.extend_from_slice(&code.to_be_bytes());
+            for text in [why, ""] {
+                answer.extend_from_slice(&(text.len() as u32).to_be_bytes());
+                answer.extend_from_slice(text.as_bytes());
+            }
+            let mut back = back.lock().await;
+            back.write_u32(answer.len() as u32).await?;
+            back.write_all(&answer).await?;
+            continue;
+        }
+        to.write_u32(packet.len() as u32).await?;
+        to.write_all(&packet).await?;
+    }
+}
+
 /// 一條連線上開著的 session channel；連線斷了就 `gone`（晚到的確認不再算數）。
 /// The session channels open on one connection; `gone` once it dropped (a late confirmation no longer counts).
 #[derive(Default)]
@@ -260,6 +330,20 @@ struct ConnSessions {
 }
 
 impl Machine {
+    /// pretend_windows：每個檔接下來 `times` 次換掉它、打開來寫都被拒絕，像正被別的程式開著；`saves` = 那個程式這時存進檔案的
+    /// 內容。/ pretend_windows: the next `times` tries to replace a file or open it for writing are refused, each file by itself,
+    /// as when some program has it open; `saves` = what that program saves into the file meanwhile.
+    pub fn files_in_use(&self, times: usize, saves: Option<&str>) {
+        *self.in_use.lock().unwrap() = InUse { times, refused: HashMap::new(), saves: saves.map(str::to_string) };
+    }
+
+    /// 各個檔被拒絕了幾次（檔名）。/ How often each file was refused (by its name).
+    pub fn refused_in_use(&self) -> Vec<(String, usize)> {
+        let mut all: Vec<(String, usize)> = self.in_use.lock().unwrap().refused.iter().map(|(path, n)| (path.rsplit('/').next().unwrap_or_default().to_string(), *n)).filter(|(_, n)| *n > 0).collect();
+        all.sort();
+        all
+    }
+
     /// 接下來 `n` 個開 session 的請求不回答（不拒絕），直到 [`Machine::release_held`]。
     /// Leave the next `n` session opens unanswered (not refused) until [`Machine::release_held`].
     pub fn hold_session_opens(&self, n: usize) {
@@ -495,6 +579,7 @@ struct MachineState {
     open_sessions: Arc<AtomicUsize>,
     holds: Arc<Holds>,
     dropped: Arc<AtomicUsize>,
+    in_use: Arc<Mutex<InUse>>,
 }
 
 /// 一個 session channel 的 PTY 狀態（term + 視窗大小），`tty` 指令與 shell 的 `tty` 行會印出來。
@@ -927,19 +1012,30 @@ impl server::Handler for SshdHandler {
         // 帳號有自己的家目錄就從那裡開始（authorized_keys 測試用）。/ Per-account home when it exists.
         let own = self.m.home.join(self.user.clone().unwrap_or_default());
         let home = if self.user.is_some() && own.is_dir() { own } else { self.m.home.clone() };
+        let (windows, in_use) = (self.m.opts.pretend_windows, self.m.in_use.clone());
         tokio::spawn(async move {
             let Ok(mut child) = Command::new(bin).current_dir(&home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() else {
                 return;
             };
             let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-            let (mut r, mut w) = tokio::io::split(ch.into_stream());
-            let to_child = async move {
-                let _ = tokio::io::copy(&mut r, &mut stdin).await;
+            let (mut r, w) = tokio::io::split(ch.into_stream());
+            let w = tokio::sync::Mutex::new(w);
+            let to_child = async {
+                if windows {
+                    let _ = sftp_as_windows(r, &mut stdin, &w, &in_use).await;
+                } else {
+                    let _ = tokio::io::copy(&mut r, &mut stdin).await;
+                }
                 drop(stdin); // EOF → sftp-server exits
             };
-            let from_child = async move {
-                let _ = tokio::io::copy(&mut stdout, &mut w).await;
-                let _ = w.shutdown().await;
+            let from_child = async {
+                let mut part = vec![0; 32 * 1024];
+                while let Ok(n @ 1..) = stdout.read(&mut part).await {
+                    if w.lock().await.write_all(&part[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = w.lock().await.shutdown().await;
             };
             tokio::join!(to_child, from_child);
             let _ = child.wait().await;
@@ -1018,6 +1114,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
     let telepy_keys = Arc::new(Mutex::new(Vec::new()));
     let holds = Arc::new(Holds { pending: AtomicUsize::new(0), held: AtomicUsize::new(0), released: tokio::sync::watch::channel(0).0, direct_pending: AtomicUsize::new(0), direct_held: AtomicUsize::new(0), login_pending: Mutex::new(Vec::new()), login_held: AtomicUsize::new(0), login_released: tokio::sync::watch::channel(0).0 });
     let dropped = Arc::new(AtomicUsize::new(0));
+    let in_use = Arc::new(Mutex::new(InUse::default()));
     let state = Arc::new(MachineState {
         name: name.to_string(),
         accounts: accounts.iter().map(|(u, keys)| (u.to_string(), keys.iter().map(|k| (*k).clone()).collect())).collect(),
@@ -1034,6 +1131,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
         open_sessions: open_sessions.clone(),
         holds: holds.clone(),
         dropped: dropped.clone(),
+        in_use: in_use.clone(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1048,7 +1146,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
             });
         }
     });
-    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, execs, sftp_starts, open_sessions, telepy_keys, holds, dropped }
+    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, execs, sftp_starts, open_sessions, telepy_keys, holds, dropped, in_use }
 }
 
 // ------------------------------------------------------------------ lab

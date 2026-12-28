@@ -1072,7 +1072,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
     // UTF-16 or has a BOM: written back as UTF-8 without a BOM all the same, so sshd can read it.
     let new = plan.content.clone().or_else(|| file.needs_tidy().then(|| content.clone()));
     if let Some(new) = &new {
-        if let Err(e) = file.write(new).await {
+        if let Err(e) = file.write(&content, new).await {
             // 寫檔回報失敗，但不一定真的沒寫進去：重新開檔讀一次（同一個物件記著開檔時的狀態，不能用它）。確定不在檔案裡的，
             // 才把這次新記的拿掉；開不了、讀不到就留著紀錄——留著的金鑰之後還移得掉，沒紀錄的就永遠移不掉了。
             // The write reported a failure, which need not mean nothing was written: the file is opened and read afresh
@@ -1198,7 +1198,7 @@ async fn own_file_tidy(state: &AppState, dev: Device, platform: &platform::Platf
         // UTF-16 或帶 BOM：金鑰沒變也整理（降級之後 sshd 要讀它）。/ UTF-16 or a BOM: tidied even with the keys unchanged
         // (sshd reads it after a demotion).
         if let Some(new) = plan.content.clone().or_else(|| file.needs_tidy().then(|| content.clone())) {
-            file.write(&new).await?;
+            file.write(&content, &new).await?;
         }
         anyhow::Ok((file, plan.removed))
     };
@@ -1576,9 +1576,10 @@ async fn clean_unit(state: &AppState, dev: Device, platform: &platform::Platform
     remove.extend(own.map(str::to_string));
     remove.extend(stranded.iter().filter(|s| file.is_at(&s.file)).map(|s| s.key_bare.clone()));
     let rewrite = async {
-        let plan = authorized_keys::plan(&file.read().await?, &[], &remove, &BTreeSet::new());
+        let content = file.read().await?;
+        let plan = authorized_keys::plan(&content, &[], &remove, &BTreeSet::new());
         if let Some(new) = &plan.content {
-            file.write(new).await?;
+            file.write(&content, new).await?;
         }
         anyhow::Ok(plan.removed)
     };
