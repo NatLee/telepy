@@ -105,11 +105,9 @@ impl TestApp {
         if let Some(t) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
-        let req = match body {
-            Some(v) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())).unwrap(),
-            None => req.body(Body::empty()).unwrap(),
-        };
-        self.send(req).await
+        // 跟網頁的 `apiFetch` 一樣：每個請求都標 JSON，不帶內容的也標。/ As the web's `apiFetch`: every request is marked as JSON, one without a body too.
+        let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
+        self.send(req.header(header::CONTENT_TYPE, "application/json").body(body).unwrap()).await
     }
 
     /// 送任意請求（自訂 header / form body 用）。/ Send an arbitrary request (custom headers, form bodies).

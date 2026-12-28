@@ -97,17 +97,20 @@ export function sameBrowser(a: { tunnelId: number; deviceUser: string }, b: { tu
 }
 
 /**
+ * 在那台主機上開 shell：`telepy ssh <通道>[@帳號]/[登入@]<位址>[:port]`（系統的 ssh 經裝置過去，登入用你自己的金鑰或密碼）；
+ * null = 這樣寫不出來（[`lanShellTarget`]）。
+ * A shell on that host: the system's ssh through the device; you sign in with your own key or password. null = it can't
+ * be written so ([`lanShellTarget`]).
+ */
+export function shellCommand(tunnelName: string, deviceUser: string | null, address: string, port: number, login: string): string | null {
+    const target = lanShellTarget(deviceUser ? `${tunnelName}@${deviceUser}` : tunnelName, login, address, port);
+    return target && `telepy ssh ${target}`;
+}
+
+/**
  * 用自己的瀏覽器打開它：`telepy forward <通道>[@帳號] <位址>:<port> --open`（CLI 挑本機 port、跑 ssh -L、打開瀏覽器）。
  * Your own browser: the CLI picks a local port, runs ssh -L and opens the browser.
  */
-/**
- * 在那台主機上開 shell：`telepy ssh <通道>[@帳號]/[登入@]<位址>[:port]`（系統的 ssh 經裝置過去，登入用你自己的金鑰或密碼）。
- * A shell on that host: the system's ssh through the device; you sign in with your own key or password.
- */
-export function shellCommand(tunnelName: string, deviceUser: string | null, address: string, port: number, login: string): string {
-    return `telepy ssh ${lanShellTarget(deviceUser ? `${tunnelName}@${deviceUser}` : tunnelName, login, address, port)}`;
-}
-
 export function forwardCommand(tunnelName: string, deviceUser: string | null, address: string, port: number): string {
     const target = deviceUser ? `${tunnelName}@${deviceUser}` : tunnelName;
     const host = address.includes(":") ? `[${address}]` : address;

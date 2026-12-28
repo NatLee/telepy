@@ -63,6 +63,8 @@ export const oauth: Record<keyof typeof source, string> = {
     "oauth.scope.readOnly": "読み取りのみ",
     "oauth.scope.canChange": "変更可能",
     "oauth.where.telepy": "Telepy 内のみ",
+    "oauth.where.check": "Telepy 内。ssh の前にデバイスでキーを確認",
+    "oauth.where.clean": "Telepy 内と、デバイスの片付け",
     "oauth.where.shell": "デバイスでシェル",
     "oauth.where.sftp": "デバイスで SFTP",
     "oauth.where.scan": "デバイスからその LAN へ",

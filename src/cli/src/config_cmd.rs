@@ -518,7 +518,7 @@ fn say_left(left: &[(String, String)], written: bool) {
     let items = items.join(ts!(", "));
     // 寫了才是「拿掉了」；`--check` / `--print` 只是「會拿掉」。/ "Took away" only once written; `--check` / `--print` say "would".
     ui::say(ui::Mark::Warn, &if written { tr!("Your own hosts that still go through a name this took away were left as they are: {items}.") } else { tr!("Your own hosts that go through a name this would take away (they are left as they are): {items}.") });
-    ui::hint(ts!("Point them at a name that exists (their ProxyJump or ProxyCommand line); a LAN host's block can be copied again from Telepy's Network page."));
+    ui::hint(ts!("Point them at a name that exists (their ProxyJump or ProxyCommand line). A machine on a device's network needs no block at all: telepy ssh <tunnel>/<host>."));
 }
 
 /// `--json` 的 `left_jumping`：`[{host, through}]`。/ `left_jumping` in `--json`: `[{host, through}]`.

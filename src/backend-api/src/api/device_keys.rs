@@ -835,7 +835,7 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let mut removal_id = None;
     if !plan.remove.is_empty() {
         let (new, lines) = remove_key_lines(&content, &plan.remove);
-        file.write(&new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+        file.write(&content, &new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
         // 只有記在這個檔（或沒記檔案）的紀錄跟著走：記在別的檔的那份還在那個檔裡，紀錄拿掉就再也沒人移得掉。/ Only records
         // of this very file (or with no file) go: a record of another file still has its line there, and without the
         // record nothing could ever remove it.
@@ -921,7 +921,7 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let r = restore_lines(&content, &record.raw_lines());
     if let Some(new) = &r.content {
-        file.write(new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+        file.write(&content, new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
         tracing::info!(tunnel_id = t.id, account = %record.username, lines = r.restored, by = %me.username, "device keys: restored removed lines to authorized_keys");
         let audience = super::notify::tunnel_audience(&state, &t).await?;
         state.hub.notify_users(audience, &json!({ "action": "DEVICE-KEYS-UPDATED", "tunnel_id": t.id }));

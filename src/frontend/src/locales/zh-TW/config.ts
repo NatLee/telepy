@@ -268,10 +268,10 @@ export const config: Record<keyof typeof source, string> = {
     "config.bulk.behind": "讀不到照新選擇產生的指令。下面的是之前的選擇產生的，所以先不能用。",
     "config.bulk.retry": "再試一次",
 
-    "config.names.old.byHand": "手動貼上的區塊沒有 Telepy 的標記，這段指令不會動它們：請自己到檔案裡刪掉。",
+    "config.names.old.byHand": "貼上時沒帶 # >>> telepy 那幾行的區塊，看起來跟你自己寫的一樣，這段指令不會動它們：請自己到檔案裡刪掉。",
 
     "config.remove.others": "這些裝置還有用別的名稱寫的區塊（改過前綴、通道改過名、別的帳號）？這段指令會移除它們，並說出移除了哪些：",
-    "config.remove.through": "你自己的主機若還經過被移除的名稱（例如從「網路拓撲」頁貼的區網主機），指令不會動它們，但會說出是哪些，讓你知道哪些要改成現有的名稱。",
+    "config.remove.through": "你自己的主機若還經過被移除的名稱（例如從「網路拓撲」頁貼的區網主機），指令不會動它們，但會說出 ~/.ssh/config 和 ~/.ssh/telepy.conf 裡有哪些，讓你知道哪些要改成現有的名稱。",
 
     "config.names.rereading": "正在重新讀取設定…",
 };

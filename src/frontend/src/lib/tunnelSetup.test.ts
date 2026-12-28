@@ -33,8 +33,10 @@ test("windows: the whole file is read and written back as UTF-8 without a BOM", 
     assert.doesNotMatch(ps, /Add-Content/, "Add-Content appends in its own encoding");
 });
 
-// PowerShell：有 PWSH（pwsh 的路徑）時才跑。/ PowerShell: runs only with PWSH set to a pwsh binary.
+// PowerShell：有 PWSH（pwsh 的路徑，Windows 上是內建的 powershell.exe）時才跑。/ PowerShell: runs only with PWSH set to a
+// pwsh binary (on Windows, its own powershell.exe).
 const PWSH = process.env.PWSH;
+const ANY_SCRIPT = process.platform === "win32" ? ["-ExecutionPolicy", "Bypass"] : [];
 
 function runWith(existing: Buffer | null, after?: (file: string) => void): Buffer {
     const home = mkdtempSync(join(tmpdir(), "telepy-authorize-"));
@@ -48,7 +50,7 @@ function runWith(existing: Buffer | null, after?: (file: string) => void): Buffe
     const script = authorizeKeysCommand([B], "windows").replace("$env:USERPROFILE\\.ssh\\authorized_keys", file.replace(/\\/g, "/"));
     assert.notEqual(script, authorizeKeysCommand([B], "windows"), "the path was replaced");
     writeFileSync(join(home, "run.ps1"), script);
-    execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", join(home, "run.ps1")], { env: { ...process.env, HOME: home } });
+    execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", ...ANY_SCRIPT, "-File", join(home, "run.ps1")], { env: { ...process.env, HOME: home } });
     return readFileSync(file);
 }
 
@@ -102,7 +104,7 @@ test("windows one-time: a failed download never runs the file an earlier one lef
         writeFileSync(join(home, "telepy-tunnel-k7m2q9xd.ps1"), "Set-Content -LiteralPath 'ran' 'yes'\n");
         let failed = false;
         try {
-            execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: home, env: { ...process.env, HOME: home }, stdio: "pipe" });
+            execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", ...ANY_SCRIPT, "-Command", command], { cwd: home, env: { ...process.env, HOME: home }, stdio: "pipe" });
         } catch {
             failed = true;
         }

@@ -52,6 +52,37 @@ export function temporaryState(pending: UserPasswordState["pending"]): "none" | 
     return pending.expired ? "expired" : "live";
 }
 
+/**
+ * 設臨時密碼會發生的事，照說的順序（字典鍵；純函式）。要不要重設兩步驟，看現在有沒有，也看上一次移除之後還欠著沒有：
+ * 後端不會因為再設一組密碼就免了（`db::passwords` `set_pending_on`）。
+ * What setting a temporary password does, in the order it is said (dictionary keys; pure). Whether two-step sign-in has
+ * to be set up again goes by having it now, and by still owing it from the last time it was removed: the backend doesn't
+ * waive that because another password is set (`db::passwords` `set_pending_on`).
+ */
+export function temporaryHappens(state: Pick<UserPasswordState, "second_factor" | "pending" | "link">): TranslationKey[] {
+    const again = state.second_factor || state.pending.factor;
+    const happens: (TranslationKey | false)[] = [
+        state.second_factor && "password.temp.whatFactors",
+        "password.temp.whatSignedOut",
+        !!state.link && "password.temp.whatLink",
+        again ? "password.temp.whatNextBoth" : "password.temp.whatNext",
+        "password.temp.whatExpires",
+        again ? "password.temp.whatTokensBoth" : "password.temp.whatTokens",
+    ];
+    return happens.filter((key): key is TranslationKey => !!key);
+}
+
+/**
+ * 還沒用掉的重設連結現在的情形（純函式）：沒有 / 能用 / 等著。提供者關著時發的連結，提供者又開了就先不能用，再關掉又能用：
+ * 所以它一直看得到，也作廢得了。
+ * Where an unused reset link stands (pure): none, usable, or waiting. One sent while the provider was off can't be used
+ * once that provider is on again, and works again when it is off: so it stays in sight, and can be cancelled.
+ */
+export function linkStanding(state: Pick<UserPasswordState, "link" | "managed_by">): "none" | "live" | "waits" {
+    if (!state.link) return "none";
+    return state.managed_by ? "waits" : "live";
+}
+
 /** 給人的完整網址：後端知道 PUBLIC_URL 就用它，否則用這個瀏覽器的網址。/ The full URL: PUBLIC_URL when known, else this origin. */
 export function linkUrl(link: Pick<IssuedLink, "url" | "path">, origin: string): string {
     return link.url ?? `${origin.replace(/\/+$/, "")}${link.path}`;

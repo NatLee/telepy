@@ -62,6 +62,18 @@ pub fn split_lan(raw: &str) -> (String, Option<LanSide>) {
     (device.to_string(), Some(side))
 }
 
+/// 打一台主機的標籤，指令讀得回那個標籤嗎：是 IP 位址的會讀成那個位址，只有數字的先讀成編號。讀不回來的，Tab 改補位址。
+/// Whether a host's label, typed, is read as that label: one that is an IP address is read as that address, and digits
+/// alone as an id first. Tab offers the address instead of one that isn't.
+pub(crate) fn reads_as_a_label(label: &str) -> bool {
+    label.parse::<std::net::IpAddr>().is_err() && !digits_alone(label)
+}
+
+/// 只有數字：主機的編號（清單的 ID 欄）。/ Digits alone: a host's id (the ID column of the list).
+pub(crate) fn digits_alone(typed: &str) -> bool {
+    !typed.is_empty() && typed.chars().all(|c| c.is_ascii_digit())
+}
+
 /// `telepy ssh` 的目標：裝置本身、裝置後面要選的一台（`box/`）、或說好的那一台。
 /// What `telepy ssh` is pointed at: the device itself, a host behind it still to be picked (`box/`), or a named one.
 #[derive(Debug, Clone, PartialEq, Eq)]

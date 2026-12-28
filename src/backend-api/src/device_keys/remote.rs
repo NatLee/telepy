@@ -15,6 +15,10 @@
 //! A Windows administrator's keys live in the shared admin file, whose ACL must be exactly Administrators + SYSTEM;
 //! a tmp-file + rename would hand it the tmp file's owner / inherited ACL, so that file is rewritten **in place**
 //! (open → write → truncate), keeping identity, owner and ACL. A mid-write disconnect can leave mixed content there.
+//!
+//! Windows 上正被別的程式開著的檔換不掉、也打不開來寫，連 Telepy 自己正在看它時都算：隔一下再試（[`IN_USE`]）。
+//! On Windows a file that some program has open, Telepy's own look at it included, can be neither replaced nor opened
+//! for writing: it is tried again shortly after ([`IN_USE`]).
 
 use std::time::{Duration, Instant};
 
@@ -36,6 +40,10 @@ const POSIX_RENAME: &str = "posix-rename@openssh.com";
 const MAX_SIZE: u64 = 1024 * 1024;
 const CHUNK: usize = 32 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
+/// Windows 上的檔正被別的程式開著時，每次再試之前等多久（合計 2.5 秒）。開著多半只有一下子：sshd 在檢查別人的登入，或 Telepy
+/// 自己正在看它。/ How long to wait before each new try while some program has the file open on Windows (2.5 s in all).
+/// Mostly that is for a moment: sshd checking somebody's login, or Telepy itself looking at it.
+const IN_USE: [Duration; 5] = [Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(400), Duration::from_millis(800), Duration::from_millis(1000)];
 
 /// 怎麼碰到檔案：SFTP（連線池的 channel），或每次開一個 exec channel 跑 `sh -c`。
 /// How the file is reached: SFTP on a pooled channel, or one exec channel per operation.
@@ -58,6 +66,8 @@ pub struct AuthorizedKeysFile {
     mode: Option<u32>,
     /// Windows 管理員檔：就地改寫，不用暫存檔 + rename。/ The Windows admin file: rewritten in place.
     in_place: bool,
+    /// 裝置是 Windows：開著的檔換不掉（[`Self::once_free`]）。/ The device is Windows: a file that is open can't be replaced ([`Self::once_free`]).
+    windows: bool,
     /// 不記快照：面板顯示的是這個帳號平常讀的那個檔，順手開的別的檔（管理員自己的 `authorized_keys`）不能蓋掉它。
     /// No snapshot: the panel shows the file the account normally reads, and another file opened on the side (an
     /// administrator's own `authorized_keys`) must not replace it.
@@ -74,6 +84,14 @@ pub struct AuthorizedKeysFile {
 
 fn is_status(e: &SftpError, code: StatusCode) -> bool {
     matches!(e, SftpError::Status(s) if s.status_code == code)
+}
+
+/// 這次被拒絕，會不會是有人正開著那個檔：換掉它時 Windows 說 Permission denied；打開來寫是「共用違規」，Win32-OpenSSH 沒有對應的
+/// 說法，只回 Failure。真的沒有權限時也是同樣的回答，所以只再試幾次。/ Whether this refusal may be somebody having the file
+/// open: replacing it is "Permission denied" on Windows; opening it for writing is a sharing violation, which
+/// Win32-OpenSSH has no word for but "Failure". Having no rights to it reads the same, so it is tried only a few times more.
+fn maybe_in_use(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref(), Some(SftpError::Status(s)) if matches!(s.status_code, StatusCode::PermissionDenied | StatusCode::Failure))
 }
 
 /// 這個路徑實際在哪裡（跟著符號連結走）；問不到就是 None。/ Where this path really is (symlinks followed); None when the
@@ -228,7 +246,7 @@ impl AuthorizedKeysFile {
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => {
                 let path = format!("{ssh_dir}/{file_name}");
                 let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, found_by: path.clone(), path, mode: None, in_place, quiet: false, no_other, since, tidy: Default::default() });
+                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, found_by: path.clone(), path, mode: None, in_place, windows: platform.windows, quiet: false, no_other, since, tidy: Default::default() });
             }
             Err(e) => return Err(e).with_context(|| format!("stat {ssh_dir}")),
         }
@@ -249,7 +267,7 @@ impl AuthorizedKeysFile {
         };
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or(ssh_dir);
         let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, found_by: link, mode, in_place, quiet: false, no_other, since, tidy: Default::default() })
+        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, found_by: link, mode, in_place, windows: platform.windows, quiet: false, no_other, since, tidy: Default::default() })
     }
 
     /// 沒有 SFTP：`locate` 決定的檔案（決定不了 = [`LOCATE_SCRIPT`] 的預設）。/ No SFTP: the file `locate` chose
@@ -259,7 +277,7 @@ impl AuthorizedKeysFile {
         let out = Self::exec_in(state, dev, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
         let (path, exists) = parse_locate(&out).context("locate authorized_keys over exec: unexpected answer")?;
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| "/".into());
-        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, found_by: path.clone(), path, mode: exists.then_some(0o600), in_place: false, quiet: false, no_other, since, tidy: Default::default() })
+        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, found_by: path.clone(), path, mode: exists.then_some(0o600), in_place: false, windows: false, quiet: false, no_other, since, tidy: Default::default() })
     }
 
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
@@ -377,10 +395,14 @@ impl AuthorizedKeysFile {
         (!self.in_place && (self.via_exec() || !self.path.ends_with("/.ssh/authorized_keys"))).then(|| self.path.clone())
     }
 
-    /// 原子取代整個檔案（保留原本的權限；新檔 0600）。Windows 管理員檔則就地改寫（見模組說明）。
-    pub async fn write(&self, content: &str) -> anyhow::Result<()> {
+    /// 原子取代整個檔案（保留原本的權限；新檔 0600）。Windows 管理員檔則就地改寫（見模組說明）。`read` = 用這個物件讀到、
+    /// `content` 照著它改出來的內容：要等檔案有空時，先確定它還是那樣（[`Self::once_free`]）。
+    /// Replaces the whole file atomically (its mode kept; a new one is 0600), the Windows admin file in place (see the
+    /// module's notes). `read` = what was read through this object and `content` was made from: when it has to wait for
+    /// the file to be free, that is what the file must still hold ([`Self::once_free`]).
+    pub async fn write(&self, read: &str, content: &str) -> anyhow::Result<()> {
         if self.in_place {
-            return self.write_in_place(content).await;
+            return self.write_in_place(read, content).await;
         }
         let tmp = format!("{}/.authorized_keys.telepy-{:016x}", self.dir, rand::random::<u64>());
         let (sftp, posix_rename) = match &self.backend {
@@ -413,7 +435,7 @@ impl AuthorizedKeysFile {
         let renamed = match (written, closed) {
             (Err(e), _) => Err(e),
             (_, Err(e)) => Err(anyhow::Error::from(e).context("close authorized_keys")),
-            _ => self.replace(sftp, posix_rename, &tmp).await,
+            _ => self.replace(sftp, posix_rename, &tmp, read).await,
         };
         match &renamed {
             Ok(()) => {
@@ -428,9 +450,10 @@ impl AuthorizedKeysFile {
 
     /// 就地改寫：開檔（不截短）→ 從頭寫新內容 → 截短到新長度。擁有者與 ACL 不變。
     /// In place: open without truncating, write from offset 0, then truncate to the new length. Owner and ACL stay.
-    async fn write_in_place(&self, content: &str) -> anyhow::Result<()> {
+    async fn write_in_place(&self, read: &str, content: &str) -> anyhow::Result<()> {
         let Backend::Sftp { sftp, .. } = &self.backend else { bail!("the Windows administrator key file needs SFTP") };
-        let handle = sftp.open(self.path.as_str(), OpenFlags::WRITE | OpenFlags::CREATE, FileAttributes::empty()).await.with_context(|| format!("open {} for writing", self.path))?.handle;
+        let open = || async { sftp.open(self.path.as_str(), OpenFlags::WRITE | OpenFlags::CREATE, FileAttributes::empty()).await.with_context(|| format!("open {} for writing", self.path)) };
+        let handle = self.once_free(read, open).await?.handle;
         let written = async {
             for (i, chunk) in content.as_bytes().chunks(CHUNK).enumerate() {
                 sftp.write(handle.as_str(), i.saturating_mul(CHUNK) as u64, chunk.to_vec()).await.context("write administrators_authorized_keys")?;
@@ -447,7 +470,40 @@ impl AuthorizedKeysFile {
         Ok(())
     }
 
-    async fn replace(&self, sftp: &RawSftpSession, posix_rename: bool, tmp: &str) -> anyhow::Result<()> {
+    /// 換掉檔案、或打開來寫的那一步。Windows 上被拒絕、可能是有人正開著它，就等一下再試（[`IN_USE`]）；每次再試之前重讀一遍：
+    /// 跟 `read` 不一樣，就是等的時候有人存了檔，不拿之前改好的蓋過去。別的系統上，被拒絕就是被拒絕。
+    /// The step that replaces the file, or opens it for writing. Refused on Windows, perhaps because somebody has it
+    /// open, it is tried again a little later ([`IN_USE`]), and read once more before each try: other than `read`, it was
+    /// saved by somebody meanwhile and isn't overwritten with what was made from the old content. On any other system a
+    /// refusal is a refusal.
+    async fn once_free<T, F: std::future::Future<Output = anyhow::Result<T>>>(&self, read: &str, step: impl Fn() -> F) -> anyhow::Result<T> {
+        let mut refused = match step().await {
+            Err(e) if self.windows && self.exists() && maybe_in_use(&e) => e,
+            done => return done,
+        };
+        let began = Instant::now();
+        for wait in IN_USE {
+            tokio::time::sleep(wait).await;
+            match self.read().await {
+                Ok(now) if now != read => bail!("{} changed while Telepy was waiting to write it, so nothing was written", self.path),
+                Ok(_) => {}
+                // 連讀都不行：還在用。/ It can't even be read: still in use.
+                Err(_) => continue,
+            }
+            match step().await {
+                Err(e) if maybe_in_use(&e) => refused = e,
+                done => {
+                    if done.is_ok() {
+                        tracing::info!(tunnel_id = self.dev.tunnel_id, account = %self.account, waited_ms = began.elapsed().as_millis() as u64, "device keys: the key file was in use on the device; written once it was free");
+                    }
+                    return done;
+                }
+            }
+        }
+        Err(refused)
+    }
+
+    async fn replace(&self, sftp: &RawSftpSession, posix_rename: bool, tmp: &str, read: &str) -> anyhow::Result<()> {
         // 權限：umask 可能吃掉 open 時給的 mode，補一次。/ umask may have masked the requested mode.
         let attrs = FileAttributes { permissions: Some(self.mode.unwrap_or(0o600)), ..FileAttributes::empty() };
         let _ = sftp.setstat(tmp, attrs).await;
@@ -455,11 +511,16 @@ impl AuthorizedKeysFile {
             let mut data = Vec::new();
             ssh_string(&mut data, tmp);
             ssh_string(&mut data, &self.path);
-            match sftp.extended(POSIX_RENAME, data).await.context("posix-rename authorized_keys")? {
-                Packet::Status(s) if s.status_code == StatusCode::Ok => Ok(()),
-                Packet::Status(s) => bail!("posix-rename authorized_keys: {}: {}", s.status_code, s.error_message),
-                _ => bail!("posix-rename authorized_keys: unexpected reply"),
-            }
+            let rename = || async {
+                match sftp.extended(POSIX_RENAME, data.clone()).await {
+                    Ok(Packet::Status(s)) if s.status_code == StatusCode::Ok => Ok(()),
+                    Ok(Packet::Status(s)) => Err(SftpError::Status(s)),
+                    Ok(_) => Err(SftpError::UnexpectedPacket),
+                    Err(e) => Err(e),
+                }
+                .context("posix-rename authorized_keys")
+            };
+            self.once_free(read, rename).await
         } else {
             // 只有在目標不存在時才會走到這裡（見 write）。/ Only reached when the target does not exist.
             sftp.rename(tmp, self.path.as_str()).await.context("rename authorized_keys")?;

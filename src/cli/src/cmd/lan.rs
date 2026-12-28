@@ -10,9 +10,17 @@ pub(crate) fn find_host<'a>(hosts: &'a [Value], raw: &str) -> Option<&'a Value> 
     hosts.iter().find(|h| h["id"].as_i64().map(|i| i.to_string()).as_deref() == Some(raw)).or_else(|| host_called(hosts, raw))
 }
 
-/// 位址或標籤 → 主機。/ A host by address or label.
+/// 位址或標籤 → 主機。打的是 IP 位址就是那個位址，不會是剛好用它當標籤的另一台。/ A host by address or label. An IP address typed is that address, never another host that happens to be labelled so.
 fn host_called<'a>(hosts: &'a [Value], raw: &str) -> Option<&'a Value> {
+    if let Ok(ip) = raw.parse() {
+        return host_at(hosts, ip);
+    }
     hosts.iter().find(|h| s(h, "address") == raw).or_else(|| target::called(hosts, |h| s(h, "label"), raw))
+}
+
+/// 位址是這個 IP 的那一台，不管怎麼寫（`fd00::1` = `FD00:0::1`）。/ The host at this IP address, however it is spelled (`fd00::1` = `FD00:0::1`).
+fn host_at(hosts: &[Value], ip: std::net::IpAddr) -> Option<&Value> {
+    hosts.iter().find(|h| s(h, "address").parse() == Ok(ip))
 }
 
 /// 選單上寫的名稱：標籤，沒有就是掃描到的主機名稱，再沒有就是位址。/ The name the menus show: the label, else the host name a scan found, else the address.
@@ -633,21 +641,27 @@ pub(crate) enum SshHost<'a> {
     Address(String),
 }
 
-/// 打的字是哪一台，絕不用猜的：一字不差的位址；標籤（一字不差的先，再看只差大小寫的）；沒有標籤的主機在表上寫的名稱。
-/// 同一層有兩台 → 說是哪幾台。都不是：IP 位址照打的用（還沒掃到的機器）；只有數字的是主機編號，沒有那個編號就是錯
-/// （ssh 會把 `42` 讀成 0.0.0.42）；其他不認得的名稱也是錯，不交給 DNS 去查（查到的會是另一台，用的是別的帳號與 port）。
-/// Which host a typed word means, never by a guess: an address to the letter; a label (to the letter first, then by
-/// case); the name the table shows for a host without a label. Two on one level → they are named. None of these: an IP
-/// address is used as typed (a machine no scan found yet); digits alone are a host id, and an id that isn't there is an
-/// error (ssh would read `42` as 0.0.0.42); any other unknown name is an error as well and is not handed to DNS (what
-/// that finds would be another machine, with another login and port).
+/// 打的字是哪一台，絕不用猜的。IP 位址就是那個位址：清單裡的那一台，或照打的用（還沒掃到的機器），不會是用它當標籤的另一台。
+/// 只有數字的先是主機編號。其他的：一字不差的位址；標籤（一字不差的先，再看只差大小寫的）；沒有標籤的主機在表上寫的名稱。
+/// 同一層有兩台 → 說是哪幾台。都不是就是錯：數字交給 ssh 會變成位址（`42` = 0.0.0.42），名稱交給 DNS 查到的會是另一台，用的是
+/// 別的帳號與 port。`cp`、`forward`、`lan …`（[`find_host`]）照同樣的順序讀。
+/// Which host a typed word means, never by a guess. An IP address is that address: the host of the list at it, or as
+/// typed (a machine no scan found yet), and never another host labelled with it. Digits alone are a host id first. Then:
+/// an address to the letter; a label (to the letter first, then by case); the name the table shows for a host without a
+/// label. Two on one level → they are named. None of these is an error: ssh would read digits as an address (`42` =
+/// 0.0.0.42), and what DNS finds for a name would be another machine, with another login and port. `cp`, `forward` and
+/// `lan …` ([`find_host`]) read in the same order.
 pub(crate) fn host_for_ssh<'a>(hosts: &'a [Value], typed: &str, tunnel: &str) -> std::result::Result<SshHost<'a>, String> {
     let unknown = || tr!("No host called '{typed}' behind {tunnel}.\n  telepy lan ls {tunnel} lists them. An address can be written as it is; telepy lan add {tunnel} <address> --label <name> gives it a name.");
     // 空的字誰都不是（沒有標籤的主機，標籤也是空的）。/ An empty word is nobody (a host without a label has an empty one too).
     if typed.is_empty() {
         return Err(unknown());
     }
-    if let Some(h) = hosts.iter().find(|h| s(h, "address") == typed) {
+    if let Ok(ip) = typed.parse() {
+        return Ok(host_at(hosts, ip).map_or_else(|| SshHost::Address(typed.to_string()), SshHost::Known));
+    }
+    let known = hosts.iter().find(|h| h["id"].as_i64().map(|i| i.to_string()).as_deref() == Some(typed)).or_else(|| hosts.iter().find(|h| s(h, "address") == typed));
+    if let Some(h) = known {
         return Ok(SshHost::Known(h));
     }
     let label = |h: &'a Value| s(h, "label");
@@ -665,11 +679,8 @@ pub(crate) fn host_for_ssh<'a>(hosts: &'a [Value], typed: &str, tunnel: &str) ->
             }
         }
     }
-    if typed.parse::<std::net::IpAddr>().is_ok() {
-        return Ok(SshHost::Address(typed.to_string()));
-    }
-    if !typed.is_empty() && typed.chars().all(|c| c.is_ascii_digit()) {
-        return hosts.iter().find(|h| h["id"].as_i64().map(|i| i.to_string()).as_deref() == Some(typed)).map(SshHost::Known).ok_or_else(|| tr!("No host with the id {typed} behind {tunnel}.\n  telepy lan ls {tunnel} lists them."));
+    if target::digits_alone(typed) {
+        return Err(tr!("No host with the id {typed} behind {tunnel}.\n  telepy lan ls {tunnel} lists them."));
     }
     Err(unknown())
 }
@@ -734,7 +745,7 @@ pub(crate) fn pick_ssh_host(hosts: &[Value], tunnel: &Value) -> Result<(Value, u
 /// scan was told, or a copy would use another default one). An address always reads back; the port is written only
 /// when it differs from the saved one. It begins as [`choose::telepy`] says: a `--server` that was typed stays, or a
 /// copy would go to the server whose sign-in is stored.
-pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str, tunnels: &[Value]) -> Option<String> {
+pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str, tunnels: &[Value], has_account: impl FnOnce(&Value, &str) -> Result<bool>) -> Option<String> {
     let rank = |h: &Value| if h["gateway"] == true { 1 } else { 2 };
     let mut those: Vec<&Value> = hosts.iter().filter(|h| h["own"] != true && h["missing"] != true && !s(h, "address").is_empty()).collect();
     those.sort_by_key(|h| rank(h));
@@ -743,10 +754,10 @@ pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str, tunnels: &[V
         _ => None,
     })?;
     let text = target::ssh_target_text(device, s(h, "address"), Some(port).filter(|p| *p != saved_ssh_port(h)));
-    // 裝置那一段裡有 `/` 的寫不成這個形式；寫出來的字會被讀成一條名稱裡有 `/` 的通道的，照抄會連到那一條：都不寫。
-    // A device part with a `/` in it can't be written in this form, and a word that would be read as a tunnel with a
-    // `/` in its name would, copied, open that tunnel: neither is written.
-    if device.contains('/') || keeps_its_slash(tunnels, &text) {
+    // 裝置那一段裡有 `/` 的寫不成這個形式；寫出來的字會被讀成一台裝置的，照抄會連到那一台（說不準的也算）：都不寫。
+    // A device part with a `/` in it can't be written in this form, and a word that would be read as a device would,
+    // copied, open that one (so would one nobody can tell about): neither is written.
+    if device.contains('/') || keeps_its_slash(tunnels, &text, has_account).unwrap_or(true) {
         return None;
     }
     Some(format!("{telepy} ssh {}", choose::shell_word(&text)))
@@ -759,7 +770,7 @@ fn say_ssh_hint(api: &Api, hosts: &[Value], device: &str, tunnels: &[Value]) {
     if api.uses_token() || !ui::human_err() || !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         return;
     }
-    if let Some(command) = ssh_hint(hosts, &choose::telepy(), device, tunnels) {
+    if let Some(command) = ssh_hint(hosts, &choose::telepy(), device, tunnels, |t, account| has_account(api, t, account)) {
         ui::hint(&tr!("A shell on one of them: {command}"));
     }
 }
@@ -1093,11 +1104,13 @@ mod tests {
     /// 打的字整個是一台的名稱或位址就是那一台。有標籤的，掃描到的主機名稱沒寫在選單上，只幫忙找：不能搶走名稱真的叫那樣的那一台，直接打指令也不認它。
     /// What is typed is a host when it is its whole name or address. With a label, the host name a scan found isn't shown and only helps to find it: it must not win over the host that is really called that,
     /// and a command given that name doesn't take it either.
-    /// `telepy ssh <通道>/<主機>` 打的那台：不猜。位址先、標籤（一字不差的先）、沒有標籤的主機在表上的名稱；同一層有兩台
-    /// 就說；IP 位址照打的用；只有數字的是編號；其他不認得的名稱是錯，不交給 DNS。
-    /// The host typed in `telepy ssh <tunnel>/<host>`: no guessing. The address first, the label (to the letter first),
-    /// the shown name of a host without a label; two on one level are said; an IP address is used as typed; digits alone
-    /// are an id; any other unknown name is an error and never goes to DNS.
+    /// `telepy ssh <通道>/<主機>` 打的那台：不猜。IP 位址就是那個位址，不會是剛好叫那個名稱的另一台；只有數字的先是編號、
+    /// 再是標籤；其他的：位址、標籤（一字不差的先）、沒有標籤的主機在表上的名稱；同一層有兩台就說；都不認得是錯，不交給 DNS。
+    /// `cp`、`forward`、`lan …` 認得的，說的是同一台。
+    /// The host typed in `telepy ssh <tunnel>/<host>`: no guessing. An IP address is that address and never another host
+    /// that happens to be called so; digits alone are an id first and then a label; anything else: the address, the label
+    /// (to the letter first), the shown name of a host without a label; two on one level are said; an unknown name is an
+    /// error and never goes to DNS. What `cp`, `forward` and `lan …` know is the same host.
     #[test]
     fn the_host_of_ssh_is_never_guessed() {
         let hosts = [
@@ -1108,6 +1121,11 @@ mod tests {
             json!({ "id": 5, "address": "192.168.1.13", "label": "cam" }),
             json!({ "id": 6, "address": "nas.lan", "label": "" }),
             json!({ "id": 77, "address": "192.168.1.14", "label": "5" }),
+            json!({ "id": 78, "address": "192.168.1.15", "label": "2024" }),
+            // 用別台的位址當標籤的：打那個位址，說的是位址。/ Labelled with another machine's address: typing that address means the address.
+            json!({ "id": 79, "address": "192.168.1.16", "label": "192.168.1.9" }),
+            json!({ "id": 80, "address": "192.168.1.17", "label": "10.0.0.8" }),
+            json!({ "id": 81, "address": "fd00::5", "label": "" }),
         ];
         let got = |typed: &str| match host_for_ssh(&hosts, typed, "box") {
             Ok(SshHost::Known(h)) => format!("#{}", h["id"]),
@@ -1128,18 +1146,29 @@ mod tests {
             ("tower", "no such name"),
             ("cam", "several: 192.168.1.12, 192.168.1.13. Write the address."),
             ("nas.lan", "#6"),
-            // 標籤先，編號後。/ A label before an id.
-            ("5", "#77"),
+            // 編號先，標籤後。/ An id before a label.
+            ("5", "#5"),
+            ("77", "#77"),
             ("3", "#3"),
+            ("2024", "#78"),
             ("42", "no such id"),
             ("10.0.0.7", "=10.0.0.7"),
+            ("10.0.0.8", "=10.0.0.8"),
             ("fd00::1", "=fd00::1"),
+            // 同一個位址的另一種寫法。/ Another spelling of the same address.
+            ("FD00:0:0::5", "#81"),
             // ssh 會把這種字讀成位址，但它不是寫完整的位址。/ ssh would read such a word as an address, but it is not one written in full.
             ("1.2", "no such name"),
             ("nosuch", "no such name"),
             ("", "no such name"),
         ] {
             assert_eq!(got(typed), want, "{typed:?}");
+            let elsewhere = find_host(&hosts, typed).map(|h| format!("#{}", h["id"]));
+            match host_for_ssh(&hosts, typed, "box") {
+                Ok(SshHost::Address(_)) => assert_eq!(elsewhere, None, "{typed:?}: an address nobody has is no host of the list"),
+                Ok(SshHost::Known(_)) => assert!(elsewhere.is_none_or(|h| h == want), "{typed:?}: the same host in every command"),
+                Err(_) => {}
+            }
         }
     }
 
@@ -1198,15 +1227,20 @@ mod tests {
         // 提示：表上第一台看得到 SSH 的（閘道先），裝置自己那一列與這次沒看到的不算；port 跟存的不一樣才寫。
         // The hint: the first host of the table SSH was seen on (the gateway first), never the device's own row or one
         // not seen this time; the port only when it is not the saved one.
-        assert_eq!(ssh_hint(&hosts, "telepy", "box", &[]).as_deref(), Some("telepy ssh box/192.168.1.1"));
+        let nobody = |_: &Value, _: &str| Ok(false);
+        assert_eq!(ssh_hint(&hosts, "telepy", "box", &[], nobody).as_deref(), Some("telepy ssh box/192.168.1.1"));
         // 剛好有一條（很舊的）通道就叫那個字：照抄會連到它，不寫。/ A (very old) tunnel of that very name: a copy would open it, so nothing is written.
         let tunnel = |id: i64, name: &str| json!({ "id": id, "host_friendly_name": name });
-        assert_eq!(ssh_hint(&hosts, "telepy", "box", &[tunnel(1, "box"), tunnel(2, "box/192.168.1.1")]), None);
+        assert_eq!(ssh_hint(&hosts, "telepy", "box", &[tunnel(1, "box"), tunnel(2, "box/192.168.1.1")], nobody), None);
+        // 剛好有一個帳號就叫那樣，或問不到有沒有：也不寫。/ Nor with an account of that very name, or when that can't be told.
+        for told in [Some(true), None] {
+            assert_eq!(ssh_hint(&hosts, "telepy", "box@pi", &[tunnel(1, "box")], |_, account| told.filter(|_| account == "pi/192.168.1.1").ok_or_else(|| anyhow!("no answer"))), None);
+        }
         // 掃描時說的帳號、指令上寫的伺服器都帶著：照抄才會到同一台、用同一個帳號。
         // The account a scan was told and a server that was typed stay in it: a copy then goes to the same place as the same account.
-        assert_eq!(ssh_hint(&hosts[..4], "telepy --server https://b.example", "my box@pi", &[tunnel(1, "my box")]).as_deref(), Some("telepy --server https://b.example ssh 'my box@pi/192.168.1.20:2222'"));
-        assert_eq!(ssh_hint(&hosts[..2], "telepy", "box", &[]), None);
-        assert_eq!(ssh_hint(&hosts, "telepy", "box@team/user", &[]), None, "a device part with a slash can't be written in this form");
+        assert_eq!(ssh_hint(&hosts[..4], "telepy --server https://b.example", "my box@pi", &[tunnel(1, "my box")], nobody).as_deref(), Some("telepy --server https://b.example ssh 'my box@pi/192.168.1.20:2222'"));
+        assert_eq!(ssh_hint(&hosts[..2], "telepy", "box", &[], nobody), None);
+        assert_eq!(ssh_hint(&hosts, "telepy", "box@team/user", &[], nobody), None, "a device part with a slash can't be written in this form");
         // 選單裡沒有裝置自己那一列（它的 shell 是 `telepy ssh <通道>`）。/ The device's own row is not in the menu (its shell is `telepy ssh <tunnel>`).
         assert!(ssh_host_rows(&hosts).0.iter().all(|(i, _)| hosts[*i]["own"] != true));
         // 印出來的寫法指令讀得回同一台、同一個 port。/ What is printed reads back in the command as the same host and port.

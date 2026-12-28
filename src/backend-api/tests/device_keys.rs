@@ -468,6 +468,66 @@ async fn windows_administrators_use_the_shared_admin_file() {
     assert!(!lab.laptop_exec(&alice, &to_nat, "whoami").await.ok);
 }
 
+/// Windows 上，正被別的程式開著的檔換不掉、也打不開來寫，而那多半只有一下子（sshd 在檢查別人的登入、Telepy 自己正在看它）：
+/// 隔一下再試，不是記成失敗、等兩分鐘後的下一次。等的時候有人存了檔，就不拿之前讀到的蓋過去；一直開著的照樣說為什麼，不留下暫存檔。
+/// On Windows a file some program has open can't be replaced, nor opened for writing, and mostly that is for a moment (sshd
+/// checking somebody's login, Telepy itself looking at it): it is tried again shortly after, instead of counting as failed
+/// until the next try two minutes on. Saved by somebody meanwhile, it isn't overwritten with what was read before; one that
+/// stays open is said, with why, and no temporary file is left behind.
+#[tokio::test]
+async fn a_key_file_open_for_a_moment_on_windows_is_tried_again() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat"], ..Default::default() };
+    let boxm = lab.machine_with("winbox", &[("nat", &[&lab.service]), ("guest", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    let own_dir = boxm.account_home("guest").join(".ssh");
+    std::fs::create_dir_all(&own_dir).unwrap();
+    std::fs::write(own_dir.join("authorized_keys"), "# mine\n").unwrap();
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winbox", &boxm).await;
+    lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "guest").await;
+    let sync = || async {
+        lab.app.state.device_keys.kick(dev.tunnel_id);
+        telepy_server::device_keys::sync_tunnel(&lab.app.state, dev.tunnel_id, false).await.unwrap()
+    };
+    let listed = || async { targets(&lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&alice.token)).await.json["entries"][0]) };
+    let there = || (boxm.admin_authorized_keys().contains(&alice.key.bare()), boxm.authorized_keys("guest").contains(&alice.key.bare()));
+    let files = || std::fs::read_dir(&own_dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+    // 兩個檔各被拒絕兩次：管理員的共用檔是打不開來寫，一般帳號的是換不掉。/ Each file refused twice: the administrators' shared one can't be opened for writing, the plain account's can't be replaced.
+    boxm.files_in_use(2, None);
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [key_id(&lab, &alice).await]})).await;
+    sync().await;
+    assert_eq!(boxm.refused_in_use(), [("administrators_authorized_keys".to_string(), 2), ("authorized_keys".to_string(), 2)]);
+    assert_eq!((listed().await, there()), (pairs(&[("guest", "installed"), ("nat", "installed")]), (true, true)));
+    assert!(boxm.authorized_keys("guest").starts_with("# mine\n") && boxm.admin_authorized_keys().starts_with("# admins only\n"));
+
+    // 開著它的那個程式存了一行：那一行留著，這次不寫；下一次照新的內容寫。/ The program that has it open saves a line: it stays, nothing is written this time, and the next time goes by what is there now.
+    lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{}", key_id(&lab, &alice).await)), Some(&alice.token)).await;
+    boxm.files_in_use(1, Some("# added meanwhile\n"));
+    sync().await;
+    let both = format!("{}{}", boxm.admin_authorized_keys(), boxm.authorized_keys("guest"));
+    assert!(both.contains("# added meanwhile\n"), "what somebody saved meanwhile is kept: {both}");
+    boxm.files_in_use(0, None);
+    sync().await;
+    let both = format!("{}{}", boxm.admin_authorized_keys(), boxm.authorized_keys("guest"));
+    assert!(there() == (false, false) && both.contains("# added meanwhile\n"), "{both}");
+
+    // 一直開著：說為什麼，檔案沒動，暫存檔不留下。/ Open all the while: said, with why; the file is as it was and no temporary file stays.
+    boxm.files_in_use(usize::MAX, None);
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [key_id(&lab, &alice).await]})).await;
+    sync().await;
+    let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&alice.token)).await;
+    assert_eq!((targets(&r.json["entries"][0]), there()), (pairs(&[("guest", "error"), ("nat", "error")]), (false, false)), "{}", r.text);
+    assert!(r.text.contains("Permission denied") && files() == ["authorized_keys"], "{:?} {}", files(), r.text);
+}
+
 /// 兩個 Windows 管理員共用同一個檔：一個帳號不再需要某把金鑰時，另一個帳號還要的那一行不能被刪掉。
 /// Two Windows administrators share one file: when one account stops needing a key, the line the other account still
 /// wants must stay.

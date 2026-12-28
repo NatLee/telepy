@@ -503,7 +503,7 @@ export const cli = {
     "cli.cmd.join": "Add this computer to Telepy, or make a one-time join command for another device (--print), then check, wait for or cancel it",
     "cli.cmd.rejoin": "Set one tunnel up again on its own device: from here (--now), at the device (--here), or with a printed command (its owner only)",
     "cli.cmd.rm": "Delete a tunnel for good: lists what goes with it, asks you to type its name, and cleans its device first while it is connected",
-    "cli.cmd.ssh": "SSH into a device through its tunnel. Tries Telepy's SSH port first and its web port when that doesn't answer. Leave the tunnel out to pick a device from a list (sftp, status, vpn, proxy, forward, run, keys check and lan too)",
+    "cli.cmd.ssh": "SSH into a device through its tunnel, or into a machine behind it (box/nas). Tries Telepy's SSH port first and its web port when that doesn't answer. Leave the tunnel out to pick a device from a list (sftp, status, vpn, proxy, forward, run, keys check and lan too)",
     "cli.cmd.scp": "Copy files with scp",
     "cli.cmd.rsync": "Sync files with rsync through Telepy; rsync's options as usual, Telepy's own (--identity, --ssh-opt, --via) first",
     "cli.cmd.sftp": "Browse a device's files and copy them, at an sftp prompt",

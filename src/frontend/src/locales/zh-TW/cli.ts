@@ -504,7 +504,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.cmd.join": "把這台電腦加入 Telepy，或替別台裝置產生一次性的加入指令（--print），之後可查詢、等待或取消",
     "cli.cmd.rejoin": "在通道自己的裝置上重新設定它：從這裡（--now）、在裝置本機（--here），或用印出來的指令（只有擁有者能用）",
     "cli.cmd.rm": "永久刪除一條通道：先列出會一起消失的東西，請你輸入通道名稱確認；裝置連著時會先清理裝置",
-    "cli.cmd.ssh": "經通道 SSH 進裝置。先走 Telepy 的 SSH port，連不上才改走網頁 port。不填通道就從清單裡選裝置（sftp、status、vpn、proxy、forward、run、keys check、lan 也可以）",
+    "cli.cmd.ssh": "經通道 SSH 進裝置，或進它後面的機器（box/nas）。先走 Telepy 的 SSH port，連不上才改走網頁 port。不填通道就從清單裡選裝置（sftp、status、vpn、proxy、forward、run、keys check、lan 也可以）",
     "cli.cmd.scp": "用 scp 複製檔案",
     "cli.cmd.rsync": "經 Telepy 用 rsync 同步檔案；rsync 的選項照常寫，Telepy 自己的（--identity、--ssh-opt、--via）放前面",
     "cli.cmd.sftp": "在 sftp 提示字元瀏覽、複製裝置上的檔案",

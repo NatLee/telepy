@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS, linkUrl, passwordErrorMessage, resetLanes, temporaryState, tokenFromHash } from "./passwordReset.ts";
+import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS, linkStanding, linkUrl, passwordErrorMessage, resetLanes, temporaryHappens, temporaryState, tokenFromHash } from "./passwordReset.ts";
 import { en } from "../locales/en.ts";
 import type { TranslationKey } from "../locales/en.ts";
 
@@ -68,4 +68,34 @@ test("a temporary password: none, still good, or run out; the days are the backe
     const auth = readFileSync(new URL("../../../backend-api/src/api/auth.rs", import.meta.url), "utf8");
     assert.ok(auth.includes('"temporary_password_expired"'));
     assert.ok(en["login.temporaryExpired"]);
+});
+
+test("setting a temporary password: what the person is told happens", () => {
+    const link = { created_at: "2026-12-08T00:00:00Z", expires_at: "2026-12-11T00:00:00Z", created_by: "admin" };
+    const none = { password: false, factor: false };
+    const signedOut = "password.temp.whatSignedOut", expires = "password.temp.whatExpires";
+    assert.deepEqual(temporaryHappens({ second_factor: false, link: null, pending: none }), [signedOut, "password.temp.whatNext", expires, "password.temp.whatTokens"]);
+    assert.deepEqual(temporaryHappens({ second_factor: true, link, pending: none }), [
+        "password.temp.whatFactors",
+        signedOut,
+        "password.temp.whatLink",
+        "password.temp.whatNextBoth",
+        expires,
+        "password.temp.whatTokensBoth",
+    ]);
+    // 兩步驟上次就移除了、還沒設回來：現在沒有可移除的，但下次登入還是要重設（後端不會因為再設一組密碼就免了）。
+    // Two-step went with the last one and isn't set up again yet: nothing to remove now, but the next sign-in still has
+    // to set it up (the backend doesn't waive it because another password is set).
+    assert.deepEqual(temporaryHappens({ second_factor: false, link: null, pending: { password: true, factor: true } }), [signedOut, "password.temp.whatNextBoth", expires, "password.temp.whatTokensBoth"]);
+});
+
+test("a reset link: none, usable, or waiting for the provider to be off", () => {
+    const link = { created_at: "2026-12-08T00:00:00Z", expires_at: "2026-12-11T00:00:00Z", created_by: "admin" };
+    const managed_by = { kind: "sso", provider: "Keycloak" };
+    assert.equal(linkStanding({ link: null, managed_by: null }), "none");
+    assert.equal(linkStanding({ link: null, managed_by }), "none");
+    assert.equal(linkStanding({ link, managed_by: null }), "live");
+    // 提供者又開了：連結還在，只是先不能用；看得到才作廢得了。/ The provider is on again: the link is still there, only not
+    // usable for now; it has to be seen to be cancelled.
+    assert.equal(linkStanding({ link, managed_by }), "waits");
 });

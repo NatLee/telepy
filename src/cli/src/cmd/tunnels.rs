@@ -19,7 +19,7 @@ pub(crate) fn dashboard(api: &Api) -> Result<Dashboard> {
 /// 同 [`dashboard`]，每一條連同我能用的帳號一起要（舊的伺服器不認得這個選項，就沒有那一欄：[`accounts_of`] 會自己去問）。
 /// Like [`dashboard`], each tunnel with the accounts I may use on it (an older server does not know the option and leaves
 /// them out: [`accounts_of`] then asks for them itself).
-fn dashboard_with_accounts(api: &Api) -> Result<Dashboard> {
+pub(super) fn dashboard_with_accounts(api: &Api) -> Result<Dashboard> {
     read(api, "/api/reverse/server/dashboard?accounts=true")
 }
 
@@ -78,20 +78,29 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
     bail!("{}", target::unknown(&tr!("No tunnel called '{raw}'"), raw, &names))
 }
 
-/// 這個字，指令讀出來是不是一條**名稱裡有 `/`** 的通道（很舊的名稱；現在取不了）。`telepy ssh` 只對這種字保留原本的
-/// 意思（那台裝置），其他有 `/` 的字一律是「裝置後面的主機」。答案就是 [`resolve`] 的答案，不另外寫一套比對：自己寫的
-/// 那一版在兩條通道都對得上時（`box@pi/nas`，有 `box` 也有 `pi/nas`）選的跟 `resolve` 不一樣。**執行、選完印的那一行、
-/// Tab、`lan ls` 的提示都問這一個函式**：telepy 自己寫出來的字若會被讀成那種通道，就不寫（照抄會連到另一台）。帳號裡的
-/// `/` 不算：這個寫法把 `/` 留給主機，`@帳號` 之後的 `/` 一律開始主機那一段。
-/// Whether a word, read as the commands read it, is a tunnel **with a `/` in its name** (a very old name; none can be
-/// given now). `telepy ssh` keeps the old meaning (that device) for such a word only; any other word with a `/` is "a
-/// host behind the device". The answer is [`resolve`]'s own, not a second way of matching: a hand-written one chose
-/// differently from `resolve` where two tunnels fit (`box@pi/nas` with both `box` and `pi/nas` there). **Running, the
-/// line after a pick, Tab and the hint of `lan ls` all ask this one function**: a word telepy itself writes that would
-/// be read as such a tunnel is not written (copied, it would open another machine). A `/` in an account does not
-/// count: this spelling keeps `/` for the host, and after `@account` a `/` always begins the host's part.
-pub(crate) fn keeps_its_slash(tunnels: &[Value], word: &str) -> bool {
-    word.contains('/') && resolve(tunnels, word).is_ok_and(|(tunnel, _)| name_of(&tunnel).contains('/'))
+/// 這個有 `/` 的字，指令讀出來是不是一台裝置：名稱裡有 `/` 的通道（很舊的名稱；現在取不了），或那條通道上我能用的、名稱裡有
+/// `/` 的帳號（`has_account`；只在靠它才分得出來時才問，問不到就是錯誤，不能當成沒有）。`telepy ssh` 對這種字保留原本的意思，
+/// 其他有 `/` 的字才是「裝置後面的主機」：後來才有的寫法不能把原本連得到的地方換成別台。答案就是 [`resolve`] 的答案，不另外
+/// 寫一套比對：自己寫的那一版在兩條通道都對得上時（`box@pi/nas`，有 `box` 也有 `pi/nas`）選的跟 `resolve` 不一樣。**執行、
+/// 選完印的那一行、Tab、`lan ls` 的提示都問這一個函式**：telepy 自己寫出來的字若會被讀成那台裝置，就不寫（照抄會連到另一台）。
+/// Whether a word with a `/` in it, read as the commands read it, is a device: a tunnel with a `/` in its name (a very
+/// old name; none can be given now), or an account with one that I may use on the tunnel (`has_account`; asked only where
+/// that decides it, and not being able to tell is an error, never a no). `telepy ssh` keeps the old meaning for such a
+/// word, and only any other word with a `/` is "a host behind the device": a spelling that came later must not turn a
+/// place that was reached before into another machine. The answer is [`resolve`]'s own, not a second way of matching: a
+/// hand-written one chose differently from `resolve` where two tunnels fit (`box@pi/nas` with both `box` and `pi/nas`
+/// there). **Running, the line after a pick, Tab and the hint of `lan ls` all ask this one function**: a word telepy
+/// itself writes that would be read as such a device is not written (copied, it would open another machine).
+pub(crate) fn keeps_its_slash(tunnels: &[Value], word: &str, has_account: impl FnOnce(&Value, &str) -> Result<bool>) -> Result<bool> {
+    if !word.contains('/') {
+        return Ok(false);
+    }
+    match resolve(tunnels, word) {
+        Ok((tunnel, _)) if name_of(&tunnel).contains('/') => Ok(true),
+        // 通道的名稱裡沒有，`/` 就在帳號裡。/ Not in the tunnel's name, so the `/` is in the account.
+        Ok((tunnel, Some(account))) => has_account(&tunnel, &account),
+        _ => Ok(false),
+    }
 }
 
 /// 要用的那一台：哪一條通道、哪個帳號。選單選出來的與打的字讀出來的（[`Device::typed`]）是同一種東西，之後的步驟都拿它，
@@ -146,11 +155,31 @@ pub(super) fn usernames_of(tunnel: i64) -> String {
     format!("/api/reverse/server/{tunnel}/usernames")
 }
 
+/// [`usernames_of`] 的答案裡的帳號（編號、名稱）。/ The accounts (id, name) in the answer to [`usernames_of`].
+fn answered(v: &Value) -> Vec<(i64, String)> {
+    v.at("usernames").as_array().map(|a| a.iter().map(|u| (u.at("id").as_i64().unwrap_or_default(), s(u, "username").to_string())).collect()).unwrap_or_default()
+}
+
+/// 通道清單上連帶列出的、我能用的帳號（[`dashboard_with_accounts`]）；沒帶 = `None`。
+/// The accounts I may use as the tunnel list itself gives them ([`dashboard_with_accounts`]); `None` = it doesn't.
+fn given_accounts(tunnel: &Value) -> Option<Vec<String>> {
+    Some(tunnel["accounts"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect())
+}
+
+/// 這條通道上我能不能用這個帳號：清單帶了就看清單，沒帶才問；問不到是錯誤。/ Whether I may use this account on the tunnel: by the list where it gives them, else asked; not being able to read them is an error.
+pub(super) fn has_account(api: &Api, tunnel: &Value, name: &str) -> Result<bool> {
+    if let Some(given) = given_accounts(tunnel) {
+        return Ok(given.iter().any(|a| a == name));
+    }
+    let v = ui::wait(ts!("Reading its accounts"), || api.get(&usernames_of(tunnel["id"].as_i64().unwrap_or_default())))?;
+    Ok(answered(&v).iter().any(|(_, n)| n == name))
+}
+
 /// 這條隧道上要用哪個帳號（給了就照給的、否則預設、否則唯一的那個）。/ Which device account to use.
 pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result<(i64, String)> {
     let id = tunnel["id"].as_i64().unwrap_or_default();
     let v = api.get(&usernames_of(id))?;
-    let list: Vec<(i64, String)> = v.at("usernames").as_array().map(|a| a.iter().map(|u| (u.at("id").as_i64().unwrap_or_default(), s(u, "username").to_string())).collect()).unwrap_or_default();
+    let list = answered(&v);
     let names = || list.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(ts!(", "));
     if list.is_empty() {
         bail!(tr!("You have no accounts on '{}'. Ask its owner to allow one.", name_of(tunnel)));
@@ -212,9 +241,8 @@ pub(super) fn filter_tunnels(api: &Api, d: &Dashboard, labels: &[String], group:
 /// The accounts I may use on each tunnel (noted for Tab completion too): the list's own when it carries them, else (an
 /// older server) asked one tunnel at a time, in parallel. `None` = could not be read, which is not "none".
 fn accounts_of(api: &Api, tunnels: &[Value]) -> Vec<Option<Vec<String>>> {
-    let given = |t: &Value| -> Option<Vec<String>> { Some(t["accounts"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect()) };
     let found: Vec<_> = each(tunnels, |t| {
-        given(t).or_else(|| {
+        given_accounts(t).or_else(|| {
             let v = api.get(&usernames_of(t["id"].as_i64().unwrap_or_default())).ok()?;
             Some(v.at("usernames").as_array()?.iter().map(|u| s(u, "username").to_string()).collect())
         })

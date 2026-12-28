@@ -62,6 +62,8 @@ export const oauth = {
     "oauth.scope.readOnly": "Read only",
     "oauth.scope.canChange": "Can make changes",
     "oauth.where.telepy": "In Telepy only",
+    "oauth.where.check": "In Telepy, and a key check on the device before ssh",
+    "oauth.where.clean": "In Telepy, and on the device to clean it",
     "oauth.where.shell": "A shell on the device",
     "oauth.where.sftp": "SFTP on the device",
     "oauth.where.scan": "From the device to its network",

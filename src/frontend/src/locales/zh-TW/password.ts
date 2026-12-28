@@ -70,6 +70,7 @@ export const password: Record<keyof typeof source, string> = {
     "password.admin.link": "重設連結",
     "password.admin.linkLive": "可用到 {time}",
     "password.admin.linkLiveBy": "可用到 {time} · {user} 建立",
+    "password.admin.linkWaits": "{provider} 開著時不能用 · {time} 到期",
     "password.admin.linkNone": "沒有",
     "password.admin.reauth": "變更別人的密碼前，先確認是你本人。",
     "password.admin.signedOut": "已登出的瀏覽器：{count} 個。",
