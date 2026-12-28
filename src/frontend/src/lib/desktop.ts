@@ -247,8 +247,7 @@ export function startFailure(code: string | undefined, status: number, vars: { a
  */
 export function socketFailure(code: number, message?: string, shown = false): DesktopFailure | null {
     if (code === 0 || code === 1000 || code >= 4000) return sessionFailure(code, message);
-    // 關閉原因讀不出代碼：伺服器特地說了話，不是斷線，不能自己接回。/ A reason without a code: the server said something on purpose, so this is no lost connection to take up again.
-    if (Number.isNaN(code)) return { key: "desktop.err.stopped", at: "telepy" };
+    // 後端的關閉原因都以代碼開頭；讀不出代碼（NaN）的是中間的代理說的，例如重啟時的 "Service Restart"。/ Our own reasons all start with the code; one without (NaN) came from a proxy on the way, such as "Service Restart".
     return shown ? LOST : { key: "desktop.err.network", at: "web" };
 }
 

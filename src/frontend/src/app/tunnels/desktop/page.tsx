@@ -478,7 +478,8 @@ function DesktopPageInner() {
         connected,
         selecting,
         name: host ? hostName(host) : tunnel?.name ?? t("desktop.flow.device"),
-        detail: `${MODE_LABEL[form.protocol]} ${form.port}`,
+        // 連上的是當初送出的那個埠，不是表單現在寫的。/ The port that was connected to, not what the form says by now.
+        detail: `${MODE_LABEL[form.protocol]} ${(session ?? rdSession)?.target.port ?? form.port}`,
         title: host && tunnel ? `${targetLabel} · ${t("connect.via", { device: tunnel.name })}` : targetLabel,
         elapsedMs: connected && connectedAt ? now - connectedAt : null,
         touchTools,

@@ -294,8 +294,16 @@ export function useDesktopPage() {
         }
     }, []);
     /** RustDesk 核心的統計沒有隧道那一段：補上 monitor 的數字。/ RustDesk's stats lack the tunnel hop: merge the monitor's RTT. */
+    const rdTick = useRef({ last: 0, trustFrom: 0 });
     const onRdStats = useCallback((s: StreamStats) => {
-        lastHeard.current = Date.now();
+        // 核心自己每秒算一次，不代表有收到東西：頁面睡醒的頭幾次可能是假的，等它自己發現斷線再說。
+        // The core works these out by itself every second, whether or not anything arrived: right after a sleep they prove
+        // nothing, so they don't count until the core has had time to notice a dead connection.
+        const now = Date.now();
+        const tick = rdTick.current;
+        if (now - tick.last > 30_000) tick.trustFrom = tick.last === 0 ? now : now + 60_000;
+        tick.last = now;
+        if (now >= tick.trustFrom) lastHeard.current = now;
         setStats({ ...s, tunnelMs: tunnelMsRef.current });
     }, []);
 
@@ -310,16 +318,16 @@ export function useDesktopPage() {
      * noticed dead after a network change), and each takes one of the site's slots: it is ended when the connection is lost,
      * or, with no network right then, before the next start.
      */
-    const lostSession = useRef<string | null>(null);
+    const lostSessions = useRef(new Set<string>());
     const endLost = useCallback(async () => {
-        const path = lostSession.current;
-        if (!path) return;
-        try {
-            const res = await apiFetch(path, { method: "POST", body: "{}" });
-            if ((res.ok || res.status === 404) && lostSession.current === path) lostSession.current = null;
-        } catch {
-            // 還沒有網路：下一次連線之前再試。/ No network yet: tried again before the next start.
-        }
+        await Promise.all([...lostSessions.current].map(async (path) => {
+            try {
+                const res = await apiFetch(path, { method: "POST", body: "{}" });
+                if (res.ok || res.status === 404) lostSessions.current.delete(path);
+            } catch {
+                // 還沒有網路：下一次連線之前再試。/ No network yet: tried again before the next start.
+            }
+        }));
     }, []);
 
     const connect = useCallback(async () => {
@@ -491,14 +499,16 @@ export function useDesktopPage() {
         setPhase("connected");
         setConnectedAt(Date.now());
         upSince.current = lastHeard.current = Date.now();
+        rdTick.current = { last: Date.now(), trustFrom: 0 };
         // 連上了就不留密碼。/ Drop the password once connected.
         setForm((f) => ({ ...f, password: "" }));
     }, []);
 
     const onEnded = useCallback((f: DesktopFailure | null) => {
-        if (f && (f.lost || f.key === "desktop.err.network")) {
+        if (f) {
+            // 其他失敗後端多半已經收掉（404），但沒連上就失敗的票證還在。/ After other failures the backend has mostly ended it (404), but a ticket that never got through is still there.
             const s = sessionRef.current ?? rdSessionRef.current;
-            if (s) lostSession.current = stopPath(s.session_id, s === rdSessionRef.current);
+            if (s) lostSessions.current.add(stopPath(s.session_id, s === rdSessionRef.current));
             void endLost();
         }
         setSession(null);
@@ -678,12 +688,13 @@ export function useDesktopPage() {
         connectRef.current = connect;
     }, [connect]);
     // 過了期限就不接（頁面藏著或通道離線時沒有別的東西會讓它停）。/ Not past its time: with the page hidden or the tunnel down nothing else would end it.
+    // 已經在接的那一次不打斷。/ A try already under way is left alone.
     const until = resume?.until ?? null;
     useEffect(() => {
-        if (until === null) return;
+        if (until === null || phase !== "failed") return;
         const id = setTimeout(() => setResume(null), Math.max(0, until - Date.now()));
         return () => clearTimeout(id);
-    }, [until]);
+    }, [until, phase]);
     useEffect(() => {
         if (wait === null || until === null || !visible || !canConnect) return;
         let gone = false;

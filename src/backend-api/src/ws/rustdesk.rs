@@ -283,7 +283,11 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     }
     tracing::info!(session = %session.id, "rustdesk: {message}");
     state.gateway.event("rustdesk_close", None, None, Some(session.tunnel_id), message).await;
-    // 名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒。/ The slot goes back before the goodbye, which a sleeping phone can hold up for seconds.
+    // 桌面那頭先收、名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒，而有些 VNC 伺服器一次只收一個人。
+    // The desktop's side ends and the slot goes back before the goodbye, which a sleeping phone can hold up for seconds:
+    // some VNC servers take one viewer at a time.
+    let _ = tokio::time::timeout(Duration::from_secs(2), channel.shutdown()).await;
+    drop(channel);
     drop(presence);
     state.rustdesk.remove(&session.id);
     if !files {
@@ -295,5 +299,4 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         (None, Some(code)) => close_with_code(&mut socket, code).await,
         (None, None) => super::close_quietly(&mut socket).await,
     }
-    let _ = tokio::time::timeout(Duration::from_secs(2), channel.shutdown()).await;
 }

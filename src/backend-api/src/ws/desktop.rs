@@ -428,7 +428,11 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     }
     tracing::info!(session = %session_id, "desktop: {message}");
     state.gateway.event("desktop_close", None, None, Some(session.tunnel_id), message).await;
-    // 名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒。/ The slot goes back before the goodbye, which a sleeping phone can hold up for seconds.
+    // 桌面那頭先收、名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒，而有些 VNC 伺服器一次只收一個人。
+    // The desktop's side ends and the slot goes back before the goodbye, which a sleeping phone can hold up for seconds:
+    // some VNC servers take one viewer at a time.
+    let _ = tokio::time::timeout(Duration::from_secs(2), tx.shutdown()).await;
+    abort_bridge(&accept);
     drop(presence);
     state.desktop.remove(&session_id);
     // guacamole 只看得到關閉原因、看不到代碼，所以代碼也寫在最前面。/ guacamole shows the page the reason, not the code, so the reason starts with it.
@@ -438,8 +442,6 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         (None, Some(code)) => close_with_code(&mut socket, code).await,
         (None, None) => super::close_quietly(&mut socket).await,
     }
-    let _ = tokio::time::timeout(Duration::from_secs(2), tx.shutdown()).await;
-    abort_bridge(&accept);
 }
 
 #[cfg(test)]

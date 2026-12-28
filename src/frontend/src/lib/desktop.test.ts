@@ -44,7 +44,7 @@ test("a WebSocket that ended by itself is the browser's connection, not the desk
         ["signed out elsewhere", 4010, true, "desktop.err.signedOut", undefined],
         ["the socket hung while opening", 0x0202, false, "desktop.err.network", undefined],
         ["ended by an administrator: the reason is \"4009 <who>\"", parseInt("4009 alice"), true, "desktop.err.stopped", undefined],
-        ["a reason without a code is no lost connection", parseInt("alice"), true, "desktop.err.stopped", undefined],
+        ["a proxy restarting, with words for a reason", parseInt("Service Restart"), true, "desktop.err.lost", true],
     ] as const) {
         const f = socketFailure(code, undefined, shown);
         assert.deepEqual([f?.key, f?.lost], [key, lost], what);
