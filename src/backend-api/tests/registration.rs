@@ -102,6 +102,21 @@ async fn sign_ups_wait_for_approval_by_default_and_admins_approve_or_decline() {
     let r = sign_up(&app, "carl", "carl-password").await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     assert_eq!(sign_in(&app, "carl", "carl-password").await.status, StatusCode::OK);
+    // 稽核日誌：每個帳號怎麼來的；要核准的那兩個，問的和答的各一行。
+    // The audit log: how each account came to be; for the two that needed approval, the question and the answer, a line each.
+    let said: Vec<(String, String)> = sqlx::query_as("SELECT event, message FROM telepy_gateway_event WHERE event IN ('user_created', 'registration') ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    let said: Vec<(&str, &str)> = said.iter().map(|(kind, text)| (kind.as_str(), text.as_str())).collect();
+    assert_eq!(
+        said,
+        [
+            ("user_created", "root signed up with a password: the first account, so an administrator"),
+            ("registration", "alice asked for an account (with a password)"),
+            ("registration", "root approved alice's sign-up; roles \"ops\"; groups \"sre\""),
+            ("registration", "bob asked for an account (with a password)"),
+            ("registration", "root declined bob's sign-up: Not on the team"),
+            ("user_created", "carl signed up with a password"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -141,6 +156,22 @@ async fn a_google_sign_up_waits_for_approval_too() {
     let r = app.post(&format!("/api/user/registrations/{}/approve", dora.id), Some(&admin), json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(google_sign_in(&app.state, claims(), &ClientMeta::default()).await.unwrap()["access_token"].is_string());
+}
+
+/// 用 Google 註冊的帳號，稽核日誌也有一行；再登入一次沒有。
+/// An account that signs up with Google has its line in the audit log as well; signing in again has none.
+#[tokio::test]
+async fn the_log_tells_of_an_account_made_with_google() {
+    let app = common::spawn().await;
+    let claims = |sub: &str, email: &str| GoogleClaims { sub: sub.into(), email: Some(email.into()), given_name: None, family_name: None, email_verified: Some(true), iat: None };
+    google_sign_in(&app.state, claims("g-nat", "nat@gmail.com"), &ClientMeta::default()).await.unwrap();
+    let open = [("allow_registration", true), ("registration_approval", false)].map(|(name, on)| (name, db::settings::SettingValue::Bool(on)));
+    db::settings::save(&app.state.db, open.into(), None).await.unwrap().unwrap();
+    for _ in 0..2 {
+        google_sign_in(&app.state, claims("g-dora", "dora@gmail.com"), &ClientMeta::default()).await.unwrap();
+    }
+    let said: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'user_created' ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(said, ["nat signed up with Google: the first account, so an administrator", "dora signed up with Google"]);
 }
 
 #[tokio::test]

@@ -5,11 +5,12 @@
 //! the backend container and goes through exactly the checks and insert of `POST /api/reverse/user/keys`, so nobody
 //! has to edit the live SQLite file from outside.
 
-use crate::util::JsonAt;
+use crate::util::{quoted, JsonAt};
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+use crate::access_change::Actor;
 use crate::api::user_keys::{insert_new, prepare_new};
 use crate::db;
 use crate::device_keys::authorized_keys::parse_public_key;
@@ -189,7 +190,7 @@ pub async fn run(state: &AppState, items: &[Result<Item, String>], dry_run: bool
         match insert_new(db, user.id, &new).await {
             Ok(_) => {
                 let fp = line.fingerprint.clone().unwrap_or_default();
-                state.gateway.event("user_key_import", None, None, None, format!("{} ({fp}) added to {} by import-user-keys", new.name, user.username)).await;
+                state.gateway.event("user_key_import", None, None, None, format!("{} added the personal SSH key {} ({fp}) for {}", Actor::console(), quoted(&new.name), user.username)).await;
                 line.outcome = Outcome::Added;
             }
             Err(e) => line.outcome = Outcome::Skipped(api_reason(&e)),

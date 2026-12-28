@@ -197,8 +197,6 @@ async fn a_cli_sign_in_reads_and_every_write_needs_a_fresh_code() {
     let dave = r.json["user"]["id"].as_i64().unwrap();
     let members: Vec<i64> = sqlx::query_scalar("SELECT group_id FROM telepy_user_group_member WHERE user_id = ? ORDER BY group_id").bind(dave).fetch_all(&app.state.db.read).await.unwrap();
     assert_eq!(members, vec![role, group], "roles and groups by name");
-    let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'user_created'").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(ev, "root created dave (signs in with a setup link; roles \"Ops\"; groups \"SRE team\")");
 
     // 同一個碼再用一次：拒絕（伺服器記住用過的那一步）；下一個碼才行。/ The same code again is refused; the next one works.
     let link = format!("/api/user/users/{bob}/password-link");
@@ -233,6 +231,19 @@ async fn a_cli_sign_in_reads_and_every_write_needs_a_fresh_code() {
     let r = app.post("/api/user/users", Some(&web), json!({"username": "erin"})).await;
     assert_eq!(r.json["code"], "reauth_required", "{}", r.text);
     assert_eq!(app.delete(&link, Some(&web)).await.status, StatusCode::NO_CONTENT);
+
+    // 稽核日誌說得出是從哪個 CLI 登入做的。/ The audit log tells which CLI sign-in did it.
+    let sign_in: i64 = sqlx::query_scalar("SELECT id FROM telepy_oauth_grant").fetch_one(&app.state.db.read).await.unwrap();
+    let said: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event IN ('user_created', 'password_link', 'password_temporary') ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(
+        said,
+        [
+            "created dave (signs in with a setup link, valid for 3 days; roles \"Ops\"; groups \"SRE team\")",
+            "made a password reset link for bob, valid for 1 hour; 1 browser signed out",
+            "set a temporary password for bob, valid for 7 days; their reset link stopped working",
+        ]
+        .map(|what| format!("root via telepy CLI (mac-studio.local, sign-in {sign_in}) {what}"))
+    );
 }
 
 #[tokio::test]
@@ -268,6 +279,13 @@ async fn sign_ups_are_approved_with_named_roles_or_declined_from_the_cli() {
     assert_eq!((row["status"].as_str(), row["reason"].as_str(), row["decided_by"].as_str()), (Some("declined"), Some("not on the team"), Some("root")), "{list}");
     let r = app.post(&decline, Some(&cli), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("not_pending")), "{}", r.text);
+
+    let sign_in: i64 = sqlx::query_scalar("SELECT id FROM telepy_oauth_grant").fetch_one(&app.state.db.read).await.unwrap();
+    let said: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'registration' AND message LIKE 'root %' ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(
+        said,
+        ["approved carol's sign-up; roles \"ops\"; groups \"sre\"", "declined frank's sign-up: not on the team"].map(|what| format!("root via telepy CLI (mac-studio.local, sign-in {sign_in}) {what}"))
+    );
 }
 
 /// 建帳號、核准註冊時確認過是本人（驗證碼或復原碼）就算數：群組的通道要先確認也不再問一次，紀錄說得出是從哪裡做的。

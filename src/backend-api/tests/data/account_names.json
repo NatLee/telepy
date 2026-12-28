@@ -43,6 +43,8 @@
         { "name": "a\u200bb", "problem": "account_control" },
         { "name": "toor\u202eroot", "problem": "account_control" },
         { "name": "a\ufeffb", "problem": "account_control" },
+        { "name": "a\u3164b", "problem": "account_control" },
+        { "name": "a\uffa0b", "problem": "account_control" },
         { "name": "a'b", "problem": "account_chars" },
         { "name": "a`id`", "problem": "account_chars" },
         { "name": "a\"b", "problem": "account_chars" },

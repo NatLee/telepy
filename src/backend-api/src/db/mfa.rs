@@ -77,20 +77,23 @@ pub async fn set_pending_totp(db: &Db, user_id: i64, sealed: &str) -> sqlx::Resu
     Ok(())
 }
 
-/// 待確認的 secret 轉正，並記下確認時用掉的時間窗。/ Promote the pending secret; remember the step used.
-pub async fn enable_totp(db: &Db, user_id: i64, step: i64) -> sqlx::Result<()> {
+/// 待確認的那一份 secret（`sealed`，碼就是對著它驗的）轉正，並記下確認時用掉的時間窗。已經不是那一份了就什麼都不做，回 false。
+/// Promote the pending secret the code was checked against (`sealed`) and remember the step used. When it is no longer the one
+/// waiting nothing is done, and it returns false.
+pub async fn enable_totp(db: &Db, user_id: i64, sealed: &str, step: i64) -> sqlx::Result<bool> {
     let now = now_db();
-    sqlx::query(&format!(
+    let done = sqlx::query(&format!(
         "UPDATE {M} SET totp_secret = totp_pending_secret, totp_pending_secret = NULL, totp_enabled_at = ?, totp_last_step = ?, updated_at = ? \
-         WHERE user_id = ? AND totp_pending_secret IS NOT NULL"
+         WHERE user_id = ? AND totp_pending_secret = ?"
     ))
     .bind(&now)
     .bind(step)
     .bind(&now)
     .bind(user_id)
+    .bind(sealed)
     .execute(&db.write)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() > 0)
 }
 
 /// 記下用掉的時間窗；只有比上次新才成功（並行的兩次相同碼只會有一次過）。
@@ -106,28 +109,17 @@ pub async fn claim_totp_step(db: &Db, user_id: i64, step: i64) -> sqlx::Result<b
     Ok(n == 1)
 }
 
-pub async fn disable_totp(db: &Db, user_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!(
-        "UPDATE {M} SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, updated_at = ? WHERE user_id = ?"
-    ))
-    .bind(now_db())
-    .bind(user_id)
-    .execute(&db.write)
-    .await?;
-    Ok(())
-}
-
-/// 管理員重設：TOTP、passkey、復原碼全部清掉（WebAuthn user handle 保留）。/ Admin reset of every factor.
-pub async fn reset(db: &Db, user_id: i64) -> sqlx::Result<()> {
+/// 關掉驗證器 App（設定到一半的也清掉），回傳它原本開著沒有。/ Turn the authenticator app off (a set-up half done goes too); returns whether it was on.
+pub async fn disable_totp(db: &Db, user_id: i64) -> sqlx::Result<bool> {
     let mut tx = db.write.begin().await?;
-    reset_on(&mut tx, user_id).await?;
-    tx.commit().await
+    let was_on = clear_totp_on(&mut tx, user_id).await?;
+    tx.commit().await?;
+    Ok(was_on)
 }
 
-/// 同一件事，在呼叫端的交易裡（臨時密碼：密碼、第二因素、待辦一起寫，`db::passwords::set_temporary_password`）。
-/// The same inside the caller's transaction (a temporary password writes the password, the factors and its to-do
-/// together, `db::passwords::set_temporary_password`).
-pub(crate) async fn reset_on(conn: &mut sqlx::SqliteConnection, user_id: i64) -> sqlx::Result<()> {
+async fn clear_totp_on(conn: &mut sqlx::SqliteConnection, user_id: i64) -> sqlx::Result<bool> {
+    let was_on: Option<bool> =
+        sqlx::query_scalar(&format!("SELECT totp_secret IS NOT NULL AND totp_enabled_at IS NOT NULL FROM {M} WHERE user_id = ?")).bind(user_id).fetch_optional(&mut *conn).await?;
     sqlx::query(&format!(
         "UPDATE {M} SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, updated_at = ? WHERE user_id = ?"
     ))
@@ -135,9 +127,39 @@ pub(crate) async fn reset_on(conn: &mut sqlx::SqliteConnection, user_id: i64) ->
     .bind(user_id)
     .execute(&mut *conn)
     .await?;
-    sqlx::query(&format!("DELETE FROM {P} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
+    Ok(was_on.unwrap_or(false))
+}
+
+/// 一次重設拿掉了什麼。/ What a reset took away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removed {
+    /// 驗證器 App 本來開著。/ The authenticator app was on.
+    pub totp: bool,
+    pub passkeys: usize,
+}
+
+impl Removed {
+    pub fn any(&self) -> bool {
+        self.totp || self.passkeys > 0
+    }
+}
+
+/// 管理員重設：TOTP、passkey、復原碼全部清掉（WebAuthn user handle 保留）。/ Admin reset of every factor.
+pub async fn reset(db: &Db, user_id: i64) -> sqlx::Result<Removed> {
+    let mut tx = db.write.begin().await?;
+    let removed = reset_on(&mut tx, user_id).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// 同一件事，在呼叫端的交易裡（臨時密碼：密碼、第二因素、待辦一起寫，`db::passwords::set_temporary_password`）。
+/// The same inside the caller's transaction (a temporary password writes the password, the factors and its to-do
+/// together, `db::passwords::set_temporary_password`).
+pub(crate) async fn reset_on(conn: &mut sqlx::SqliteConnection, user_id: i64) -> sqlx::Result<Removed> {
+    let totp = clear_totp_on(&mut *conn, user_id).await?;
+    let passkeys = sqlx::query(&format!("DELETE FROM {P} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?.rows_affected() as usize;
     sqlx::query(&format!("DELETE FROM {R} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
-    Ok(())
+    Ok(Removed { totp, passkeys })
 }
 
 // ---------------------------------------------------------------- passkeys
@@ -172,14 +194,15 @@ pub async fn passkey_used(db: &Db, id: i64, updated_json: Option<&str>) -> sqlx:
     Ok(())
 }
 
-pub async fn passkey_rename(db: &Db, id: i64, name: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {P} SET name = ? WHERE id = ?")).bind(name).bind(id).execute(&db.write).await?;
-    Ok(())
+/// 改名，回傳有沒有真的變。/ Rename; returns whether that changed it.
+pub async fn passkey_rename(db: &Db, id: i64, name: &str) -> sqlx::Result<bool> {
+    let done = sqlx::query(&format!("UPDATE {P} SET name = ? WHERE id = ? AND name <> ?")).bind(name).bind(id).bind(name).execute(&db.write).await?;
+    Ok(done.rows_affected() > 0)
 }
 
-pub async fn passkey_delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("DELETE FROM {P} WHERE id = ?")).bind(id).execute(&db.write).await?;
-    Ok(())
+/// 刪掉，回傳它還在不在。/ Delete; returns whether it was still there.
+pub async fn passkey_delete(db: &Db, id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query(&format!("DELETE FROM {P} WHERE id = ?")).bind(id).execute(&db.write).await?.rows_affected() > 0)
 }
 
 // ---------------------------------------------------------------- recovery codes

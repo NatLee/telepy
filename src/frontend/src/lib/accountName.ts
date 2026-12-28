@@ -27,9 +27,10 @@ export const ACCOUNT_PROBLEM_KEY: Record<AccountNameProblem, TranslationKey> = {
     account_backslash: "accountName.err.backslash",
 };
 
-// 控制字元、一般空白以外的空白、行 / 段分隔、雙向控制與零寬字元（同 Rust 的 is_control / is_whitespace / invisible）。
-// Control characters, whitespace other than a plain space, line / paragraph separators, bidi controls and zero-width.
-const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|(?! )\p{Zs}/u;
+// 控制字元、一般空白以外的空白、行 / 段分隔、雙向控制、零寬字元與韓文填充字（同 Rust 的 is_control / is_whitespace / invisible）。
+// Control characters, whitespace other than a plain space, line / paragraph separators, bidi controls, zero-width and the
+// Hangul fillers.
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u115F\u1160\u3164\uFFA0]|(?! )\p{Zs}/u;
 
 /** 名稱哪裡不行；`null` = 可以用。呼叫的人先 `trim()`。順序同後端。/ What is wrong; `null` = fine. Callers trim first. */
 export function accountNameProblem(name: string): AccountNameProblem | null {

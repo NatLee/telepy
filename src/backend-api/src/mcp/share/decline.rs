@@ -29,7 +29,7 @@ impl Call {
             Err(broke) => return Err(broke.into()),
         };
         db::users::by_id(db, r.requester_id).await?.filter(|u| u.username == who).ok_or_else(none)?;
-        if !decline(&self.state, me, &self.actor().await?, &r, &t).await? {
+        if !decline(&self.state, me, &self.actor(), &r, &t).await? {
             // 早就答過了，或就在這一刻被別人先答了。/ It was answered long ago, or somebody else was a moment earlier.
             let r = db::access_requests::get(db, r.id).await?.unwrap_or(r);
             return Err(self.too_late(&r).await?);

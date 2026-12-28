@@ -5,7 +5,7 @@ export const logs = {
     "logs.subtitle": "Events from the built-in SSH gateway: device logins, tunnel forwards, disconnects and refused attempts.",
     "logs.banner": "You see the tunnels you own or that are shared with you. Pick a tunnel to see only its history, and use the search box to filter by keyword, IP address or date.",
     "logs.allTitle": "Audit log",
-    "logs.allSubtitle": "Every gateway event on this server: all tunnels, whoever owns them, plus site events such as gateway start-up, roles, groups, feature access and API tokens.",
+    "logs.allSubtitle": "Every tunnel on this server, whoever owns it, and what was changed for the whole site and its accounts: settings, administrators, roles and groups, feature access, ways to sign in and API tokens.",
     "logs.bannerAll": "Pick a tunnel (shown with its owner), or Site events for the ones that belong to no tunnel. Verify integrity checks that no audit record was changed or removed.",
     "logs.siteEvents": "Site events (no tunnel)",
     "logs.siteChip": "Site",
@@ -74,6 +74,8 @@ export const logs = {
     "logs.event.step_up_setting": "Confirmation setting",
     "logs.event.desktop_open": "Desktop opened",
     "logs.event.desktop_close": "Desktop closed",
+    "logs.event.proxy_open": "Device proxy opened",
+    "logs.event.proxy_close": "Device proxy closed",
     "logs.event.rustdesk_open": "RustDesk opened",
     "logs.event.rustdesk_close": "RustDesk closed",
     "logs.event.rustdesk_file_delete": "RustDesk files deleted",
@@ -150,6 +152,9 @@ export const logs = {
     "logs.event.feature_grant": "Feature permission",
     "logs.event.api_token": "API token",
     "logs.event.machine_token": "Tunnel token",
+    "logs.event.connected_app": "Connected app",
+    "logs.event.cli_sign_in": "CLI sign-in",
+    "logs.event.user_key": "Personal SSH key",
     "logs.event.user_key_import": "Key import",
     "logs.event.token_call": "Via token",
 
@@ -158,6 +163,8 @@ export const logs = {
     "logs.event.share_group": "Group (admins)",
 
     "logs.event.notify_default": "Notification defaults",
+    "logs.event.site_settings": "Site settings",
+    "logs.event.snippet": "Site-wide command",
     "logs.event.health_ack": "Health check acknowledged",
     "logs.event.audit_reseal": "Audit log re-sealed",
 
@@ -171,6 +178,8 @@ export const logs = {
     "logs.event.password_changed": "Password changed",
     "logs.event.password_link": "Password reset link",
     "logs.event.password_temporary": "Temporary password",
+    "logs.event.mfa_changed": "Two-step verification",
+    "logs.event.mfa_reset": "Two-step verification reset",
 
     "logs.event.sso_role": "Single sign-on roles",
 
@@ -182,6 +191,10 @@ export const logs = {
     "logs.event.group_share": "Group share",
 
     "logs.event.user_created": "Account created",
+    "logs.event.user_disabled": "Account disabled",
+    "logs.event.user_enabled": "Account enabled",
+    "logs.event.user_signed_out": "Signed out by an admin",
+    "logs.event.admin_role": "Administrator role",
     "logs.event.google_link": "Google linked",
 
     "logs.event.registration": "Sign-up",

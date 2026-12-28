@@ -39,27 +39,21 @@ pub struct Pending {
     pub reenroll_factor: bool,
 }
 
-/// 發一條新連結（同一個帳號之前的有效連結一併撤銷），回傳新列的 id。
-/// Issue a new link (the account's earlier live links are revoked in the same transaction); returns its id.
-pub async fn create_link(db: &Db, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<i64> {
-    let now = now_db();
+/// 發一條新連結（同一個帳號還能用的那一條一併撤銷），回傳有沒有撤銷到。
+/// Issue a new link (the account's live one is revoked in the same transaction); returns whether there was one.
+pub async fn create_link(db: &Db, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<bool> {
     let mut tx = db.write.begin().await?;
-    sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"))
-        .bind(&now)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    let id = sqlx::query(&format!("INSERT INTO {LINK} (user_id, token_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"))
+    let replaced = revoke_links_on(&mut tx, user_id).await?;
+    sqlx::query(&format!("INSERT INTO {LINK} (user_id, token_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(user_id)
         .bind(token_hash)
         .bind(created_by)
-        .bind(&now)
+        .bind(now_db())
         .bind(expires_at)
         .execute(&mut *tx)
-        .await?
-        .last_insert_rowid();
+        .await?;
     tx.commit().await?;
-    Ok(id)
+    Ok(replaced)
 }
 
 pub async fn link_by_hash(db: &Db, token_hash: &str) -> sqlx::Result<Option<LinkRow>> {
@@ -77,19 +71,23 @@ pub async fn live_link(db: &Db, user_id: i64) -> sqlx::Result<Option<LinkRow>> {
     .await
 }
 
-/// 撤銷這個帳號所有還沒用掉的連結，回傳撤了幾條（過期的也算進去，無妨）。/ Revoke the account's unused links.
-pub async fn revoke_links(db: &Db, user_id: i64) -> sqlx::Result<u64> {
+/// 撤銷這個帳號還能用的連結，回傳有沒有。過期的不碰：它已經結束了，連結頁也才說得出「過期了」。
+/// Revoke the account's live link; returns whether there was one. One that ran out is left alone: it is over already, and its
+/// page can go on saying that it expired.
+pub async fn revoke_links(db: &Db, user_id: i64) -> sqlx::Result<bool> {
     let mut conn = db.write.acquire().await?;
     revoke_links_on(&mut conn, user_id).await
 }
 
-async fn revoke_links_on(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<u64> {
-    Ok(sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"))
-        .bind(now_db())
+async fn revoke_links_on(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<bool> {
+    let now = now_db();
+    let done = sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
+        .bind(&now)
         .bind(user_id)
+        .bind(&now)
         .execute(&mut *conn)
-        .await?
-        .rows_affected())
+        .await?;
+    Ok(done.rows_affected() > 0)
 }
 
 // ---------------------------------------------------------------- 換密碼：一次寫完 / password writes, all or nothing
@@ -126,30 +124,41 @@ pub async fn redeem_link(db: &Db, link_id: i64, user_id: i64, password_hash: &st
     Ok(Some(cleared))
 }
 
-/// 本人換密碼：寫新密碼、舊的重設連結作廢、結束「先換密碼」。回傳有沒有結束一項待辦。
-/// The person changes their own password: write it, revoke older reset links, end "replace it first". Returns whether
-/// a to-do ended.
-pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
-    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
-    revoke_links_on(&mut tx, user_id).await?;
-    let cleared = clear_pending_on(&mut tx, user_id, true, false).await?;
-    tx.commit().await?;
-    Ok(cleared)
+/// 跟著舊密碼一起結束的。/ What ended together with the old password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    /// 「先換密碼」的待辦。/ The "replace it first" to-do.
+    pub to_do: bool,
+    /// 還能用的重設連結。/ A reset link that still worked.
+    pub link: bool,
+    /// 兩步驟驗證。/ Two-step sign-in.
+    pub factors: bool,
 }
 
-/// 臨時密碼：寫密碼、清掉所有第二因素、連結作廢、記下待辦（先換密碼；`reenroll_factor` = 原本有第二因素，換完要重設）。
-/// 待辦列的 `set_at` 也是 7 天期限的起點，所以它跟密碼一定同時出現。
-/// A temporary password: write it, clear every second factor, revoke links, file the to-do (replace it first;
-/// `reenroll_factor` = the account had a second factor and sets one up again afterwards). The to-do's `set_at` is also
-/// where the 7 days count from, so it never exists without the password or the other way round.
-pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, reenroll_factor: bool, set_by: Option<i64>) -> sqlx::Result<()> {
+/// 本人換密碼：寫新密碼、舊的重設連結作廢、結束「先換密碼」。
+/// The person changes their own password: write it, revoke older reset links, end "replace it first".
+pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx::Result<Ended> {
     let mut tx = db.write.begin().await?;
     super::users::set_password_on(&mut tx, user_id, password_hash).await?;
-    super::mfa::reset_on(&mut tx, user_id).await?;
-    revoke_links_on(&mut tx, user_id).await?;
-    set_pending_on(&mut tx, user_id, Pending { must_change_password: true, reenroll_factor }, set_by).await?;
-    tx.commit().await
+    let link = revoke_links_on(&mut tx, user_id).await?;
+    let to_do = clear_pending_on(&mut tx, user_id, true, false).await?;
+    tx.commit().await?;
+    Ok(Ended { to_do, link, factors: false })
+}
+
+/// 臨時密碼：寫密碼、清掉所有第二因素、連結作廢、記下待辦（先換密碼；原本有第二因素的，換完還要重新設定一個）。
+/// 待辦列的 `set_at` 也是 7 天期限的起點，所以它跟密碼一定同時出現。
+/// A temporary password: write it, clear every second factor, revoke links, file the to-do (replace it first; an account that
+/// had a second factor sets one up again afterwards). The to-do's `set_at` is also where the 7 days count from, so it never
+/// exists without the password or the other way round.
+pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, set_by: Option<i64>) -> sqlx::Result<Ended> {
+    let mut tx = db.write.begin().await?;
+    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
+    let factors = super::mfa::reset_on(&mut tx, user_id).await?.any();
+    let link = revoke_links_on(&mut tx, user_id).await?;
+    set_pending_on(&mut tx, user_id, Pending { must_change_password: true, reenroll_factor: factors }, set_by).await?;
+    tx.commit().await?;
+    Ok(Ended { to_do: false, link, factors })
 }
 
 /// 管理員建立一個用臨時密碼登入的帳號：帳號與「先換密碼」的待辦一起出現。

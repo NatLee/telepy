@@ -29,7 +29,7 @@ use axum::http::{HeaderMap, StatusCode};
 use serde_json::{json, Value};
 
 use crate::auth::extractor::Delegated;
-use crate::auth::mcp::{Credential, McpPrincipal};
+use crate::auth::mcp::Credential;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -68,19 +68,15 @@ pub fn is_cli_sign_in(credential: Credential, machine: bool, client: Option<&db:
 /// Step one, first thing in each handler: may this sign-in call it at all. A web sign-in = [`Caller::Web`];
 /// `telepy login` = [`Caller::Cli`]; anything else delegated (API tokens, tunnel tokens, other apps) = 403
 /// `cli_sign_in_required`.
-pub async fn guard(state: &AppState, delegated: &Delegated) -> ApiResult<Caller> {
+pub fn guard(delegated: &Delegated) -> ApiResult<Caller> {
     let Some(p) = delegated.0.as_deref() else { return Ok(Caller::Web) };
-    if admits(state, p).await? {
+    if is_cli_sign_in(p.credential, p.machine, p.app.as_ref()) {
         return Ok(Caller::Cli);
     }
     Err(refused(
         CLI_SIGN_IN_REQUIRED,
         "Managing accounts from outside the web app needs a telepy login sign-in from your own computer, not an API token or another app. Run telepy login there, or use the web app.",
     ))
-}
-
-async fn admits(state: &AppState, p: &McpPrincipal) -> ApiResult<bool> {
-    Ok(is_cli_sign_in(p.credential, p.machine, p.app(&state.db).await?.as_ref()))
 }
 
 /// CLI 能用的證明方法（終端機做不了 passkey）。純函式。/ The proofs the CLI can give (no passkey in a terminal). Pure.

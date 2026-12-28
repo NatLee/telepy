@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use sqlx::{FromRow, QueryBuilder, Sqlite};
 
 use super::Db;
-use crate::util::db_time;
+use crate::util::{clip, db_time};
 
 /// 留多少（站台設定 `api_call_rows_per_credential` / `api_call_rows_total` / `api_call_hourly_days`，
 /// `SiteSettings::api_call_caps`）。/ How much is kept (the three site settings, through `SiteSettings::api_call_caps`).
@@ -98,14 +98,6 @@ pub struct NewCall {
     pub duration_ms: i64,
     pub ip: Option<String>,
     pub error: Option<String>,
-}
-
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() > n {
-        s.chars().take(n).collect::<String>() + "…"
-    } else {
-        s.to_string()
-    }
 }
 
 /// 一次寫一批（一個 transaction），順便把每把 token 的 `call_count` 加上去。回傳最大的 id。

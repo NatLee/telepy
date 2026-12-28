@@ -495,6 +495,116 @@ async fn cli_sign_ins_are_told_apart_replace_per_computer_and_are_capped() {
     assert!(mcp::resolve(&app.state, &claude_access).await.is_ok(), "the MCP app is untouched");
 }
 
+/// 稽核日誌裡這一種的每一行。/ Every line of this kind in the audit log.
+async fn said(app: &TestApp, kind: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = ? ORDER BY id").bind(kind).fetch_all(&app.state.db.read).await.unwrap()
+}
+
+async fn disconnect(app: &TestApp, token: &str, grant: i64) {
+    let r = app.delete(&format!("/api/oauth/grants/{grant}"), Some(token)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
+}
+
+/// 稽核日誌：每個 app 怎麼連上的、為什麼斷了，各有一行。/ The audit log: how each app was connected and why its connection ended, a line each.
+#[tokio::test]
+async fn the_log_tells_how_an_app_was_connected_and_why_it_ended() {
+    let app = common::spawn().await;
+    let (nat, bob) = app.admin_and_user("nat", "bob").await;
+    let inspector = register_named(&app, "Inspector").await;
+    let connect = async |extra: Value| {
+        let code = approve(&app, &bob, &inspector, "tunnels:read ssh:exec", extra).await;
+        exchange(&app, &inspector, &code).await.json
+    };
+    let delete_tunnel = async |id: i64, options: Value| {
+        let r = app.request(Method::DELETE, &format!("/api/reverse/server/keys/{id}?{}", query(&options.as_object().unwrap().iter().map(|(k, v)| (k.as_str(), v.as_str().unwrap())).collect::<Vec<_>>())), Some(&bob), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    };
+
+    // 只能用一條通道，然後那條通道刪掉了。/ Limited to one tunnel, and then that tunnel is deleted.
+    let box_a = add_box_a(&app, &bob).await.id;
+    connect(json!({"tunnel_ids": [box_a]})).await;
+    delete_tunnel(box_a, json!({"revoke_grants": "true"})).await;
+    // 刪通道的時候，順便把一個連得到它的 app 中斷。/ An app that reaches the tunnel, disconnected along with deleting it.
+    connect(json!({})).await;
+    let box_a = add_box_a(&app, &bob).await.id;
+    delete_tunnel(box_a, json!({"revoke_grant_ids": "2"})).await;
+    // 本人中斷、管理員中斷；已經結束的再按一次沒有第二行。/ Ended by its owner, and by an administrator; ending it again adds no line.
+    connect(json!({})).await;
+    disconnect(&app, &bob, 3).await;
+    disconnect(&app, &bob, 3).await;
+    connect(json!({})).await;
+    disconnect(&app, &nat, 4).await;
+    // app 自己登出；再一次還是 200，沒有第二行。/ The app signs itself out; once more is still a 200, with no second line.
+    let tokens = connect(json!({})).await;
+    for _ in 0..2 {
+        let r = form(&app, "/api/oauth/revoke", &[("token", tokens["access_token"].as_str().unwrap()), ("client_id", &inspector)], None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    // 過期的：早就沒有了。/ One that has run out was gone already.
+    connect(json!({})).await;
+    sqlx::query("UPDATE telepy_oauth_grant SET refresh_expires_at = '2026-01-01 00:00:00.000000' WHERE id = 6").execute(&app.state.db.write).await.unwrap();
+    disconnect(&app, &bob, 6).await;
+    let connected = |n: i64| format!("bob connected the app \"Inspector\" (sign-in {n}): tunnels:read, ssh:exec; every tunnel");
+    assert_eq!(
+        said(&app, "connected_app").await,
+        [
+            "bob connected the app \"Inspector\" (sign-in 1): tunnels:read, ssh:exec; only box-a",
+            "the app \"Inspector\" (sign-in 1) of bob ended: the last tunnel it was for, box-a, was deleted",
+            &connected(2),
+            "bob disconnected the app \"Inspector\" (sign-in 2) while deleting the tunnel box-a",
+            &connected(3),
+            "bob disconnected the app \"Inspector\" (sign-in 3)",
+            &connected(4),
+            "nat disconnected the app \"Inspector\" (sign-in 4) of bob",
+            &connected(5),
+            "the app \"Inspector\" (sign-in 5) of bob signed itself out",
+            &connected(6),
+        ]
+    );
+}
+
+/// `telepy login` 也一樣：同一台電腦再登入一次就取代舊的、超過上限就登出最久沒用的；用代碼登入的，名稱沒有人對過。
+/// `telepy login` just the same: once more from one computer replaces the earlier sign-in, one over the limit signs out the
+/// least recently used, and with a code nobody checked the computer's name.
+#[tokio::test]
+async fn the_log_tells_how_a_cli_was_signed_in_and_why_it_ended() {
+    let app = common::spawn().await;
+    let (nat, bob) = app.admin_and_user("nat", "bob").await;
+    cli_login(&app, &bob, "mac", json!({})).await;
+    let (client_id, access) = cli_login(&app, &bob, "mac", json!({"replace": true})).await;
+    let r = form(&app, "/api/oauth/revoke", &[("token", &access), ("client_id", &client_id)], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    set_code_sign_in(&app, true).await;
+    let device = register_device(&app, "build-box").await;
+    let (device_code, user_code) = start_device(&app, &device, "tunnels:read").await;
+    let found = app.post("/api/oauth/device/lookup", Some(&bob), json!({"user_code": user_code})).await.json;
+    let r = app.post("/api/oauth/device/decide", Some(&bob), json!({"request_id": found["request_id"], "user_code": user_code, "approve": true, "scopes": ["tunnels:read"]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(poll_device(&app, &device, &device_code).await.status, StatusCode::OK);
+    disconnect(&app, &nat, 3).await;
+    cli_login(&app, &bob, "old laptop", json!({})).await;
+    disconnect(&app, &bob, 4).await;
+    assert_eq!(
+        said(&app, "cli_sign_in").await,
+        [
+            "bob signed in with telepy CLI (mac, sign-in 1): tunnels:read; every tunnel",
+            "bob signed in with telepy CLI (mac, sign-in 2): tunnels:read; every tunnel",
+            "telepy CLI (mac, sign-in 1) of bob ended: replaced by sign-in 2",
+            "telepy CLI (mac, sign-in 2) of bob signed itself out",
+            "bob approved a sign-in with a code for telepy CLI (build-box, name not verified, sign-in 3): tunnels:read; every tunnel",
+            "nat signed out telepy CLI (build-box, name not verified, sign-in 3) of bob",
+            "bob signed in with telepy CLI (\"old laptop\", sign-in 4): tunnels:read; every tunnel",
+            "bob signed out telepy CLI (\"old laptop\", sign-in 4)",
+        ]
+    );
+    for i in 0..=10 {
+        cli_login(&app, &bob, &format!("host-{i}"), json!({})).await;
+    }
+    assert_eq!(said(&app, "cli_sign_in").await.last().unwrap(), "telepy CLI (host-0, sign-in 5) of bob ended: more than 10 CLI sign-ins, and this one was unused the longest");
+    assert_eq!(said(&app, "connected_app").await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn code_exchange_refresh_rotation_and_revocation() {
     let app = common::spawn().await;
@@ -625,6 +735,8 @@ async fn a_rotated_refresh_token_used_again_later_revokes_the_grant() {
     assert!(mcp::resolve(&app.state, &access).await.is_err(), "and so did its access token");
     let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
     assert_eq!(grants, json!([]), "no longer a connected app");
+    let ended = said(&app, "connected_app").await.pop().unwrap();
+    assert!(ended.ends_with("(sign-in 1) of admin ended: a refresh token it had already replaced was used again, so someone else may hold it"), "{ended}");
 }
 
 #[tokio::test]
@@ -743,7 +855,7 @@ async fn the_join_scope_is_asked_for_by_name_and_only_makes_join_commands() {
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 async fn set_code_sign_in(app: &TestApp, on: bool) {
-    db::settings::update_field(&app.state.db, "signin_device_code", db::settings::SettingValue::Bool(on)).await.unwrap();
+    db::settings::save(&app.state.db, vec![("signin_device_code", db::settings::SettingValue::Bool(on))], None).await.unwrap().unwrap();
 }
 
 /// `telepy login` 用代碼登入時註冊的 client。/ The client `telepy login` registers to sign in with a code.

@@ -283,7 +283,7 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!([]));
     let ev = events(&app, "password_temporary").await;
-    assert_eq!(ev, ["root set a temporary password for bob; two-step sign-in removed; 1 browser signed out", "root set a temporary password for bob"]);
+    assert_eq!(ev, ["root set a temporary password for bob, valid for 7 days; two-step sign-in removed; 1 browser signed out", "root set a temporary password for bob, valid for 7 days"]);
 
     // 原本沒有第二因素的帳號：只要換密碼。/ An account that had no factor only has to replace the password.
     app.login("carol", "pw").await;
@@ -299,6 +299,65 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let web = token_for(&app, "carol", "carol's own one").await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!([]));
+}
+
+/// 稽核日誌：密碼的每一次改變一行。還能用的連結因此失效，那一行也說；早就過期的不算。
+/// The audit log: a line for each change of a password. When a link that still worked stops working, that line says so too;
+/// one that had run out does not count.
+#[tokio::test]
+async fn the_log_tells_what_happened_to_a_password() {
+    let app = common::spawn().await;
+    let (admin, _) = app.admin_and_user("root", "bob").await;
+    let bob = uid(&app, "bob").await;
+    let link = format!("/api/user/users/{bob}/password-link");
+    let make = async |body: Value| {
+        let r = app.post(&link, Some(&admin), body).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        link_token(&r.json)
+    };
+    let change = async |from: &str, to: &str| {
+        let web = token_for(&app, "bob", from).await;
+        let r = app.post("/api/auth/password", Some(&web), json!({"current_password": from, "new_password": to})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    };
+
+    make(json!({"expires_in": 5 * 3600})).await;
+    let latest = make(json!({"sign_out": false})).await;
+    sqlx::query("UPDATE telepy_password_link SET expires_at = '2026-01-01 00:00:00.000000'").execute(&app.state.db.write).await.unwrap();
+    // 收回一條過期的：沒有東西可以收回，連結頁也還是說它過期了。/ Cancelling one that ran out: nothing to cancel, and its page still says it expired.
+    assert_eq!(app.delete(&link, Some(&admin)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(app.post("/api/auth/password-link/check", None, json!({"token": latest})).await.json["code"], "link_expired");
+    make(json!({"sign_out": false})).await;
+    for _ in 0..2 {
+        assert_eq!(app.delete(&link, Some(&admin)).await.status, StatusCode::NO_CONTENT);
+    }
+    change("pw", "the second password").await;
+    let _elsewhere = token_for(&app, "bob", "the second password").await;
+    make(json!({"sign_out": false})).await;
+    change("the second password", "the third password").await;
+    let r = app.post("/api/auth/password-link/redeem", None, json!({"token": make(json!({"sign_out": false})).await, "password": "the fourth password"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    make(json!({})).await;
+    let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "Temp-4821-pass"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    let said: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event IN ('password_link', 'password_changed', 'password_temporary') ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(
+        said,
+        [
+            "root made a password reset link for bob, valid for 5 hours; 1 browser signed out",
+            "root made a password reset link for bob, valid for 3 days; the one before it stopped working",
+            "root made a password reset link for bob, valid for 3 days",
+            "root cancelled bob's password reset link",
+            "bob changed their password",
+            "root made a password reset link for bob, valid for 3 days",
+            "bob changed their password, signing out 2 other browsers; a reset link for it stopped working",
+            "root made a password reset link for bob, valid for 3 days",
+            "bob set a new password with a reset link, signing out 1 browser",
+            "root made a password reset link for bob, valid for 3 days",
+            "root set a temporary password for bob, valid for 7 days; their reset link stopped working",
+        ]
+    );
 }
 
 /// 臨時密碼設好 7 天還沒換掉就不能登入：密碼對了才說過期（錯的照舊 401），管理員的視窗看得到期限與「已過期」，
@@ -468,7 +527,7 @@ async fn the_server_command_prints_a_link_or_sets_a_temporary_password() {
     assert_eq!(reset_command(&app.state, "bob", "24h", false, false).await.unwrap(), 0);
     assert!(db::passwords::live_link(&app.state.db, bob).await.unwrap().unwrap().created_by.is_none());
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::OK);
-    assert!(events(&app, "password_link").await.last().unwrap().starts_with("telepy-server sent bob a password reset link, valid for 1 day"));
+    assert_eq!(events(&app, "password_link").await, ["telepy-server (command line) made a password reset link for bob, valid for 1 day"]);
 
     // 密碼直接給，不經環境變數：所有整合測試在同一個行程裡同時跑。/ The password is passed in, not through the
     // environment: every integration test runs in one process at the same time.
@@ -476,6 +535,7 @@ async fn the_server_command_prints_a_link_or_sets_a_temporary_password() {
     assert_eq!(telepy_server::api::passwords::reset_command_with(&app.state, "bob", "3d", true, true, typed).await.unwrap(), 0);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::UNAUTHORIZED);
     assert!(db::passwords::live_link(&app.state.db, bob).await.unwrap().is_none());
+    assert_eq!(events(&app, "password_temporary").await, ["telepy-server (command line) set a temporary password for bob, valid for 7 days; their reset link stopped working; 1 browser signed out"]);
     let web = token_for(&app, "bob", "Temp-from-shell").await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!(["password"]));
 }

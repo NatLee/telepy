@@ -9,12 +9,15 @@ use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Pr
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
+use tracing::Instrument;
 
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
+use crate::access_change::Actor;
 use crate::api;
 use crate::api::doc::ApiDoc;
+use crate::error::ApiError;
 use crate::state::AppState;
 use crate::ws;
 
@@ -88,6 +91,25 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     api_router().split_for_parts().1
 }
 
+/// 這些範圍的請求改的是整個網站、別人的帳號，或是一種進得了帳號的方式。每一個改動在稽核日誌都有一行（`tests/admin_log.rs` 照這
+/// 張表一條一條路由地查），而且一旦開始就做完（[`finished`]）。
+/// Requests in these areas change the whole site, somebody else's account or a way into an account. Each change has its line in
+/// the audit log (`tests/admin_log.rs` goes through the routes of this list one by one), and what has begun is finished
+/// ([`finished`]).
+pub const ON_THE_RECORD: &[&str] = &[
+    "/api/access/",
+    "/api/auth/",
+    "/api/command-rules",
+    "/api/notifications/defaults",
+    "/api/oauth/",
+    "/api/reverse/user/keys",
+    "/api/scim/",
+    "/api/site/",
+    "/api/snippets",
+    "/api/user/",
+    "/api/webhooks",
+];
+
 pub fn build(state: AppState) -> Router {
     // Django：CORS_ALLOW_ALL_ORIGINS + CORS_ALLOW_CREDENTIALS → 回應 echo Origin。
     // tower-http 不允許 `*` 搭配 credentials，所以用 mirror（語意相同）。
@@ -127,6 +149,7 @@ pub fn build(state: AppState) -> Router {
         .merge(crate::mcp::router(state.clone()))
         // SCIM 帳號同步（自己的權杖、不在 OpenAPI 裡）。/ SCIM provisioning (its own tokens; not in the OpenAPI document).
         .merge(crate::scim::api::router())
+        .layer(axum::middleware::from_fn(finished))
         .layer(cors)
         // 後端的每個回應：瀏覽器不猜內容型別（JSON、下載、錄影檔都不會被當成網頁），也不能被放進任何 iframe
         // （後端自己唯一的網頁是 Swagger UI）。handler 自己設過的不蓋掉。
@@ -178,8 +201,9 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
     let started = std::time::Instant::now();
     let mut resp = next.run(req).await;
     if let Some(call) = slot.get() {
+        let caller = &call.caller;
         // 這把 token 什麼時候到期：CLI 在快到期時提醒（不用多問一次）。/ When this token expires: the CLI warns when it is close (no extra request).
-        if let Some(at) = call.token_expires.as_deref().and_then(|v| axum::http::HeaderValue::from_str(v).ok()) {
+        if let Some(at) = caller.token_expires.as_deref().and_then(|v| axum::http::HeaderValue::from_str(v).ok()) {
             resp.headers_mut().insert(axum::http::HeaderName::from_static("telepy-token-expires"), at);
         }
         let status = resp.status().as_u16();
@@ -187,25 +211,40 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
         let route = format!("{}{}", template.unwrap_or_else(|| path.clone()), if call.only_asks { "?dry_run=true" } else { "" });
         state.api_calls.record(crate::api_calls::NewCall {
             at: crate::util::now_db(),
-            user_id: call.user_id,
-            token_id: call.credential.token_id(),
-            grant_id: call.credential.grant_id(),
-            client_name: call.client_name.clone(),
+            user_id: caller.user.id,
+            token_id: caller.credential.token_id(),
+            grant_id: caller.credential.grant_id(),
+            client_name: caller.client_name.clone(),
             kind: "rest",
             method: method.to_string(),
             route,
             tunnel_id: call.tunnel_id,
             status: i64::from(status),
             duration_ms: started.elapsed().as_millis() as i64,
-            ip: call.ip.clone(),
+            ip: caller.ip.clone(),
             error: None,
         });
         if call.passed && !call.only_asks && !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) && !path.starts_with("/api/ai/") {
-            let msg = format!("{} via {}: {method} {} → {status}", call.username, call.client_name, crate::join::redact_tokens(&path));
+            let msg = format!("{}: {method} {} → {status}", Actor::delegated(caller), crate::join::redact_tokens(&path));
             state.gateway.event("token_call", None, None, call.tunnel_id, msg).await;
         }
     }
     resp
+}
+
+/// 連線一斷（關掉分頁、前面的代理不等了），axum 就丟掉處理到一半的請求：東西改了，那一行還沒寫。[`ON_THE_RECORD`] 的請求在自己的
+/// task 裡跑，連最後那一行一起做完。其他的照舊：上傳、等待、掃描本來就該在沒有人聽的時候停下來。
+/// When the connection goes (a closed tab, a proxy that gave up), axum drops the request half done: the change is made and its
+/// line isn't written. What is [`ON_THE_RECORD`] runs in a task of its own, to the end, its line included. The rest stays as it
+/// was: an upload, a wait or a scan ought to stop when nobody listens any more.
+async fn finished(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    if !ON_THE_RECORD.iter().any(|area| req.uri().path().starts_with(area)) {
+        return next.run(req).await;
+    }
+    api::detached::to_the_end(next.run(req).in_current_span()).await.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "a request's task failed");
+        ApiError::internal(format!("The work stopped unexpectedly: {e}")).into_response()
+    })
 }
 
 /// API 文件關掉時回 404（跟沒有這條路由一樣）。/ 404 while the API docs are off, as if the route didn't exist.

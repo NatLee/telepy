@@ -217,14 +217,18 @@ pub async fn grant_touch(db: &Db, id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// 撤銷：標記時間並丟掉 refresh token 雜湊（之後的 refresh / access 都失效）。
-pub async fn grant_revoke(db: &Db, id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {G} SET revoked_at = ?, refresh_token_hash = NULL WHERE id = ? AND revoked_at IS NULL"))
-        .bind(now_db())
+/// 撤銷：標記時間並丟掉 refresh token 雜湊（之後的 refresh / access 都失效）。回傳結束掉的那一個；先前撤銷過的、早就過期的，
+/// 沒有東西可以結束。
+/// Revoke: note when, and drop the refresh token's hash (every later refresh and access fails). Returns the grant that ended by
+/// this; one revoked before, or long expired, had nothing left to end.
+pub async fn grant_revoke(db: &Db, id: i64) -> sqlx::Result<Option<Grant>> {
+    let now = now_db();
+    let revoked: Option<Grant> = sqlx::query_as(&format!("UPDATE {G} SET revoked_at = ?, refresh_token_hash = NULL WHERE id = ? AND revoked_at IS NULL RETURNING {G_COLS}"))
+        .bind(&now)
         .bind(id)
-        .execute(&db.write)
+        .fetch_optional(&db.write)
         .await?;
-    Ok(())
+    Ok(revoked.filter(|g| g.refresh_expires_at.as_ref().is_some_and(|end| *end > now)))
 }
 
 /// 使用者目前有效的 grant（Connected apps）。/ The user's active grants, newest first.

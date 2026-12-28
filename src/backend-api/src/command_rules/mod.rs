@@ -15,6 +15,7 @@
 pub mod line;
 pub mod matcher;
 pub mod terminal;
+pub mod told;
 pub mod typed;
 
 use crate::util::TimeMath;
@@ -31,7 +32,7 @@ use tokio::sync::watch;
 use crate::db::{self, command_rules::{EventRow, NewEvent, RuleRow}, tunnels::Tunnel, users::User};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, now_db};
+use crate::util::{clip, db_time, db_to_iso_utc_z, now_db};
 use crate::webhooks::{Event, Kind as WebhookKind};
 pub use matcher::{Action, Ctx, Kind, Matcher, Mode, Rule, Scope, Source, Verdict, Via, Who};
 
@@ -299,13 +300,6 @@ pub async fn check(state: &AppState, r: &Requester, lines: &[String]) -> Option<
     matcher::evaluate(&set.rules, lines, &ctx).decision().cloned()
 }
 
-fn clip(command: &str) -> String {
-    match command.char_indices().nth(COMMAND_MAX) {
-        Some((i, _)) => format!("{}…", command.get(..i).unwrap_or_default()),
-        None => command.to_string(),
-    }
-}
-
 fn scope_of(rule: &Rule) -> &'static str {
     rule.record_scope()
 }
@@ -371,7 +365,7 @@ fn reverse_port(t: Option<&Tunnel>) -> Option<u16> {
 
 /// 記下一個被擋下的指令（紀錄 + 隧道 Logs）。/ Record a blocked command (event row + the tunnel's Logs).
 pub async fn record_block(state: &AppState, r: &Requester, command: &str, rule: &Rule) -> Option<EventRow> {
-    let command = clip(command);
+    let command = clip(command, COMMAND_MAX);
     let row = db::command_rules::create_event(&state.db, &new_event(r, &command, rule, None, "blocked", None)).await;
     let tunnel = db::tunnels::by_id(&state.db, r.tunnel_id).await.ok().flatten();
     // 「只有我」的規則是自己的護欄：不通知 owner。/ An "only me" rule is a personal guard: the owner isn't told.
@@ -407,7 +401,7 @@ pub async fn record_block(state: &AppState, r: &Requester, command: &str, rule: 
 /// File an approval request: record it (approvers snapshotted), notify the approvers (the rule's own, else the owner
 /// and ADMINs) and the requester, return it with its channel.
 pub async fn request(state: &AppState, r: &Requester, command: &str, rule: &Rule) -> anyhow::Result<(EventRow, watch::Receiver<Outcome>)> {
-    let command = clip(command);
+    let command = clip(command, COMMAND_MAX);
     // 規則自己的時間比網站設定短才算（網站設定是上限）。/ A rule's own wait counts only below the site setting (a ceiling).
     let site = db::settings::get_solo(&state.db).await.map(|s| s.command_approval_timeout).unwrap_or(300).clamp(30, 86_400);
     let timeout = rule.approval_timeout.map_or(site, |t| t.clamp(30, site));
@@ -625,7 +619,7 @@ pub enum AgentApproval {
 /// An agent command that needs approval: reuse a pending or freshly approved request for the same command from the
 /// same app, or file a new one; wait up to [`AGENT_WAIT`].
 pub async fn agent_approval(state: &AppState, r: &Requester, command: &str, rule: &Rule) -> anyhow::Result<AgentApproval> {
-    let command = clip(command);
+    let command = clip(command, COMMAND_MAX);
     let since = db_time(Utc::now().minus(crate::util::span::seconds(APPROVAL_REUSE_SECS)));
     let existing = if r.grant_id.is_some() || r.token_id.is_some() {
         db::command_rules::reusable_agent_request(&state.db, r.user_id, r.grant_id, r.token_id, r.tunnel_id, &r.account, &command, &since).await?

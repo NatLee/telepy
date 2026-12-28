@@ -207,7 +207,7 @@ pub async fn set_created_by(db: &Db, id: i64, user_id: i64) -> sqlx::Result<()> 
     Ok(())
 }
 
-/// 撤銷；已撤銷的不動。回是否真的改了。/ Revoke; returns whether it changed anything.
+/// 撤銷；已撤銷的不動。回是否真的改了。/ Revoke; one that was revoked stays as it is. Returns whether it changed anything.
 pub async fn revoke(db: &Db, id: i64) -> sqlx::Result<bool> {
     let n = sqlx::query(&format!("UPDATE {T} SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")).bind(now_db()).bind(id).execute(&db.write).await?.rows_affected();
     Ok(n == 1)

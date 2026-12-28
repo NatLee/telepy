@@ -6,7 +6,7 @@
 //! and changes the accounts and groups it created. Not in the OpenAPI document (that is for people and API tokens;
 //! a SCIM token opens nothing else).
 
-use crate::util::JsonAt;
+use crate::util::{quoted, JsonAt};
 use std::collections::BTreeSet;
 
 use axum::body::Bytes;
@@ -136,19 +136,18 @@ fn as_scim(r: &ScimUserRow) -> ScimUser {
 async fn store(state: &AppState, p: &Provider, user_id: i64, was_active: bool, u: &ScimUser) -> Result<(), ScimError> {
     db::scim::set_profile(&state.db, user_id, &u.given_name, &u.family_name, u.email.as_deref().unwrap_or("")).await.map_err(internal)?;
     db::scim::upsert_user(&state.db, p.id, user_id, &u.user_name, u.external_id.as_deref(), u.display_name.as_deref()).await.map_err(internal)?;
-    let username = db::users::by_id(&state.db, user_id).await.map_err(internal)?.map(|x| x.username).unwrap_or_default();
     if was_active && !u.active {
         // 最後一位管理員不停用（網站不能沒人管）。/ Never the last active administrator.
-        let user = db::users::by_id(&state.db, user_id).await.map_err(internal)?;
-        if user.as_ref().is_some_and(|x| x.is_superuser) && db::oidc::other_admins(&state.db, user_id).await.map_err(internal)? == 0 {
-            state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) asked to deactivate {username}, the last administrator; left active", p.name)).await;
-            return Ok(());
+        let admin = db::users::by_id(&state.db, user_id).await.map_err(internal)?.filter(|x| x.is_superuser);
+        if let Some(admin) = admin {
+            if db::oidc::other_admins(&state.db, user_id).await.map_err(internal)? == 0 {
+                state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) asked to deactivate {}, the last administrator; left active", p.name, admin.username)).await;
+                return Ok(());
+            }
         }
         crate::access_recheck::disable(state, Actor::directory(&p.name), user_id).await.map_err(broken)?;
-        state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) deactivated {username}", p.name)).await;
     } else if !was_active && u.active {
         crate::access_recheck::enable(state, Actor::directory(&p.name), user_id).await.map_err(broken)?;
-        state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) reactivated {username}", p.name)).await;
     }
     Ok(())
 }
@@ -445,7 +444,7 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, body: B
     .map_err(internal)?;
     db::scim::insert_group(&state.db, p.id, id, g.external_id.as_deref()).await.map_err(internal)?;
     set_members(&state, &p, id, role, &g.members).await?;
-    state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) created the {noun} \"{}\"", p.name, g.display_name)).await;
+    state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) created the {noun} {}", p.name, quoted(&g.display_name))).await;
     let row = managed_group(&state, &p, id).await?;
     let members = managed_members(&state, &p, id).await?;
     Ok(scim_response(StatusCode::CREATED, group_json(&base(&state, &headers), &row, Some(&members))))
@@ -472,7 +471,7 @@ async fn store_group(state: &AppState, p: &Provider, row: &ScimGroupRow, g: &Sci
             db::features::update_share_group(&state.db, row.group_id, Some(&g.display_name), None).await
         }
         .map_err(internal)?;
-        state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) renamed the {noun} \"{}\" to \"{}\"", p.name, row.name, g.display_name)).await;
+        state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) renamed the {noun} {} to {}", p.name, quoted(&row.name), quoted(&g.display_name))).await;
     }
     db::scim::touch_group(&state.db, p.id, row.group_id, g.external_id.as_deref()).await.map_err(internal)?;
     set_members(state, p, row.group_id, role, &g.members).await
@@ -511,7 +510,7 @@ async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Path(id
     db::oidc::forget_user_group(&state.db, row.group_id).await.map_err(internal)?;
     db::scim::forget_group(&state.db, row.group_id).await.map_err(internal)?;
     let noun = if row.is_role() { "role" } else { "group" };
-    state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) deleted the {noun} \"{}\"", p.name, row.name)).await;
+    state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) deleted the {noun} {}", p.name, quoted(&row.name))).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

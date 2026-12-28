@@ -44,6 +44,11 @@ async fn forget_totp_step(app: &TestApp, uid: i64) {
     sqlx::query("UPDATE telepy_user_mfa SET totp_last_step = NULL WHERE user_id = ?").bind(uid).execute(&app.state.db.write).await.unwrap();
 }
 
+/// 稽核日誌裡這一種的每一行。/ Every line of this kind in the audit log.
+async fn said(app: &TestApp, kind: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = ? ORDER BY id").bind(kind).fetch_all(&app.state.db.read).await.unwrap()
+}
+
 async fn password_login(app: &TestApp, username: &str) -> Value {
     let r = app.post("/api/auth/token", None, json!({"username": username, "password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -266,6 +271,8 @@ async fn passkeys_register_second_factor_usernameless_and_reauth() {
     let ids: Vec<i64> = app.get("/api/auth/mfa", Some(&web)).await.json["passkeys"].as_array().unwrap().iter().map(|p| p["id"].as_i64().unwrap()).collect();
     let r = app.patch(&format!("/api/auth/passkeys/{}", ids[1]), Some(&web), json!({"name": "  Pixel  "})).await;
     assert_eq!(r.json["name"], "Pixel");
+    // 名字沒變：不是一次改名。/ The same name again is no rename.
+    assert_eq!(app.patch(&format!("/api/auth/passkeys/{}", ids[1]), Some(&web), json!({"name": "Pixel"})).await.status, StatusCode::OK);
     assert_eq!(app.patch(&format!("/api/auth/passkeys/{}", ids[1]), Some(&web), json!({"name": ""})).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(app.delete(&format!("/api/auth/passkeys/{}", ids[0]), Some(&web)).await.status, StatusCode::FORBIDDEN);
     let proof = reauth_with_passkey(&app, &web, &mut phone).await;
@@ -283,6 +290,19 @@ async fn passkeys_register_second_factor_usernameless_and_reauth() {
     register_passkey(&app, &bob, &mut bob_key, "Bob key", None).await;
     let bob_pk = app.get("/api/auth/mfa", Some(&bob)).await.json["passkeys"][0]["id"].as_i64().unwrap();
     assert_eq!(app.patch(&format!("/api/auth/passkeys/{bob_pk}"), Some(&web), json!({"name": "x"})).await.status, StatusCode::NOT_FOUND);
+
+    assert_eq!(
+        said(&app, "mfa_changed").await,
+        [
+            "admin added the passkey \"Laptop\": two-step sign-in is on",
+            "admin added the passkey \"Phone\"",
+            "admin made new recovery codes; the old ones stopped working",
+            "admin renamed the passkey \"Phone\" to \"Pixel\"",
+            "admin removed the passkey \"Laptop\"",
+            "admin removed the passkey \"Pixel\": two-step sign-in is off",
+            "bob added the passkey \"Bob key\": two-step sign-in is on",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -471,4 +491,9 @@ async fn required_passkey_is_separate_from_totp() {
     register_passkey(&app, &bob, &mut bob_phone, "Phone", Some(json!({"method": "totp", "code": code_at(&bob_secret, now())}))).await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob)).await.json["mfa_missing"], json!([]));
     assert_eq!(app.get("/api/reverse/server/dashboard", Some(&bob)).await.status, StatusCode::OK);
+
+    // 管理員重設：拿掉了哪些。/ An administrator's reset: what it removed.
+    let reset = format!("/api/user/users/{}/mfa", user_id(&app, &bob).await);
+    assert_eq!(app.delete(&reset, Some(&admin)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(said(&app, "mfa_reset").await, ["admin reset bob's two-step sign-in: the authenticator app and 1 passkey removed"]);
 }

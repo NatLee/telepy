@@ -6,7 +6,7 @@
 //! takes effect immediately rather than when the access token expires.
 
 use crate::util::TimeMath;
-use crate::db::{self, users::User};
+use crate::db::{self, oauth::Client, users::User};
 use crate::oauth;
 use crate::state::AppState;
 use crate::util::db_time;
@@ -57,6 +57,7 @@ impl McpPrincipal {
             user,
             client_id: "web".into(),
             client_name: WEB_CLIENT_NAME.into(),
+            app: None,
             scopes: vec!["browser:use".into()],
             tunnel_ids: None,
             ip,
@@ -90,7 +91,10 @@ pub struct McpPrincipal {
     pub user: User,
     pub credential: Credential,
     pub client_id: String,
+    /// 給人看的名稱（API 的 `client_name`）；日誌的句子由 `access_change::Actor` 寫。/ The name shown to people (`client_name` in the API); a sentence for the log is `access_change::Actor`'s to write.
     pub client_name: String,
+    /// 登入的話，它登記成哪個 app；token 和網頁沒有，登記不見了的也沒有。/ For a sign-in, the app it registered as; none for a token and the web, nor where that registration is gone.
+    pub app: Option<Client>,
     pub scopes: Vec<String>,
     /// None = 使用者看得到的全部隧道。/ None = every tunnel the user can see.
     pub tunnel_ids: Option<Vec<i64>>,
@@ -112,13 +116,6 @@ pub struct McpPrincipal {
 }
 
 impl McpPrincipal {
-    /// 登入的話，它登記成哪個 app；token 和網頁沒有。/ For a sign-in, the app it registered as; tokens and the web have none.
-    pub async fn app(&self, db: &db::Db) -> sqlx::Result<Option<db::oauth::Client>> {
-        match self.credential {
-            Credential::Grant(_) => db::oauth::client_by_id(db, &self.client_id).await,
-            Credential::Token(_) | Credential::Web(_) => Ok(None),
-        }
-    }
     /// `tunnels:manage` 也算有 `tunnels:join`（`api_tokens::grants`）。/ `tunnels:manage` counts as `tunnels:join`.
     pub fn has_scope(&self, scope: &str) -> bool {
         crate::auth::api_tokens::grants(&self.scopes, scope)
@@ -240,6 +237,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         credential: Credential::Token(t.id),
         client_id: t.prefix.clone(),
         client_name: if machine { machine_client_name(&t.name) } else { token_client_name(&t.name) },
+        app: None,
         scopes: t.scopes(),
         ip: None,
         denied,
@@ -271,9 +269,9 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         return Err(McpAuthError::Invalid);
     }
     let denied = crate::features::Feature::ALL.into_iter().filter(|f| !policy.allowed(&user, *f)).collect();
-    let client = db::oauth::client_by_id(&state.db, &grant.client_id).await.ok().flatten();
-    let in_a_browser = client.as_ref().is_some_and(|c| !c.device);
-    let client_name = client.map(|c| c.client_name).unwrap_or_default();
+    let app = db::oauth::client_by_id(&state.db, &grant.client_id).await.map_err(|_| McpAuthError::Invalid)?;
+    let in_a_browser = app.as_ref().is_some_and(|c| !c.device);
+    let client_name = app.as_ref().map(|c| c.client_name.clone()).unwrap_or_default();
     let stale_before = db_time(now.minus(crate::util::span::seconds(TOUCH_INTERVAL_SECS)));
     if grant.last_used_at.as_deref().map(|t| t < stale_before.as_str()).unwrap_or(true) {
         if let Err(e) = db::oauth::grant_touch(&state.db, grant.id).await {
@@ -294,6 +292,7 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         credential: Credential::Grant(grant.id),
         client_id: grant.client_id,
         client_name,
+        app,
         scopes,
         ip: None,
         denied,

@@ -16,6 +16,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{body_object, AppJson};
 use super::admin_cli;
 use super::first_proof::{ask_provider, provider_just_confirmed};
+use crate::access_change::{Actor, Doer};
 use crate::auth::extractor::{CurrentSession, Delegated};
 use crate::auth::password::{check_password, make_password};
 use crate::auth::AuthUser;
@@ -24,7 +25,7 @@ use crate::db::{self, passwords::Pending, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::password_rules;
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, json_str, now_db, parse_db_datetime};
+use crate::util::{db_time, db_to_iso_utc_z, human_duration, json_str, now_db, parse_db_datetime, plural, utc_minutes};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -165,16 +166,13 @@ fn optional_bool(body: &Value, key: &str, default: bool) -> ApiResult<bool> {
     }
 }
 
-async fn hash(password: String) -> ApiResult<String> {
-    tokio::task::spawn_blocking(move || make_password(&password)).await.map_err(|e| ApiError::internal(e.to_string()))
+/// 一行紀錄的尾巴：幾個瀏覽器因此登出了。/ The tail of a line: how many browsers were signed out by it.
+fn and_signed_out(browsers: usize) -> String {
+    if browsers > 0 { format!("; {} signed out", plural(browsers, "browser", "browsers")) } else { String::new() }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
+async fn hash(password: String) -> ApiResult<String> {
+    tokio::task::spawn_blocking(move || make_password(&password)).await.map_err(|e| ApiError::internal(e.to_string()))
 }
 
 // ---------------------------------------------------------------- your own password
@@ -192,7 +190,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 ))]
 async fn change_password(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    Doer(user, actor): Doer,
     CurrentSession(sid): CurrentSession,
     meta: ClientMeta,
     headers: HeaderMap,
@@ -224,13 +222,17 @@ async fn change_password(
     let first = !has_password(&user);
     // 舊的重設連結不再需要；臨時密碼的「先換密碼」完成（跟密碼同一個交易）。
     // Older reset links are moot; the temporary password is replaced (one transaction with the password).
-    if db::passwords::change_password(&state.db, user.id, &hash(new).await?).await? {
+    let ended = db::passwords::change_password(&state.db, user.id, &hash(new).await?).await?;
+    if ended.to_do {
         invalidate(&state);
     }
     let signed_out = if sign_out_others { crate::auth::sessions::revoke_all(&state, user.id, sid, "user").await? } else { 0 };
     let what = if first { "set a password" } else { "changed their password" };
-    let tail = if signed_out > 0 { format!(", signing out {}", plural(signed_out, "other browser", "other browsers")) } else { String::new() };
-    state.gateway.event("password_changed", None, None, None, format!("{} {what}{tail}", user.username)).await;
+    // 用 token 改的自己不在瀏覽器裡，登出的就不是「其他」瀏覽器。/ With a token there is no browser of one's own, so the ones signed out are not the "other" ones.
+    let (one, many) = if sid.is_some() { ("other browser", "other browsers") } else { ("browser", "browsers") };
+    let out = if signed_out > 0 { format!(", signing out {}", plural(signed_out, one, many)) } else { String::new() };
+    let link = if ended.link { "; a reset link for it stopped working" } else { "" };
+    state.gateway.event("password_changed", None, None, None, format!("{actor} {what}{out}{link}")).await;
     Ok(Json(json!({ "changed": true, "signed_out": signed_out })))
 }
 
@@ -329,8 +331,9 @@ async fn link_redeem(State(state): State<AppState>, AppJson(body): AppJson<Value
         Some(false) => {}
     }
     let signed_out = crate::auth::sessions::revoke_all(&state, user.id, None, "user").await?;
-    let tail = if signed_out > 0 { format!(", signing out {}", plural(signed_out, "browser", "browsers")) } else { String::new() };
-    state.gateway.event("password_link", None, None, None, format!("{} set a new password with a reset link{tail}", user.username)).await;
+    let what = if has_password(&user) { "set a new password with a reset link" } else { "set a password with the setup link" };
+    let out = if signed_out > 0 { format!(", signing out {}", plural(signed_out, "browser", "browsers")) } else { String::new() };
+    state.gateway.event("password_link", None, None, None, format!("{} {what}{out}", user.username)).await;
     Ok(Json(json!({ "username": user.username })))
 }
 
@@ -366,7 +369,7 @@ async fn admin_target(state: &AppState, me: &User, id: i64) -> ApiResult<User> {
     (status = 404, body = super::schemas::ErrorBody),
 ))]
 async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    admin_cli::guard(&state, &delegated).await?;
+    admin_cli::guard(&delegated)?;
     admin_only(&me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     let link = match db::passwords::live_link(&state.db, target.id).await? {
@@ -407,13 +410,13 @@ async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, del
 ))]
 async fn admin_link_create(
     State(state): State<AppState>,
-    AuthUser(me): AuthUser,
+    Doer(me, actor): Doer,
     delegated: Delegated,
     Path(id): Path<i64>,
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     let body = body_object(&body);
     let secs = match body.get("expires_in") {
         None | Some(Value::Null) => LINK_DEFAULT_SECS,
@@ -425,7 +428,7 @@ async fn admin_link_create(
     let sign_out = optional_bool(&body, "sign_out", true)?;
     let target = admin_target(&state, &me, id).await?;
     caller.confirm(&state, &headers, &me, &body, true).await?;
-    let issued = issue_link(&state, &target, Some(&me), secs, sign_out).await?;
+    let issued = reset_link(&state, &target, &actor, secs, sign_out).await?;
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
     Ok((StatusCode::CREATED, Json(issued.json(Some(&base)))))
 }
@@ -434,6 +437,10 @@ async fn admin_link_create(
 pub struct IssuedLink {
     pub token: String,
     pub expires_at: String,
+    /// 能用多久，照人說的：「3 days」。/ How long it works, as people say it: "3 days".
+    pub valid_for: String,
+    /// 前一條還能用，現在不能了。/ The one before it still worked, and no longer does.
+    pub replaced: bool,
     pub signed_out: usize,
 }
 
@@ -448,18 +455,24 @@ impl IssuedLink {
     }
 }
 
-/// 發連結（網頁與伺服器指令共用）。`by` = None 表示伺服器指令。/ Issue a link (web and server command); `by` None = the command.
-pub async fn issue_link(state: &AppState, target: &User, by: Option<&User>, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
+/// 發連結（重設密碼與建立帳號、網頁與伺服器指令共用）。稽核日誌的那一行由呼叫端寫：建立帳號只有一行，連結說在裡面。
+/// Issue a link (a password reset or a new account, from the web or the server command). The audit log's line is the caller's: a new
+/// account has one line, and its link is told there.
+pub async fn issue_link(state: &AppState, target: &User, by: &Actor, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
     let token = crate::oauth::random_token("");
     let expires_at = db_time(chrono::Utc::now().plus(crate::util::span::seconds(secs)));
-    db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.map(|u| u.id), &expires_at).await?;
+    let replaced = db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.id(), &expires_at).await?;
     let signed_out = if sign_out { crate::auth::sessions::revoke_all(state, target.id, None, "admin").await? } else { 0 };
-    let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");
-    let hours = secs / 3600;
-    let valid = if hours % 24 == 0 { plural((hours / 24) as usize, "day", "days") } else { plural(hours as usize, "hour", "hours") };
-    let tail = if signed_out > 0 { format!("; {} signed out", plural(signed_out, "browser", "browsers")) } else { String::new() };
-    state.gateway.event("password_link", None, None, None, format!("{who} sent {} a password reset link, valid for {valid}{tail}", target.username)).await;
-    Ok(IssuedLink { token, expires_at, signed_out })
+    Ok(IssuedLink { token, expires_at, valid_for: human_duration(secs), replaced, signed_out })
+}
+
+/// 發一條重設連結，寫下那一行。/ Issue a reset link and write its line.
+async fn reset_link(state: &AppState, target: &User, by: &Actor, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
+    let issued = issue_link(state, target, by, secs, sign_out).await?;
+    let before = if issued.replaced { "; the one before it stopped working" } else { "" };
+    let what = format!("{by} made a password reset link for {}, valid for {}{before}{}", target.username, issued.valid_for, and_signed_out(issued.signed_out));
+    state.gateway.event("password_link", None, None, None, what).await;
+    Ok(issued)
 }
 
 /// 收回還沒用掉的重設連結。/ Cancel a reset link that hasn't been used.
@@ -470,20 +483,19 @@ pub async fn issue_link(state: &AppState, target: &User, by: Option<&User>, secs
 ))]
 async fn admin_link_revoke(
     State(state): State<AppState>,
-    AuthUser(me): AuthUser,
+    Doer(me, actor): Doer,
     delegated: Delegated,
     Path(id): Path<i64>,
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<StatusCode> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     admin_only(&me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     // 網頁照舊不問；CLI 每個寫入都要一個碼。/ The web asks nothing, as before; the CLI needs a code for every write.
     caller.confirm(&state, &headers, &me, &body_object(&body), false).await?;
-    if db::passwords::live_link(&state.db, target.id).await?.is_some() {
-        db::passwords::revoke_links(&state.db, target.id).await?;
-        state.gateway.event("password_link", None, None, None, format!("{} cancelled {}'s password reset link", me.username, target.username)).await;
+    if db::passwords::revoke_links(&state.db, target.id).await? {
+        state.gateway.event("password_link", None, None, None, format!("{actor} cancelled {}'s password reset link", target.username)).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -503,13 +515,13 @@ async fn admin_link_revoke(
 ))]
 async fn admin_temporary(
     State(state): State<AppState>,
-    AuthUser(me): AuthUser,
+    Doer(me, actor): Doer,
     delegated: Delegated,
     Path(id): Path<i64>,
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<Json<Value>> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     let body = body_object(&body);
     let password = required_str(&body, "password")?;
     let target = admin_target(&state, &me, id).await?;
@@ -517,27 +529,26 @@ async fn admin_temporary(
         return Err(rule_error(p));
     }
     caller.confirm(&state, &headers, &me, &body, true).await?;
-    let r = set_temporary(&state, &target, Some(&me), password).await?;
+    let r = set_temporary(&state, &target, &actor, password).await?;
     let until = temporary_until(&state, target.id).await?;
     Ok(Json(json!({ "signed_out": r.0, "factors_removed": r.1, "expires_at": until.as_deref().map(db_to_iso_utc_z) })))
 }
 
 /// 臨時密碼（網頁與伺服器指令共用），回傳 (登出幾個, 有沒有移除第二因素)。/ Shared with the server command.
-pub async fn set_temporary(state: &AppState, target: &User, by: Option<&User>, password: String) -> ApiResult<(usize, bool)> {
-    let had_factor = super::mfa::factors(state, target.id).await?.any();
+pub async fn set_temporary(state: &AppState, target: &User, by: &Actor, password: String) -> ApiResult<(usize, bool)> {
     // 密碼、第二因素、連結與待辦一起寫：不會有一組沒有「一定要換」也沒有期限的臨時密碼。
     // The password, the factors, the links and the to-do are written together: never a temporary password without
     // "must be replaced" and an end date.
-    db::passwords::set_temporary_password(&state.db, target.id, &hash(password).await?, had_factor, by.map(|u| u.id)).await?;
+    let ended = db::passwords::set_temporary_password(&state.db, target.id, &hash(password).await?, by.id()).await?;
     state.mfa.clear_failures(target.id);
     invalidate(state);
     let signed_out = crate::auth::sessions::revoke_all(state, target.id, None, "admin").await?;
-    let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");
-    let factors = if had_factor { "; two-step sign-in removed" } else { "" };
-    let tail = if signed_out > 0 { format!("; {} signed out", plural(signed_out, "browser", "browsers")) } else { String::new() };
-    state.gateway.event("password_temporary", None, None, None, format!("{who} set a temporary password for {}{factors}{tail}", target.username)).await;
-    tracing::warn!(by = who, user = %target.username, "[AUTH] temporary password set");
-    Ok((signed_out, had_factor))
+    let factors = if ended.factors { "; two-step sign-in removed" } else { "" };
+    let link = if ended.link { "; their reset link stopped working" } else { "" };
+    let what = format!("{by} set a temporary password for {}, valid for {TEMPORARY_PASSWORD_DAYS} days{factors}{link}{}", target.username, and_signed_out(signed_out));
+    state.gateway.event("password_temporary", None, None, None, what).await;
+    tracing::warn!(%by, user = %target.username, "[AUTH] temporary password set");
+    Ok((signed_out, ended.factors))
 }
 
 // ---------------------------------------------------------------- the server command
@@ -603,7 +614,7 @@ pub async fn reset_command_with(
             eoutln!("{}", p.message());
             return Ok(1);
         }
-        let (signed_out, removed) = set_temporary(state, &user, None, password).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
+        let (signed_out, removed) = set_temporary(state, &user, &Actor::console(), password).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
         outln!("{} now has a temporary password. At the next sign-in they choose their own; it works for {TEMPORARY_PASSWORD_DAYS} days.", user.username);
         if removed {
             outln!("Their two-step sign-in was removed; they set it up again after the password.");
@@ -617,8 +628,8 @@ pub async fn reset_command_with(
         eoutln!("--expires takes 1h to 7d, for example 24h or 3d.");
         return Ok(1);
     };
-    let issued = issue_link(state, &user, None, secs, sign_out).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
-    let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
+    let issued = reset_link(state, &user, &Actor::console(), secs, sign_out).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
+    let until = utc_minutes(&issued.expires_at);
     outln!("Password reset link for {} (works once, until {until}):", user.username);
     match state.config.public_base() {
         Some(base) => outln!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
@@ -659,17 +670,32 @@ mod tests {
     }
 }
 
+/// 新帳號能不能叫這個名稱；不能就印出為什麼。/ Whether a new account can have this name; if not, prints why.
+async fn name_is_free(state: &AppState, username: &str) -> anyhow::Result<bool> {
+    if crate::oidc::clean_username(username).as_deref() != Some(username) {
+        eoutln!("Use letters, digits and . @ + - _ only, at most 150.");
+        return Ok(false);
+    }
+    if db::users::by_username(&state.db, username).await?.is_some() {
+        eoutln!("An account named {username:?} already exists. To give it a way back in: telepy-server reset-password {username}");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// 在伺服器上建好了一個帳號：寫下那一行。第一個帳號不用說也是管理員。
+/// An account was made on the server: write its line. The first account is an administrator without being told to.
+async fn made_here(state: &AppState, user: &User, admin: bool, signs_in_with: &str) {
+    let what = if admin || user.is_superuser { "the administrator " } else { "" };
+    state.gateway.event("user_created", None, None, None, format!("{} created {what}{} (signs in with {signs_in_with})", Actor::console(), user.username)).await;
+}
+
 /// `telepy-server create-user`：建帳號，印出設定連結（或 `--google` 等第一次 Google 登入）。回傳結束碼。
 /// `telepy-server create-user`: create an account and print its setup link (or, with `--google`, wait for its
 /// first Google sign-in). Returns the exit code.
 pub async fn create_command(state: &AppState, username: &str, email: Option<&str>, admin: bool, google: bool, expires: &str) -> anyhow::Result<i32> {
     let username = username.trim();
-    if crate::oidc::clean_username(username).as_deref() != Some(username) {
-        eoutln!("Use letters, digits and . @ + - _ only, at most 150.");
-        return Ok(1);
-    }
-    if db::users::by_username(&state.db, username).await?.is_some() {
-        eoutln!("An account named {username:?} already exists. To give it a way back in: telepy-server reset-password {username}");
+    if !name_is_free(state, username).await? {
         return Ok(1);
     }
     let email = match email.map(str::trim).filter(|e| !e.is_empty()) {
@@ -715,17 +741,16 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
     if admin {
         db::users::set_superuser(&state.db, user.id, true).await?;
     }
-    let what = if admin { "the administrator " } else { "" };
     if google {
         let e = email.unwrap_or_default();
         db::passwords::create_google_invite(&state.db, user.id, &e, None).await?;
-        state.gateway.event("user_created", None, None, None, format!("telepy-server created {what}{username} (signs in with Google)")).await;
+        made_here(state, &user, admin, "Google").await;
         outln!("Created {username}. It is linked on the first Google sign-in as {e}.");
         return Ok(0);
     }
-    state.gateway.event("user_created", None, None, None, format!("telepy-server created {what}{username} (signs in with a setup link)")).await;
-    let issued = issue_link(state, &user, None, secs, false).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
-    let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
+    let issued = issue_link(state, &user, &Actor::console(), secs, false).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
+    made_here(state, &user, admin, &format!("a setup link, valid for {}", issued.valid_for)).await;
+    let until = utc_minutes(&issued.expires_at);
     outln!("Created {username}. Setup link (works once, until {until}):");
     match state.config.public_base() {
         Some(base) => outln!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
@@ -734,5 +759,18 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
             outln!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
         }
     }
+    Ok(0)
+}
+
+/// `telepy-server create-superuser`：建一個用密碼登入的管理員。回傳結束碼。
+/// `telepy-server create-superuser`: create an administrator who signs in with a password. Returns the exit code.
+pub async fn create_superuser(state: &AppState, username: &str, email: &str, password: &str) -> anyhow::Result<i32> {
+    if !name_is_free(state, username).await? {
+        return Ok(1);
+    }
+    let user = db::users::create(&state.db, db::users::NewUser { username, password_hash: &make_password(password), email, first_name: "", last_name: "" }).await?;
+    db::users::set_superuser(&state.db, user.id, true).await?;
+    made_here(state, &user, true, "a password").await;
+    outln!("superuser '{}' created (id={})", user.username, user.id);
     Ok(0)
 }

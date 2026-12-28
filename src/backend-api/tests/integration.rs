@@ -18,6 +18,7 @@ mod access_as_said;
 mod access_loss;
 mod access_requests;
 mod account_names;
+mod admin_log;
 mod api_token_calls;
 mod api_tokens;
 mod app_manifest;

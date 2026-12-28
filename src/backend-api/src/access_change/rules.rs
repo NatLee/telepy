@@ -45,10 +45,10 @@ pub enum Refusal {
 pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, changes: &[Change], back_to_group: bool) -> Option<Refusal> {
     let can_confirm = match actor.via {
         Via::Web => true,
-        Via::Cli { .. } | Via::Token { .. } | Via::App { .. } => false,
+        Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. } => false,
         Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
-    let me = actor.person.as_ref().map(|(id, _)| *id);
+    let me = actor.id();
     // 照輪到的時候讀的來看：排隊的時候帳號被停用的人，什麼都不能再改；被拿掉「管理」的人，改不了那條通道。
     // Judged by what was read once it was their turn: someone whose account was switched off while they waited changes
     // nothing any more, and someone who lost ADMIN nothing on that tunnel.
@@ -195,14 +195,15 @@ pub(crate) mod tests {
             ("the CLI", alice(Via::Cli { host: "natlee-mbp".into(), sign_in: 41, verified: true })),
             ("an API token", alice(Via::Token { name: "ci".into() })),
             ("an API token that may not share", Actor { may_share: false, ..alice(Via::Token { name: "labels".into() }) }),
+            ("a tunnel token", Actor { may_share: false, ..alice(Via::TunnelToken { name: "backup".into() }) }),
             ("an app", alice(Via::App { name: "notes".into(), sign_in: 44 })),
             ("the company directory", Actor::directory("Keycloak")),
             ("time", Actor::time()),
-            ("the console", Actor { via: Via::Console, ..Actor::time() }),
+            ("the console", Actor::console()),
         ];
         for (_, actor) in &all {
             match actor.via {
-                Via::Web | Via::Cli { .. } | Via::Token { .. } | Via::App { .. } | Via::Directory { .. } | Via::Time | Via::Console => {}
+                Via::Web | Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. } | Via::Directory { .. } | Via::Time | Via::Console => {}
             }
         }
         all
@@ -267,7 +268,7 @@ pub(crate) mod tests {
         match (&actor.via, actor.confirmed) {
             (Via::Directory { .. } | Via::Time | Via::Console, _) | (_, true) => None,
             (Via::Web, false) => Some("ask first"),
-            (Via::Cli { .. } | Via::Token { .. } | Via::App { .. }, false) => Some("not from here"),
+            (Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. }, false) => Some("not from here"),
         }
     }
 

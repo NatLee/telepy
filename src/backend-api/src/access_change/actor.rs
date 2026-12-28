@@ -21,6 +21,8 @@ pub enum Via {
     Cli { host: String, sign_in: i64, verified: bool },
     /// 個人 API token。/ A personal API token.
     Token { name: String },
+    /// 通道 token：拿著它的是那條通道上的一個身分，不是人。/ A tunnel token: what holds it is an identity on that tunnel, not a person.
+    TunnelToken { name: String },
     /// 其他連進來的 app。名稱是它自己取的，同名的靠編號分。/ Another connected app. It named itself, so the number tells two of one name apart.
     App { name: String, sign_in: i64 },
     /// 公司帳號同步（SSO、SCIM）。/ The company directory (SSO, SCIM).
@@ -33,15 +35,22 @@ pub enum Via {
 
 impl Via {
     /// 看呼叫者拿的是什麼；是登入的話，再看它登記成哪個 app。/ From what the caller holds and, for a sign-in, the app it registered as.
-    fn of(caller: Option<&McpPrincipal>, app: Option<&Client>) -> Via {
-        let Some(p) = caller else { return Via::Web };
+    fn of(p: &McpPrincipal) -> Via {
+        let name = || token_name(&p.client_name).to_string();
         match p.credential {
             Credential::Web(_) => Via::Web,
-            Credential::Token(_) => Via::Token { name: token_name(&p.client_name).to_string() },
-            Credential::Grant(sign_in) => match app.and_then(|c| Some((c.cli_host()?, c.device))) {
-                Some((host, by_code)) => Via::Cli { host, sign_in, verified: !by_code },
-                None => Via::App { name: p.client_name.clone(), sign_in },
-            },
+            Credential::Token(_) if p.machine => Via::TunnelToken { name: name() },
+            Credential::Token(_) => Via::Token { name: name() },
+            Credential::Grant(sign_in) => Via::sign_in(p.app.as_ref(), &p.client_name, sign_in),
+        }
+    }
+
+    /// 已連接的 app 或 `telepy login` 的一次登入：看它登記成什麼；登記不見了就照它的名稱。
+    /// One sign-in of a connected app or of `telepy login`: from what it registered as; without its registration, by its name.
+    pub fn sign_in(app: Option<&Client>, name: &str, sign_in: i64) -> Via {
+        match app.and_then(|c| Some((c.cli_host()?, c.device))) {
+            Some((host, by_code)) => Via::Cli { host, sign_in, verified: !by_code },
+            None => Via::App { name: name.to_string(), sign_in },
         }
     }
 }
@@ -66,16 +75,19 @@ impl Actor {
 
     /// 這個請求是誰、從哪裡來、確認過沒有（只有網頁確認得了）、能不能分享。
     /// Who makes this request, by what way in, whether they confirmed it's them (only the web can), and whether they may share.
-    pub async fn of(state: &AppState, me: &User, caller: &Delegated, headers: &HeaderMap) -> ApiResult<Actor> {
-        let caller = caller.0.as_deref();
-        let app = match caller {
-            Some(p) => p.app(&state.db).await?,
-            None => None,
-        };
-        let via = Via::of(caller, app.as_ref());
-        let confirmed = via == Via::Web && step_up::allows(true, &state.step_up, me.id, api::step_up::token(headers));
-        let may_share = via == Via::Web || caller.is_some_and(|p| p.has_scope(SHARE));
-        Ok(Actor { via, confirmed, may_share, ..Actor::web(me.id, &me.username) })
+    pub fn of(state: &AppState, me: &User, caller: &Delegated, headers: &HeaderMap) -> Actor {
+        match &caller.0 {
+            Some(p) => Actor::delegated(p),
+            None => Actor { confirmed: step_up::allows(true, &state.step_up, me.id, api::step_up::token(headers)), ..Actor::web(me.id, &me.username) },
+        }
+    }
+
+    /// 一把 token、一個 app 或 `telepy login` 替這個人做的。在請求裡確認是本人，只有網頁做得到。
+    /// What a token, an app or `telepy login` does for this person. Confirming in the request that it's them is something only the web can.
+    pub fn delegated(p: &McpPrincipal) -> Actor {
+        let via = Via::of(p);
+        let may_share = via == Via::Web || p.has_scope(SHARE);
+        Actor { via, may_share, ..Actor::web(p.user.id, &p.user.username) }
     }
 
     pub fn directory(provider: &str) -> Actor {
@@ -86,6 +98,26 @@ impl Actor {
         Actor { person: None, via: Via::Time, confirmed: false, may_share: true }
     }
 
+    /// 在伺服器上下指令的人：看得到整台機器的人，不必再證明什麼。/ Whoever runs a command on the server: they hold the whole machine, with nothing left to prove.
+    pub fn console() -> Actor {
+        Actor { via: Via::Console, ..Actor::time() }
+    }
+
+    /// 這個人的編號，要記在別的表裡的時候用；同步、時間、主控台沒有。/ The person's id, for a column that keeps it; none for the directory, time and the console.
+    pub fn id(&self) -> Option<i64> {
+        self.person.as_ref().map(|(id, _)| *id)
+    }
+
+    /// 這個人的名字，給 webhook 的 `by`。/ The person's name, for a webhook's `by`.
+    pub fn name(&self) -> Option<&str> {
+        self.person.as_ref().map(|(_, name)| name.as_str())
+    }
+
+    /// 就是這個人自己。/ Whether it is this very person.
+    pub fn is(&self, id: i64) -> bool {
+        self.id() == Some(id)
+    }
+
     /// 這個請求自己帶了第二因素（`telepy admin users`、管理網頁的再確認）。
     /// The request itself carried a second factor (`telepy admin users`, a re-authentication on an admin page).
     pub fn confirmed(self) -> Actor {
@@ -93,21 +125,33 @@ impl Actor {
     }
 }
 
-/// 會改到存取的路由用它，不用 `AuthUser`：誰在改、他是從哪裡來的，和是不是只問會怎樣。路由沒有用到最後一樣的話編譯器會說，
-/// 所以不會有哪一條把「只是問問」當成真的做了。
-/// What a route that changes access takes instead of `AuthUser`: who is making the change, by what way in, and whether they
-/// only ask what it would do. The compiler tells when a route leaves the last one unused, so none takes a question for the
-/// real thing.
-pub struct Acting(pub User, pub Actor, pub Asked);
+/// 會在稽核日誌留下一行的路由用它，不用 `AuthUser`：誰，從哪裡來的。
+/// What a route that leaves a line in the audit log takes instead of `AuthUser`: who, and by what way in.
+pub struct Doer(pub User, pub Actor);
 
-impl FromRequestParts<AppState> for Acting {
+impl FromRequestParts<AppState> for Doer {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
         // 順序不能換：`AuthUser` 認出 token 之後，`Delegated` 才讀得到。/ In this order: `Delegated` reads what `AuthUser` found out about the token.
         let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
         let caller = Delegated::from_request_parts(parts, state).await?;
-        let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
+        let actor = Actor::of(state, &me, &caller, &parts.headers);
+        Ok(Doer(me, actor))
+    }
+}
+
+/// 會改到存取的路由用它：[`Doer`]，再加上是不是只問會怎樣。路由沒有用到最後一樣的話編譯器會說，所以不會有哪一條把「只是問問」
+/// 當成真的做了。
+/// What a route that changes access takes: a [`Doer`], and whether they only ask what it would do. The compiler tells when a
+/// route leaves the last one unused, so none takes a question for the real thing.
+pub struct Acting(pub User, pub Actor, pub Asked);
+
+impl FromRequestParts<AppState> for Acting {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let Doer(me, actor) = Doer::from_request_parts(parts, state).await?;
         let asked = Asked::of(&parts.uri)?;
         if asked.only() {
             // 只有走到這裡的路由聽得懂 `dry_run`，所以由這裡記：回答是什麼都一樣，什麼都沒有做。
@@ -125,7 +169,7 @@ mod tests {
     use crate::db::oauth::Client;
     use crate::db::users::User;
 
-    fn principal(credential: Credential, client_name: &str) -> McpPrincipal {
+    fn principal(credential: Credential, client_name: &str, app: Option<Client>) -> McpPrincipal {
         let user = User {
             id: 2,
             password: String::new(),
@@ -139,7 +183,7 @@ mod tests {
             date_joined: String::new(),
             first_name: String::new(),
         };
-        McpPrincipal { credential, client_name: client_name.into(), ..McpPrincipal::web(user, None) }
+        McpPrincipal { credential, client_name: client_name.into(), app, ..McpPrincipal::web(user, None) }
     }
     fn client(name: &str, redirect_uris: &str, device: bool) -> Client {
         Client {
@@ -160,22 +204,22 @@ mod tests {
         let loopback = r#"["http://127.0.0.1/callback"]"#;
         let cli = |host: &str, verified| Via::Cli { host: host.into(), sign_in: 41, verified };
         let grant = Credential::Grant(41);
+        let signed_in = |name: &str, redirect_uris: &str, device: bool| principal(grant, name, Some(client(name, redirect_uris, device)));
         let app = || Via::App { name: "telepy CLI (natlee-mbp)".into(), sign_in: 41 };
         let cases = [
-            ("a web sign-in", None, None, Via::Web),
-            ("a web sign-in on a route apps use", Some(principal(Credential::Web(2), "Telepy web sign-in")), None, Via::Web),
-            ("an API token", Some(principal(Credential::Token(5), &token_client_name("ci \"nightly\""))), None, Via::Token { name: "ci \"nightly\"".into() }),
-            ("a tunnel token", Some(principal(Credential::Token(5), &machine_client_name("box"))), None, Via::Token { name: "box".into() }),
-            ("telepy login in a browser", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", loopback, false)), cli("natlee-mbp", true)),
-            ("telepy login with a code", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", "[]", true)), cli("natlee-mbp", false)),
-            ("a CLI that does not say its computer", Some(principal(grant, "telepy CLI")), Some(client("telepy CLI", loopback, false)), cli("", true)),
-            ("another app", Some(principal(grant, "notes")), Some(client("notes", r#"["https://notes.example/cb"]"#, false)), Via::App { name: "notes".into(), sign_in: 41 }),
+            ("a web sign-in on a route apps use", principal(Credential::Web(2), "Telepy web sign-in", None), Via::Web),
+            ("an API token", principal(Credential::Token(5), &token_client_name("ci \"nightly\""), None), Via::Token { name: "ci \"nightly\"".into() }),
+            ("a tunnel token", McpPrincipal { machine: true, ..principal(Credential::Token(5), &machine_client_name("backup"), None) }, Via::TunnelToken { name: "backup".into() }),
+            ("telepy login in a browser", signed_in("telepy CLI (natlee-mbp)", loopback, false), cli("natlee-mbp", true)),
+            ("telepy login with a code", signed_in("telepy CLI (natlee-mbp)", "[]", true), cli("natlee-mbp", false)),
+            ("a CLI that does not say its computer", signed_in("telepy CLI", loopback, false), cli("", true)),
+            ("another app", signed_in("notes", r#"["https://notes.example/cb"]"#, false), Via::App { name: "notes".into(), sign_in: 41 }),
             // 自稱是 CLI、回呼卻到別人的網站：不是 CLI。/ Calls itself the CLI but returns to a website: not the CLI.
-            ("something that calls itself the CLI", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", r#"["https://evil.example/cb"]"#, false)), app()),
-            ("an app whose registration is gone", Some(principal(grant, "telepy CLI (natlee-mbp)")), None, app()),
+            ("something that calls itself the CLI", signed_in("telepy CLI (natlee-mbp)", r#"["https://evil.example/cb"]"#, false), app()),
+            ("an app whose registration is gone", principal(grant, "telepy CLI (natlee-mbp)", None), app()),
         ];
-        for (what, caller, registered, want) in cases {
-            assert_eq!(Via::of(caller.as_ref(), registered.as_ref()), want, "{what}");
+        for (what, caller, want) in cases {
+            assert_eq!(Via::of(&caller), want, "{what}");
         }
     }
 }

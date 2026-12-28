@@ -9,7 +9,7 @@
 //! manages, a site-wide rule any active account.
 
 use crate::util::JsonAt;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -20,8 +20,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
 use crate::auth::AuthUser;
-use crate::command_rules::{self as rules, matcher, Action, Ctx, DecideError, Kind, Matcher, Mode, Rule, Source, Who};
-use crate::db::{self, command_rules::{NewRule, RuleRow}, tunnels::Tunnel, users::User};
+use crate::command_rules::{self as rules, matcher, told::{self, Listed, Place}, Action, Ctx, DecideError, Kind, Matcher, Mode, Rule, Source, Who};
+use crate::db::{self, command_rules::{NewRule, OverrideRow, RuleRow}, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
@@ -313,33 +313,6 @@ async fn check_timeout(state: &AppState, p: &Parsed) -> ApiResult<()> {
     Ok(())
 }
 
-/// 「block `rm -rf` (everyone, terminal + agents)」：Logs 用。/ A rule in words, for the Logs.
-fn rule_words(r: &RuleRow) -> String {
-    let via = match r.via.as_str() {
-        "terminal" => "web terminal",
-        "agents" => "MCP agents",
-        _ => "web terminal and MCP agents",
-    };
-    let who = match r.who.as_str() {
-        "sharees" => "shared users",
-        "me" => "only themselves",
-        _ => "everyone",
-    };
-    let off = if r.enabled { "" } else { ", off" };
-    let what = match r.action.as_str() {
-        "block" => "block",
-        "allow" => "allow (exception)",
-        "warn" => "reminder",
-        _ => "needs approval",
-    };
-    let off = if r.is_site() && r.mode == "enforced" { format!(", enforced{off}") } else { off.to_string() };
-    let approvers = match rules::parse_approver_ids(r.approver_ids.as_deref()).len() {
-        0 => String::new(),
-        n => format!(", {n} named approver{}", if n == 1 { "" } else { "s" }),
-    };
-    format!("{what} `{}` ({who}, {via}{approvers}{off})", r.pattern)
-}
-
 /// 看規則清單的那條隧道（有的話）：它的 id 與現在的 owner / ADMIN。/ The tunnel a list is about (if any), with its managers.
 type Here<'a> = Option<(i64, &'a [i64])>;
 
@@ -409,26 +382,20 @@ fn briefs(ids: &[i64], names: &HashMap<i64, String>) -> Vec<Value> {
     out
 }
 
-/// Logs：全站與管所有隧道的規則寫成站上的事件；指定隧道的寫進那幾條隧道的 Logs；「只有我」的不進隧道 Logs（自己的護欄）。
-/// The Logs: site-wide and every-tunnel rules become site events; rules for picked tunnels go into those tunnels' Logs;
-/// "only me" rules stay out of tunnel Logs (a personal guard).
-async fn log_rule(state: &AppState, me: &User, verb: &str, r: &RuleRow) {
-    let scope = if r.is_site() { "a site-wide rule" } else { "a personal rule" };
-    let tunnels = if r.all_tunnels || r.who == "me" { Vec::new() } else { db::command_rules::tunnel_map(&state.db, &[r.id]).await.ok().and_then(|mut m| m.remove(&r.id)).unwrap_or_default() };
-    let reach = if r.all_tunnels {
-        if r.is_site() { " for every tunnel" } else { " for every tunnel they manage" }
-    } else {
-        ""
+/// Logs：一條規則從 `was` 變成 `is`，每個地方各一行，沒變的地方沒有（`told::lines`）。
+/// The Logs: a rule went from `was` to `is`; a line at each place, none where nothing changed (`told::lines`).
+async fn log_rule(state: &AppState, me: &User, was: Option<Listed<'_>>, is: Option<Listed<'_>>) {
+    for (place, said) in told::lines(was, is) {
+        log_at(state, place, format!("{} {said}", me.username)).await;
+    }
+}
+
+async fn log_at(state: &AppState, place: Place, line: String) {
+    let port = match place {
+        Some(id) => db::tunnels::by_id(&state.db, id).await.ok().flatten().and_then(|t| u16::try_from(t.reverse_port).ok()),
+        None => None,
     };
-    let line = format!("{} {verb} {scope}{reach}: {}", me.username, rule_words(r));
-    if tunnels.is_empty() {
-        state.gateway.event("command_rule", None, None, None, line).await;
-        return;
-    }
-    for id in tunnels.into_iter().take(20) {
-        let port = db::tunnels::by_id(&state.db, id).await.ok().flatten().and_then(|t| u16::try_from(t.reverse_port).ok());
-        state.gateway.event("command_rule", None, port, Some(id), line.clone()).await;
-    }
+    state.gateway.event("command_rule", None, port, place, line).await;
 }
 
 /// 我的個人規則與全站規則（大家都看得到全站的——它們也管你），加上表單要的隧道與核准人候選；管理員多拿所有隧道與帳號。
@@ -505,7 +472,7 @@ async fn create_rule(state: &AppState, me: &User, site: bool, body: &Value) -> A
     let (scope, owner) = if site { ("site", None) } else { ("user", Some(me.id)) };
     let row = db::command_rules::create_rule(&state.db, &p.new_rule(scope, owner, approvers.as_deref()), &p.tunnel_ids, me.id).await?;
     state.commands.invalidate();
-    log_rule(state, me, "added", &row).await;
+    log_rule(state, me, None, Some((&row, &p.tunnel_ids))).await;
     Ok((StatusCode::CREATED, Json(rules_json(state, me, &reach, std::slice::from_ref(&row), None).await?.pop().unwrap_or(Value::Null))))
 }
 
@@ -533,28 +500,29 @@ async fn editable(state: &AppState, me: &User, rid: i64) -> ApiResult<(RuleRow, 
 /// 修改規則（只帶要改的欄位；範圍與主人不變）。/ Change a rule (send only the fields that change; scope and owner stay).
 #[utoipa::path(patch, path = "/api/command-rules/{rid}", tag = "Command Rules", security(("bearer" = [])), params(("rid" = i64, Path, description = "Rule id")), request_body = super::schemas::CommandRuleInput, responses((status = 200, body = super::schemas::CommandRule), (status = 400, body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let (row, tunnels) = editable(&state, &me, rid).await?;
-    let site = row.is_site();
-    let p = parse_rule(&body, Some((&row, &tunnels)), site)?;
+    let (was, tunnels) = editable(&state, &me, rid).await?;
+    let site = was.is_site();
+    let p = parse_rule(&body, Some((&was, &tunnels)), site)?;
     let reach = Reach::of(&state, &me).await?;
-    check_targets(&state, &reach, site, &p, Some((&row, &tunnels))).await?;
-    check_approvers(&state, &me, &reach, site, &p.approver_ids, &rules::parse_approver_ids(row.approver_ids.as_deref())).await?;
+    check_targets(&state, &reach, site, &p, Some((&was, &tunnels))).await?;
+    check_approvers(&state, &me, &reach, site, &p.approver_ids, &rules::parse_approver_ids(was.approver_ids.as_deref())).await?;
     check_timeout(&state, &p).await?;
     let approvers = rules::approver_ids_json(&p.approver_ids);
     let scope = if site { "site" } else { "user" };
-    let row = db::command_rules::update_rule(&state.db, rid, &p.new_rule(scope, row.user_id, approvers.as_deref()), &p.tunnel_ids).await?.ok_or_else(rule_not_found)?;
+    let row = db::command_rules::update_rule(&state.db, rid, &p.new_rule(scope, was.user_id, approvers.as_deref()), &p.tunnel_ids).await?.ok_or_else(rule_not_found)?;
     state.commands.invalidate();
-    log_rule(&state, &me, "changed", &row).await;
+    log_rule(&state, &me, Some((&was, &tunnels)), Some((&row, &p.tunnel_ids))).await;
     Ok(Json(rules_json(&state, &me, &reach, std::slice::from_ref(&row), None).await?.pop().unwrap_or(Value::Null)))
 }
 
 /// 刪除規則。/ Delete a rule.
 #[utoipa::path(delete, path = "/api/command-rules/{rid}", tag = "Command Rules", security(("bearer" = [])), params(("rid" = i64, Path, description = "Rule id")), responses((status = 204), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>) -> ApiResult<StatusCode> {
-    let (row, _) = editable(&state, &me, rid).await?;
-    log_rule(&state, &me, "removed", &row).await;
-    db::command_rules::delete_rule(&state.db, rid).await?;
-    state.commands.invalidate();
+    let (row, tunnels) = editable(&state, &me, rid).await?;
+    if db::command_rules::delete_rule(&state.db, rid).await? {
+        state.commands.invalidate();
+        log_rule(&state, &me, Some((&row, &tunnels)), None).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -613,7 +581,8 @@ async fn set_off(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
     if reach.manage.is_empty() {
         return Err(ApiError::field("tunnel_ids", "You don't own or administer any tunnel, so there is nowhere to turn it off."));
     }
-    let stored: Vec<i64> = db::command_rules::overrides_for(&state.db, &[rid]).await?.into_iter().find(|(o, _)| o.user_id == me.id && o.kind == "off").map(|(_, t)| t).unwrap_or_default();
+    let before = my_off(&state, &me, rid).await?;
+    let stored: &[i64] = before.as_ref().map_or(&[], |(_, ids)| ids);
     if let Some(t) = ids.iter().find(|id| !reach.manage.contains(id) && !stored.contains(id)) {
         let name = reach.names.get(t).cloned().unwrap_or_else(|| format!("#{t}"));
         return Err(ApiError::field("tunnel_ids", format!("{name} isn't yours to change: you need to own it or be an Admin there.")));
@@ -630,7 +599,8 @@ async fn set_off(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
     }
     db::command_rules::set_override(&state.db, rid, me.id, "off", all, &next).await?;
     state.commands.invalidate();
-    log_off(&state, &me, &row, true, all, &mine).await;
+    let now = if all { BTreeSet::from([None]) } else { mine.iter().copied().map(Some).collect() };
+    log_off(&state, &me, &row, &reach, &off_places(before.as_ref(), &reach), &now).await;
     let row = db::command_rules::rule(&state.db, rid).await?.ok_or_else(rule_not_found)?;
     Ok(Json(rules_json(&state, &me, &reach, std::slice::from_ref(&row), None).await?.pop().unwrap_or(Value::Null)))
 }
@@ -640,12 +610,10 @@ async fn set_off(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
 async fn clear_off(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
     let reach = Reach::of(&state, &me).await?;
     let (row, _) = visible_rule(&state, &me, &reach, rid).await?;
-    let before = db::command_rules::overrides_for(&state.db, &[rid]).await?.into_iter().find(|(o, _)| o.user_id == me.id && o.kind == "off");
+    let before = my_off(&state, &me, rid).await?;
     if db::command_rules::clear_override(&state.db, rid, me.id, "off").await? {
         state.commands.invalidate();
-        if let Some((o, ids)) = before {
-            log_off(&state, &me, &row, false, o.all_tunnels, &ids).await;
-        }
+        log_off(&state, &me, &row, &reach, &off_places(before.as_ref(), &reach), &BTreeSet::new()).await;
     }
     Ok(Json(rules_json(&state, &me, &reach, std::slice::from_ref(&row), None).await?.pop().unwrap_or(Value::Null)))
 }
@@ -681,18 +649,29 @@ async fn clear_mute(State(state): State<AppState>, AuthUser(me): AuthUser, Path(
     Ok(Json(rules_json(&state, &me, &reach, std::slice::from_ref(&row), None).await?.pop().unwrap_or(Value::Null)))
 }
 
-/// Logs：在哪幾條隧道（或全部）關掉 / 打開一條全站規則。/ The Logs: a site rule turned off / back on, and where.
-async fn log_off(state: &AppState, me: &User, r: &RuleRow, off: bool, all: bool, ids: &[i64]) {
-    let verb = if off { "turned off" } else { "turned back on" };
-    if all {
-        let line = format!("{} {verb} the site-wide rule `{}` on every tunnel they own or administer", me.username, r.pattern);
-        state.gateway.event("command_rule", None, None, None, line).await;
-        return;
+/// 我關掉一條全站規則的那一筆。/ My own entry turning a site-wide rule off.
+async fn my_off(state: &AppState, me: &User, rid: i64) -> ApiResult<Option<(OverrideRow, Vec<i64>)>> {
+    Ok(db::command_rules::overrides_for(&state.db, &[rid]).await?.into_iter().find(|(o, _)| o.user_id == me.id && o.kind == "off"))
+}
+
+/// 我把一條全站規則關在哪裡，只算我現在管的通道（`RuleSet::off_for` 也只認這些）。
+/// Where I have a site-wide rule off, of the tunnels I manage now (the only ones `RuleSet::off_for` counts).
+fn off_places(mine: Option<&(OverrideRow, Vec<i64>)>, reach: &Reach) -> BTreeSet<Place> {
+    match mine {
+        None => BTreeSet::new(),
+        Some((o, _)) if o.all_tunnels => BTreeSet::from([None]),
+        Some((_, ids)) => ids.iter().filter(|t| reach.manage.contains(t)).map(|t| Some(*t)).collect(),
     }
-    for id in ids.iter().take(20) {
-        let t = db::tunnels::by_id(&state.db, *id).await.ok().flatten();
-        let line = format!("{} {verb} the site-wide rule `{}` on {}", me.username, r.pattern, t.as_ref().map(|t| t.host_friendly_name.as_str()).unwrap_or("a tunnel"));
-        state.gateway.event("command_rule", None, t.as_ref().and_then(|t| u16::try_from(t.reverse_port).ok()), Some(*id), line).await;
+}
+
+/// Logs：一條全站規則在哪些通道關掉了、在哪些又算數了。/ The Logs: where a site-wide rule went off, and where it counts again.
+async fn log_off(state: &AppState, me: &User, r: &RuleRow, reach: &Reach, was: &BTreeSet<Place>, is: &BTreeSet<Place>) {
+    for (off, place) in told::off_changes(was, is) {
+        let where_ = match place {
+            None => "every tunnel they own or administer",
+            Some(id) => reach.names.get(&id).map_or("a tunnel", String::as_str),
+        };
+        log_at(state, place, format!("{} turned {} the site-wide rule `{}` on {where_}", me.username, if off { "off" } else { "back on" }, r.pattern)).await;
     }
 }
 

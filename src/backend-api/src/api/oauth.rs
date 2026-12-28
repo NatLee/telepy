@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::AppJson;
+use crate::access_change::{Actor, Doer, Via};
 use crate::auth::AuthUser;
 use crate::db::{self, oauth::Client};
 use crate::error::{ApiError, ApiResult};
@@ -31,7 +32,7 @@ use crate::oauth::{self, SCOPES};
 use crate::permissions;
 use crate::state::AppState;
 use crate::tokens::OAuthCode;
-use crate::util::{db_time, db_to_iso, opt_db_to_iso, uuid_hex};
+use crate::util::{db_time, db_to_iso, listed, opt_db_to_iso, uuid_hex};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -689,7 +690,6 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
                 Poll::Expired => token_error(StatusCode::BAD_REQUEST, "expired_token", "The code expired or was already used; start again"),
                 Poll::WrongClient => token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The device code was issued to another client"),
                 Poll::Approved { approval, resource } => {
-                    tracing::info!(user_id = approval.user_id, client = %client.client_name, "OAuth device sign-in redeemed");
                     // 代碼登入不取代任何舊的登入（電腦名稱沒人驗證過）。/ A code sign-in replaces nothing (its computer name is unverified).
                     issue_grant(&state, &client, NewApproval { user_id: approval.user_id, scope: &approval.scope, tunnel_ids: approval.tunnel_ids.as_deref(), resource: &resource, replaces: &[] }).await
                 }
@@ -708,13 +708,14 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
                     // 撤銷（它開著的 session 也關掉），app 要重新連接。/ A token that was rotated away shows up again: past
                     // the grace it is a leaked one, and whoever holds the current token may not be the owner, so the
                     // whole grant ends (its sessions too) and the app has to connect again.
-                    let now = crate::util::now_db();
                     if let Ok(Some((grant_id, rotated_at))) = db::oauth::refresh_used(&state.db, &old_hash).await {
-                        let active = matches!(db::oauth::grant_by_id(&state.db, grant_id).await, Ok(Some(g)) if g.is_active(&now));
-                        if active && oauth::reuse_means_leak(&rotated_at, &now) {
-                            tracing::warn!(grant_id, client = %client.client_name, "a rotated OAuth refresh token was used again; revoking the grant");
-                            if let Err(e) = revoke_grant_by_id(&state, grant_id).await {
-                                tracing::warn!(grant_id, error = %e, "could not revoke the grant after refresh token reuse");
+                        if oauth::reuse_means_leak(&rotated_at, &crate::util::now_db()) {
+                            let why = "a refresh token it had already replaced was used again, so someone else may hold it".to_string();
+                            match end_grant(&state, grant_id, Ended::For(why)).await {
+                                // 可能外洩了：後端紀錄裡也要是一個警告（`error.log` 只收這些）。/ A likely leak: a warning in the backend's log as well (`error.log` keeps only those).
+                                Ok(true) => tracing::warn!(grant_id, client = %client.client_name, "a rotated OAuth refresh token was used again; the grant is revoked"),
+                                Ok(false) => {}
+                                Err(e) => tracing::warn!(grant_id, error = %e, "could not revoke the grant after refresh token reuse"),
                             }
                         }
                     }
@@ -926,9 +927,10 @@ struct NewApproval<'a> {
 /// An approval → a grant and the token response: the account must still be active; afterwards the replaced grants go,
 /// and for the CLI the least recently used sign-ins over the cap.
 async fn issue_grant(state: &AppState, client: &Client, a: NewApproval<'_>) -> Response {
-    if !user_is_active(state, a.user_id).await {
-        return token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The user account is not active");
-    }
+    let user = match db::users::by_id(&state.db, a.user_id).await {
+        Ok(Some(u)) if u.is_active => u,
+        _ => return token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The user account is not active"),
+    };
     let refresh = oauth::random_token("tpr_");
     let hash = oauth::hash_token(&refresh);
     let expires = refresh_expiry();
@@ -939,7 +941,14 @@ async fn issue_grant(state: &AppState, client: &Client, a: NewApproval<'_>) -> R
     .await;
     match grant {
         Ok(g) => {
-            tracing::info!(grant_id = g.id, user_id = g.user_id, client = %client.client_name, "OAuth grant created");
+            let it = Via::sign_in(Some(client), &client.client_name, g.id);
+            let did = match &it {
+                Via::Cli { verified: true, .. } => "signed in with",
+                Via::Cli { .. } => "approved a sign-in with a code for",
+                _ => "connected",
+            };
+            let (who, scopes) = (&user.username, oauth::scope_list(&g.scope).join(", "));
+            state.gateway.event(sign_in_kind(&it), None, None, None, format!("{who} {did} {it}: {scopes}; {}", within(state, &g).await)).await;
             if let Err(e) = replace_grants(state, &g, client, a.replaces).await {
                 tracing::warn!(grant_id = g.id, error = %e, "could not revoke the replaced OAuth grants");
             }
@@ -970,8 +979,7 @@ async fn replace_grants(state: &AppState, new: &db::oauth::Grant, client: &Clien
         }
         let old_name = old_client.map(|c| client_label(&c)).unwrap_or_default();
         if oauth::same_app(&old.client_id, &old_name, &client.client_id, &client_label(client)) {
-            revoke_grant_by_id(state, old.id).await?;
-            tracing::info!(grant_id = old.id, replaced_by = new.id, "OAuth grant replaced");
+            end_grant(state, old.id, Ended::For(format!("replaced by sign-in {}", new.id))).await?;
         }
     }
     Ok(())
@@ -987,20 +995,63 @@ async fn trim_cli_signins(state: &AppState, new: &db::oauth::Grant) -> sqlx::Res
         .map(|g| (g.id, g.last_used_at.unwrap_or(g.created_at)))
         .collect();
     for id in oauth::cli_overflow(&signins, new.id, oauth::MAX_CLI_SIGNINS) {
-        revoke_grant_by_id(state, id).await?;
-        tracing::info!(grant_id = id, user_id = new.user_id, newest = new.id, "CLI sign-in over the limit signed out");
+        let why = format!("more than {} CLI sign-ins, and this one was unused the longest", oauth::MAX_CLI_SIGNINS);
+        end_grant(state, id, Ended::For(why)).await?;
     }
     Ok(())
 }
 
-/// 撤銷 grant 的共同出口（Connected apps 的 DELETE 與 RFC 7009 都走這裡）。
-/// Shared revocation path (Connected apps and RFC 7009).
-pub async fn revoke_grant_by_id(state: &AppState, grant_id: i64) -> sqlx::Result<()> {
-    db::oauth::grant_revoke(&state.db, grant_id).await?;
-    // 這個 app 開著的 SSH session 立即關掉（不等 reaper）。/ Close the app's live SSH sessions right away.
-    let closed = crate::ai::close_for_grant(state, grant_id, crate::ai::CloseReason::Revoked).await;
-    tracing::info!(grant_id, closed_sessions = closed, "OAuth grant revoked");
-    Ok(())
+/// 一次登入在稽核日誌裡算哪一種：`telepy login` 的，還是別的 app。/ Which kind of line a sign-in gets in the audit log: one of `telepy login`, or another app.
+fn sign_in_kind(it: &Via) -> &'static str {
+    if matches!(it, Via::Cli { .. }) { "cli_sign_in" } else { "connected_app" }
+}
+
+/// 這次登入碰得到哪些通道。/ Which tunnels this sign-in may reach.
+async fn within(state: &AppState, g: &db::oauth::Grant) -> String {
+    let Some(ids) = g.tunnel_id_list() else { return "every tunnel".to_string() };
+    let mut names = Vec::with_capacity(ids.len());
+    for id in ids {
+        let found = db::tunnels::by_id(&state.db, id).await.ok().flatten();
+        names.push(found.map_or_else(|| format!("tunnel {id}"), |t| t.host_friendly_name));
+    }
+    format!("only {}", listed(&names, 10))
+}
+
+/// 一次登入為什麼結束。/ Why a sign-in ends.
+enum Ended<'a> {
+    /// 有人把它中斷、登出；帶著名字的話，是在刪那條通道的時候順便。/ Somebody ended it; with a name, along with deleting that tunnel.
+    By(&'a Actor, Option<&'a str>),
+    /// 它自己登出（RFC 7009）。/ It signed itself out (RFC 7009).
+    Itself,
+    /// 不是誰按的，理由寫在這裡。/ Nobody asked for it; the reason is this.
+    For(String),
+}
+
+/// 每一次登入都從這裡結束：它的 token 馬上不能用、開著的 session 關掉，稽核日誌留一行為什麼。回傳有沒有東西可以結束：先前
+/// 結束過的、早就過期的沒有，也就沒有那一行。
+/// Every sign-in ends here: its tokens stop working at once, its open sessions are closed, and the audit log keeps a line about
+/// why. Returns whether there was anything to end: one that ended before, or expired long ago, had nothing and leaves no line.
+async fn end_grant(state: &AppState, id: i64, why: Ended<'_>) -> sqlx::Result<bool> {
+    let ended = db::oauth::grant_revoke(&state.db, id).await?;
+    // 不等 reaper。/ Without waiting for the reaper.
+    crate::ai::close_for_grant(state, id, crate::ai::CloseReason::Revoked).await;
+    let Some(g) = ended else { return Ok(false) };
+    let app = db::oauth::client_by_id(&state.db, &g.client_id).await.ok().flatten();
+    let it = Via::sign_in(app.as_ref(), app.as_ref().map_or("", |c| c.client_name.as_str()), g.id);
+    let kind = sign_in_kind(&it);
+    let of = db::users::by_id(&state.db, g.user_id).await.ok().flatten().map_or_else(|| format!("user {}", g.user_id), |u| u.username);
+    let said = match why {
+        Ended::By(who, tunnel) => {
+            let did = if matches!(it, Via::Cli { .. }) { "signed out" } else { "disconnected" };
+            let of = if who.is(g.user_id) { String::new() } else { format!(" of {of}") };
+            let along = tunnel.map(|name| format!(" while deleting the tunnel {name}")).unwrap_or_default();
+            format!("{who} {did} {it}{of}{along}")
+        }
+        Ended::Itself => format!("{it} of {of} signed itself out"),
+        Ended::For(why) => format!("{it} of {of} ended: {why}"),
+    };
+    state.gateway.event(kind, None, None, None, said).await;
+    Ok(true)
 }
 
 /// 隧道刪除：先撤銷使用者選的整個 grant（`revoke`，呼叫端已檢查過可以撤銷），再把隧道從每個 grant 的限制清單拿掉
@@ -1009,24 +1060,25 @@ pub async fn revoke_grant_by_id(state: &AppState, grant_id: i64) -> sqlx::Result
 /// Tunnel deleted: revoke the grants the user picked (`revoke`, already checked by the caller), drop the
 /// tunnel from every restriction list and, with `revoke_orphans`, revoke the active grants left with no
 /// tunnel. Returns (revoked, detached).
-pub async fn detach_tunnel(state: &AppState, tunnel_id: i64, revoke_orphans: bool, revoke: &std::collections::HashSet<i64>) -> sqlx::Result<(usize, usize)> {
+pub async fn detach_tunnel(state: &AppState, tunnel: &db::tunnels::Tunnel, by: &Actor, revoke_orphans: bool, revoke: &std::collections::HashSet<i64>) -> sqlx::Result<(usize, usize)> {
     let now = crate::util::now_db();
+    let name = tunnel.host_friendly_name.as_str();
     let (mut revoked, mut detached) = (0usize, 0usize);
     for &id in revoke {
-        if db::oauth::grant_by_id(&state.db, id).await?.is_some_and(|g| g.is_active(&now)) {
-            revoke_grant_by_id(state, id).await?;
+        if end_grant(state, id, Ended::By(by, Some(name))).await? {
             revoked = revoked.saturating_add(1);
         }
     }
-    for g in db::oauth::grants_naming_tunnel(&state.db, tunnel_id).await? {
-        let rest = oauth::without_tunnel(&g.tunnel_id_list().unwrap_or_default(), tunnel_id);
+    for g in db::oauth::grants_naming_tunnel(&state.db, tunnel.id).await? {
+        let rest = oauth::without_tunnel(&g.tunnel_id_list().unwrap_or_default(), tunnel.id);
         db::oauth::grant_set_tunnels(&state.db, g.id, &rest).await?;
         if revoke.contains(&g.id) || !g.is_active(&now) {
             continue;
         }
         if rest.is_empty() && revoke_orphans {
-            revoke_grant_by_id(state, g.id).await?;
-            revoked = revoked.saturating_add(1);
+            if end_grant(state, g.id, Ended::For(format!("the last tunnel it was for, {name}, was deleted"))).await? {
+                revoked = revoked.saturating_add(1);
+            }
         } else {
             detached = detached.saturating_add(1);
         }
@@ -1053,7 +1105,7 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
         },
     };
     if let Some(g) = grant.filter(|g| g.client_id == client.client_id) {
-        if let Err(e) = revoke_grant_by_id(&state, g.id).await {
+        if let Err(e) = end_grant(&state, g.id, Ended::Itself).await {
             return ApiError::from(e).into_response();
         }
     }
@@ -1183,11 +1235,11 @@ async fn grant_details(State(state): State<AppState>, AuthUser(user): AuthUser, 
 }
 
 #[utoipa::path(delete, path = "/api/oauth/grants/{id}", tag = "OAuth", security(("bearer" = [])), params(("id" = i64, Path, description = "Grant id")), responses((status = 204, description = "Revoked: its refresh token and access tokens stop working immediately"), (status = 404, body = super::schemas::ErrorBody)))]
-async fn revoke_grant(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn revoke_grant(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let grant = db::oauth::grant_by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
     if grant.user_id != user.id && !user.is_superuser {
         return Err(ApiError::drf_not_found());
     }
-    revoke_grant_by_id(&state, grant.id).await?;
+    end_grant(&state, grant.id, Ended::By(&by, None)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

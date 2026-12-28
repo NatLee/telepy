@@ -100,21 +100,21 @@ impl Call {
                 }
                 if now.rows.get(&(tunnel, id)).is_some_and(|row| row.group_share.is_none()) {
                     let edit = Change::Edit { tunnel, person: id, level: Some(level), accounts, expires_at: Some(ends) };
-                    sharing::change(&self.state, &me, &t, id, self.ask(edit, read(tunnel, args.state)).await?).await
+                    sharing::change(&self.state, &me, &t, id, self.ask(edit, read(tunnel, args.state))).await
                 } else {
                     let share = Change::Share { tunnel, person: id, by: me.id, level, accounts: list, expires_at: ends };
-                    sharing::give(&self.state, &me, &t, id, self.ask(share, read(tunnel, args.state)).await?).await
+                    sharing::give(&self.state, &me, &t, id, self.ask(share, read(tunnel, args.state))).await
                 }
             }
             Whom::Group(_) => match shares.iter().find(|(_, group, _)| *group == id) {
                 Some((share, ..)) => {
                     let edit = Change::EditGroupShare { share: *share, level: Some(level), accounts, expires_at: Some(ends) };
-                    sharing::change_group(&self.state, &me, &t, self.ask(edit, read(tunnel, args.state)).await?).await
+                    sharing::change_group(&self.state, &me, &t, self.ask(edit, read(tunnel, args.state))).await
                 }
                 None => {
                     let group = db::features::sharing_group(&self.state.db, id).await?.ok_or_else(|| self.stopped(&Stopped::Unfit(Unfit::NoGroup), &access_page(tunnel)))?;
                     let share = Change::GroupShare { tunnel, group: id, by: me.id, level, accounts: list, expires_at: ends };
-                    sharing::give_group(&self.state, &me, &t, &group, self.ask(share, read(tunnel, args.state)).await?).await
+                    sharing::give_group(&self.state, &me, &t, &group, self.ask(share, read(tunnel, args.state))).await
                 }
             },
         };
@@ -146,11 +146,11 @@ impl Call {
             Whom::Person(name) if id == t.user_id => return Err(No::Said(format!("{} owns {nas}, and an owner can't be taken off their own tunnel.", quoted(name)))),
             Whom::Person(_) => match only_through_groups(&now, tunnel, id, self.tz()) {
                 Some(why) => return Err(No::Said(why)),
-                None => sharing::end(&self.state, &me, &t, id, self.ask(Change::End { tunnel, person: id }, read(tunnel, args.state)).await?).await,
+                None => sharing::end(&self.state, &me, &t, id, self.ask(Change::End { tunnel, person: id }, read(tunnel, args.state))).await,
             },
             Whom::Group(_) => {
                 let share = shares.iter().find(|(_, group, _)| *group == id).map(|(share, ..)| *share).unwrap_or_default();
-                sharing::end_group(&self.state, &me, &t, self.ask(Change::EndGroupShare { share }, read(tunnel, args.state)).await?).await
+                sharing::end_group(&self.state, &me, &t, self.ask(Change::EndGroupShare { share }, read(tunnel, args.state))).await
             }
         };
         let (done, keys) = done.map_err(|why| self.stopped(&why, &access_page(tunnel)))?;

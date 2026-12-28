@@ -6,7 +6,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.subtitle": "内蔵 SSH ゲートウェイのイベント：デバイスのログイン、トンネルの転送、切断、拒否された試行。",
     "logs.banner": "自分が所有または共有されているトンネルのイベントが表示されます。トンネルを選ぶとその履歴だけを表示し、検索ボックスでキーワード・IP アドレス・日付で絞り込めます。",
     "logs.allTitle": "監査ログ",
-    "logs.allSubtitle": "このサーバーのすべての gateway イベント：所有者を問わずすべてのトンネルと、gateway の起動・ロール・グループ・機能の権限・API トークンなどのサイトのイベント。",
+    "logs.allSubtitle": "このサーバーのすべてのトンネル（所有者を問わず）と、サイト全体とアカウントへの変更：設定、管理者、ロールとグループ、機能の権限、サインインの方法、API トークン。",
     "logs.bannerAll": "トンネル（所有者つき）を選ぶか、どのトンネルにも属さないものは「サイトのイベント」を選びます。「整合性を検証」は監査記録が変更・削除されていないかを確認します。",
     "logs.siteEvents": "サイトのイベント（トンネルなし）",
     "logs.siteChip": "サイト",
@@ -75,6 +75,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.step_up_setting": "本人確認の設定",
     "logs.event.desktop_open": "デスクトップ接続",
     "logs.event.desktop_close": "デスクトップ切断",
+    "logs.event.proxy_open": "デバイスプロキシ接続",
+    "logs.event.proxy_close": "デバイスプロキシ切断",
     "logs.event.rustdesk_open": "RustDesk 接続",
     "logs.event.rustdesk_close": "RustDesk 切断",
     "logs.event.rustdesk_file_delete": "RustDesk でファイル削除",
@@ -151,6 +153,9 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.feature_grant": "機能の権限",
     "logs.event.api_token": "API トークン",
     "logs.event.machine_token": "トンネルトークン",
+    "logs.event.connected_app": "接続済みアプリ",
+    "logs.event.cli_sign_in": "CLI のサインイン",
+    "logs.event.user_key": "個人 SSH 鍵",
     "logs.event.user_key_import": "鍵のインポート",
     "logs.event.token_call": "トークン経由",
 
@@ -159,6 +164,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.share_group": "グループ（管理者）",
 
     "logs.event.notify_default": "通知の既定",
+    "logs.event.site_settings": "サイト設定",
+    "logs.event.snippet": "サイト全体のコマンド",
     "logs.event.health_ack": "ヘルスチェックの確認",
     "logs.event.audit_reseal": "監査ログの再封印",
 
@@ -172,6 +179,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.password_changed": "パスワード変更",
     "logs.event.password_link": "パスワードのリセットリンク",
     "logs.event.password_temporary": "一時パスワード",
+    "logs.event.mfa_changed": "2 段階認証",
+    "logs.event.mfa_reset": "2 段階認証のリセット",
 
     "logs.event.sso_role": "シングルサインオンのロール",
 
@@ -183,6 +192,10 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.group_share": "グループ共有",
 
     "logs.event.user_created": "アカウント作成",
+    "logs.event.user_disabled": "アカウント無効化",
+    "logs.event.user_enabled": "アカウント有効化",
+    "logs.event.user_signed_out": "管理者によるサインアウト",
+    "logs.event.admin_role": "管理者ロール",
     "logs.event.google_link": "Google 連携",
 
     "logs.event.registration": "登録",

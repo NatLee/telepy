@@ -32,7 +32,7 @@ use crate::db::{self, api_tokens::ApiToken, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions;
 use crate::state::AppState;
-use crate::util::db_time;
+use crate::util::{db_time, quoted};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(list, create)).routes(routes!(revoke)).routes(routes!(calls)).routes(routes!(mine))
@@ -116,7 +116,9 @@ async fn after_revoking(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
     db::machines::retire(&state.db, t.user_id).await?;
-    state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token \"{}\" ({}…; {closed} session(s) closed){why}", t.name, t.prefix)).await;
+    if let Some(which) = super::api_tokens::ended(t, closed) {
+        state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token {} ({which}){why}", quoted(&t.name))).await;
+    }
     Ok(())
 }
 
@@ -140,7 +142,7 @@ pub async fn adopt(state: &AppState, t: &Tunnel, k: &ApiToken, made_by: &str, ke
     db::api_tokens::set_created_by(&state.db, k.id, keeper.id).await?;
     let by = &keeper.username;
     let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{by} looks after it now, and it ends when {by} no longer manages the tunnel") };
-    state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token \"{}\" ({}…) made by {made_by}; {now}", k.name, k.prefix)).await;
+    state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token {} ({}…) made by {made_by}; {now}", quoted(&k.name), k.prefix)).await;
     Ok(())
 }
 
@@ -299,7 +301,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     .await?;
     state.api_tokens.invalidate();
     let life = row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into());
-    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token \"{name}\" ({prefix}…; {scope}{}; account {account}; {life})", me.username, super::api_tokens::destinations_note(destinations.as_deref()))).await;
+    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token {} ({prefix}…; {scope}{}; account {account}; {life})", me.username, quoted(&name), super::api_tokens::destinations_note(destinations.as_deref()))).await;
     Ok((StatusCode::CREATED, Json(json!({ "token": machine_json(&state, &row, &t, &accounts).await?, "secret": secret }))))
 }
 

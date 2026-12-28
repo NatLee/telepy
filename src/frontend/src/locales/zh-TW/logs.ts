@@ -6,7 +6,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.subtitle": "內建 SSH gateway 的事件：裝置登入、通道建立、斷線與被拒絕的嘗試。",
     "logs.banner": "你看得到自己擁有或被分享的通道。選擇一條通道可只看它的歷史，搜尋框可用關鍵字、IP 位址或日期篩選。",
     "logs.allTitle": "稽核日誌",
-    "logs.allSubtitle": "這台伺服器上所有的 gateway 事件：每條通道（不論擁有者），加上站台事件，例如 gateway 啟動、角色、群組、功能權限與 API token。",
+    "logs.allSubtitle": "這台伺服器上的每一條通道（不論擁有者），以及整個網站和帳號被改了什麼：設定、管理員、角色與群組、功能權限、登入方式與 API token。",
     "logs.bannerAll": "選一條通道（附擁有者），或選「站台事件」看不屬於任何通道的事件。「驗證完整性」會檢查稽核紀錄有沒有被改過或刪掉。",
     "logs.siteEvents": "站台事件（沒有通道）",
     "logs.siteChip": "站台",
@@ -75,6 +75,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.step_up_setting": "確認設定變更",
     "logs.event.desktop_open": "開啟桌面",
     "logs.event.desktop_close": "關閉桌面",
+    "logs.event.proxy_open": "開啟裝置代理",
+    "logs.event.proxy_close": "關閉裝置代理",
     "logs.event.rustdesk_open": "開啟 RustDesk",
     "logs.event.rustdesk_close": "關閉 RustDesk",
     "logs.event.rustdesk_file_delete": "RustDesk 刪除了檔案",
@@ -151,6 +153,9 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.feature_grant": "功能權限",
     "logs.event.api_token": "API token",
     "logs.event.machine_token": "通道 token",
+    "logs.event.connected_app": "已連接的 app",
+    "logs.event.cli_sign_in": "CLI 登入",
+    "logs.event.user_key": "個人 SSH 金鑰",
     "logs.event.user_key_import": "金鑰匯入",
     "logs.event.token_call": "透過 token",
 
@@ -159,6 +164,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.share_group": "群組（管理員）",
 
     "logs.event.notify_default": "通知預設",
+    "logs.event.site_settings": "網站設定",
+    "logs.event.snippet": "全站指令",
     "logs.event.health_ack": "健康檢查確認",
     "logs.event.audit_reseal": "稽核紀錄已重新封存",
 
@@ -172,6 +179,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.password_changed": "密碼變更",
     "logs.event.password_link": "密碼重設連結",
     "logs.event.password_temporary": "臨時密碼",
+    "logs.event.mfa_changed": "兩步驟驗證",
+    "logs.event.mfa_reset": "重設兩步驟驗證",
 
     "logs.event.sso_role": "單一登入的角色",
 
@@ -183,6 +192,10 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.group_share": "群組分享",
 
     "logs.event.user_created": "帳號建立",
+    "logs.event.user_disabled": "帳號停用",
+    "logs.event.user_enabled": "帳號啟用",
+    "logs.event.user_signed_out": "由管理員登出",
+    "logs.event.admin_role": "管理員角色",
     "logs.event.google_link": "Google 連結",
 
     "logs.event.registration": "註冊",

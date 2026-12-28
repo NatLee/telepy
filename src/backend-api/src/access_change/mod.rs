@@ -37,7 +37,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
-pub use actor::{Acting, Actor, Via};
+pub use actor::{Acting, Actor, Doer, Via};
 pub use answers::{fallback, outlook, without_own, Outlook, Stopped};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use asked::Asked;
@@ -105,7 +105,7 @@ impl Ask {
     /// What to read: what the changes can reach, whoever makes them (whether their account still works by their turn), and the tunnel whose list it was worked out from (whether that is still the one).
     fn scope(&self) -> Scope {
         let mut scope = Scope::of(&self.changes);
-        scope.people.extend(self.actor.person.iter().map(|(id, _)| *id));
+        scope.people.extend(self.actor.id());
         scope.tunnels.extend(self.only.iter().filter_map(|only| Some(only.read.as_ref()?.0)));
         scope
     }
@@ -130,6 +130,12 @@ impl Done {
         }
         let sides = side(&self.before, tunnel, person).zip(side(&self.after, tunnel, person));
         sides.map(|(was, is)| words::settings(was, is)).unwrap_or_default()
+    }
+
+    /// 這個人的帳號真的啟用或停用了，才有他的名字；本來就是那樣的沒有。/ The person's name when their account really was switched on or off; none when it already was.
+    pub fn switched(&self, person: i64) -> Option<&str> {
+        let (was, is) = self.before.people.get(&person).zip(self.after.people.get(&person))?;
+        (was.active != is.active).then_some(is.name.as_str())
     }
 }
 

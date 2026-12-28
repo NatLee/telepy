@@ -247,46 +247,50 @@ pub async fn tunnel_names_refused(db: &Db) -> sqlx::Result<String> {
     Ok(stored.unwrap_or_else(|| crate::tunnel_names_refused::DEFAULT.to_string()))
 }
 
-/// 名單加幾筆、拿掉幾筆（[`crate::tunnel_names_refused::changed`]），在寫入連線的一個交易裡照資料庫現在的名單算：兩個
-/// 管理員同時改，誰也不會把對方的改動蓋掉。不能用的那一筆 = `Err(原因)`，什麼都沒寫；成功回新的名單。
-/// Add some entries to the list and remove some ([`crate::tunnel_names_refused::changed`]), worked out inside one
-/// transaction on the writer from the list the database holds now: two administrators changing it at once never
-/// overwrite each other. An entry that cannot be used = `Err(why)` with nothing written; the new list on success.
-pub async fn change_tunnel_names_refused(db: &Db, add: &[String], remove: &[String]) -> sqlx::Result<Result<String, String>> {
-    // 先確定那一列在（不在的話這裡會建，用的是寫入連線，所以要在拿交易之前）。/ Make sure the row is there first (this
-    // makes it when it is not, through the writer, hence before the transaction is taken).
-    get_solo(db).await?;
-    let mut writer = db.write.acquire().await?;
-    let mut tx = writer.begin().await?;
-    let current: String = sqlx::query_scalar("SELECT tunnel_names_refused FROM site_settings_sitesettings WHERE id = 1").fetch_one(&mut *tx).await?;
-    let next = match crate::tunnel_names_refused::changed(&current, add, remove) {
-        Ok(next) => next,
-        Err(why) => return Ok(Err(why)),
-    };
-    sqlx::query("UPDATE site_settings_sitesettings SET tunnel_names_refused = ? WHERE id = 1").bind(&next).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(Ok(next))
-}
-
 pub enum SettingValue {
     Bool(bool),
     Int(i64),
     Str(String),
 }
 
-pub async fn update_field(db: &Db, field: &str, value: SettingValue) -> sqlx::Result<()> {
-    if !FIELDS.contains(&field) {
-        return Ok(());
+/// 不給通道用的名稱：加這幾筆、拿掉這幾筆（[`crate::tunnel_names_refused::changed`]）。/ The names no tunnel is given: add these entries, take these away ([`crate::tunnel_names_refused::changed`]).
+pub struct NamesChange {
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+/// 存設定，全在寫入連線的一個交易裡，回傳存之前和存之後的樣子。名單的增減照資料庫現在的名單算：兩個管理員同時改，誰也不會把
+/// 對方的改動蓋掉。加了不能用的一筆 = `Err(原因)`，什麼都沒寫。
+/// Save settings inside one transaction on the writer, and return them as they were and as they are now. A change to the list of
+/// names is worked out from the list the database holds now: two administrators changing it at once never overwrite each other.
+/// An entry that cannot be added = `Err(why)`, with nothing written.
+pub async fn save(db: &Db, mut values: Vec<(&'static str, SettingValue)>, names: Option<NamesChange>) -> sqlx::Result<Result<(SiteSettings, SiteSettings), String>> {
+    // 先確定那一列在（不在的話這裡會建，用的是寫入連線，所以要在拿交易之前）。/ Make sure the row is there first (this
+    // makes it when it is not, through the writer, hence before the transaction is taken).
+    get_solo(db).await?;
+    let row = format!("SELECT {COLS} FROM site_settings_sitesettings WHERE id = 1");
+    let mut writer = db.write.acquire().await?;
+    let mut tx = writer.begin().await?;
+    let before: SiteSettings = sqlx::query_as(&row).fetch_one(&mut *tx).await?;
+    if let Some(NamesChange { add, remove }) = names {
+        match crate::tunnel_names_refused::changed(&before.tunnel_names_refused, &add, &remove) {
+            Ok(list) => values.push(("tunnel_names_refused", SettingValue::Str(list))),
+            Err(why) => return Ok(Err(why)),
+        }
     }
-    let sql = format!("UPDATE site_settings_sitesettings SET \"{field}\" = ? WHERE id = 1");
-    let q = sqlx::query(&sql);
-    let q = match value {
-        SettingValue::Bool(b) => q.bind(b),
-        SettingValue::Int(i) => q.bind(i),
-        SettingValue::Str(s) => q.bind(s),
-    };
-    q.execute(&db.write).await?;
-    Ok(())
+    for (field, value) in values.into_iter().filter(|(field, _)| FIELDS.contains(field)) {
+        let sql = format!("UPDATE site_settings_sitesettings SET \"{field}\" = ? WHERE id = 1");
+        let q = sqlx::query(&sql);
+        let q = match value {
+            SettingValue::Bool(b) => q.bind(b),
+            SettingValue::Int(i) => q.bind(i),
+            SettingValue::Str(s) => q.bind(s),
+        };
+        q.execute(&mut *tx).await?;
+    }
+    let after = sqlx::query_as(&row).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Ok((before, after)))
 }
 
 impl SiteSettings {

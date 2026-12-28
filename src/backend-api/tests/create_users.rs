@@ -52,7 +52,8 @@ async fn an_admin_creates_an_account_with_a_setup_link_roles_and_groups() {
     let r = app.post("/api/user/users", Some(&admin), json!({"username": "alice", "expires_in": 10})).await;
     assert_eq!(r.json["code"], "bad_expiry", "{}", r.text);
 
-    let r = app.post("/api/user/users", Some(&admin), json!({"username": "alice", "email": " alice@corp.example ", "roles": [role], "groups": [group], "expires_in": 86400})).await;
+    let before: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM telepy_gateway_event").fetch_one(&app.state.db.read).await.unwrap();
+    let r = app.post("/api/user/users", Some(&admin), json!({"username": "alice", "email": " alice@corp.example ", "roles": [role], "groups": [group], "expires_in": 5400})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     assert_eq!((r.json["user"]["username"].as_str(), r.json["user"]["email"].as_str(), r.json["user"]["is_superuser"].as_bool()), (Some("alice"), Some("alice@corp.example"), Some(false)));
     let token = r.json["link"]["token"].as_str().unwrap().to_string();
@@ -60,8 +61,14 @@ async fn an_admin_creates_an_account_with_a_setup_link_roles_and_groups() {
     let alice = r.json["user"]["id"].as_i64().unwrap();
     let members: Vec<i64> = sqlx::query_scalar("SELECT group_id FROM telepy_user_group_member WHERE user_id = ? ORDER BY group_id").bind(alice).fetch_all(&app.state.db.read).await.unwrap();
     assert_eq!(members, vec![role, group]);
-    let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'user_created'").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(ev, "root created alice (signs in with a setup link; roles \"ops\"; groups \"sre\")");
+    // 帳號一行，連結說在裡面；群組多了誰，另外說在群組那一行。/ One line for the account, its link told in it; who joined the group is told in the group's own.
+    let lines: Vec<(String, String)> = sqlx::query_as("SELECT event, message FROM telepy_gateway_event WHERE id > ? ORDER BY id").bind(before).fetch_all(&app.state.db.read).await.unwrap();
+    let told: Vec<(&str, &str)> = lines.iter().map(|(kind, text)| (kind.as_str(), text.as_str())).collect();
+    assert_eq!(told, [
+        ("user_created", "root created alice (signs in with a setup link, valid for 90 minutes; roles \"ops\"; groups \"sre\")"),
+        ("share_group", "root changed the group \"sre\": added alice"),
+    ]);
+    let links = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'password_link' ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
 
     // 清單：等著用連結第一次登入。/ The list: waiting for the first sign-in with the link.
     let list = app.get("/api/user/users", Some(&admin)).await.json;
@@ -73,6 +80,7 @@ async fn an_admin_creates_an_account_with_a_setup_link_roles_and_groups() {
     assert_eq!((r.json["username"].as_str(), r.json["purpose"].as_str()), (Some("alice"), Some("setup")), "{}", r.text);
     let r = app.post("/api/auth/password-link/redeem", None, json!({"token": token, "password": "alice picks this"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(links().await, ["alice set a password with the setup link"]);
     let r = app.post("/api/auth/token", None, json!({"username": "alice", "password": "alice picks this"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let list = app.get("/api/user/users", Some(&admin)).await.json;
@@ -89,6 +97,8 @@ async fn an_admin_creates_an_account_with_a_setup_link_roles_and_groups() {
     assert_eq!((r.status, r.json["temporary"].as_bool(), r.json["user"]["is_superuser"].as_bool()), (StatusCode::CREATED, Some(true), Some(true)), "{}", r.text);
     assert!(r.json["temporary_expires_at"].is_string(), "a new account's temporary password has an end too: {}", r.text);
     assert!(r.json["link"].is_null());
+    let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'user_created' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
+    assert_eq!(ev, "root created the administrator carl (signs in with a temporary password, valid for 7 days)");
     let r = app.post("/api/auth/token", None, json!({"username": "carl", "password": "Temp-4821-pass"})).await;
     let web = r.json["access_token"].as_str().unwrap();
     assert_eq!(app.get("/api/auth/user/profile", Some(web)).await.json["mfa_missing"], json!(["password"]));
@@ -127,8 +137,8 @@ async fn a_google_invite_links_the_first_sign_in_with_exactly_that_verified_emai
     assert_eq!(db::users::social_for(&app.state.db, gina, "google").await.unwrap().map(|s| s.unique_id), Some("g-gina".into()));
     // 再登入一次：照 sub 找到同一個帳號。/ Signing in again finds the same account by sub.
     assert!(google_sign_in(&app.state, claims("gina.lu@gmail.com", "g-gina", true), &ClientMeta::default()).await.unwrap()["access_token"].is_string());
-    let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'google_link'").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(ev, "gina signed in with Google for the first time (gina.lu@gmail.com)");
+    let ev: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event IN ('user_created', 'google_link') ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(ev, ["root created gina (signs in with Google)", "gina was linked to Google sign-in by their verified email (gina.lu@gmail.com)"]);
 }
 
 #[tokio::test]
@@ -147,4 +157,6 @@ async fn the_server_command_creates_accounts() {
     assert_eq!(create_command(&app.state, "jo", Some("jo@gmail.com"), false, true, "3d").await.unwrap(), 0);
     let jo = db::users::by_username(&app.state.db, "jo").await.unwrap().unwrap();
     assert_eq!(db::passwords::google_invite_for(&app.state.db, jo.id).await.unwrap().map(|i| i.email), Some("jo@gmail.com".into()));
+    let ev: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event IN ('user_created', 'password_link') ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(ev, ["telepy-server (command line) created the administrator ivy (signs in with a setup link, valid for 1 day)", "telepy-server (command line) created jo (signs in with Google)"]);
 }

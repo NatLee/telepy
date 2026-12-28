@@ -25,7 +25,7 @@ use crate::db::{self, api_tokens::ApiToken, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions;
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, opt_db_to_iso_utc_z};
+use crate::util::{db_time, db_to_iso_utc_z, opt_db_to_iso_utc_z, plural, quoted};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -164,15 +164,26 @@ async fn list_json(state: &AppState, user_id: i64) -> ApiResult<Value> {
     Ok(Value::Array(out))
 }
 
-/// 撤銷一把：寫 DB、清快取、關掉它開的 session、記事件。/ Revoke one: DB, cache, its sessions, an event.
-async fn revoke(state: &AppState, t: &ApiToken, by: &User) -> ApiResult<()> {
+/// 撤銷的那一行怎麼指出是哪一把，和一起結束了幾個 session：「tpt_96zbYI…; 2 sessions closed」。早就到期、也沒有開著的 session：
+/// 沒有什麼因為撤銷而結束，不寫。
+/// How the line about a revoked token tells which one it was, and how many sessions ended with it: "tpt_96zbYI…; 2 sessions closed".
+/// One that had run out and held nothing open: revoking it ended nothing, so there is no line.
+pub(super) fn ended(t: &ApiToken, sessions: usize) -> Option<String> {
+    let closed = if sessions == 0 { String::new() } else { format!("; {} closed", plural(sessions, "session", "sessions")) };
+    (t.is_active(&crate::util::now_db()) || sessions > 0).then(|| format!("{}…{closed}", t.prefix))
+}
+
+/// 撤銷 `owner` 的一把：寫 DB、清快取、關掉它開的 session、記事件。/ Revoke one of `owner`'s: DB, cache, its sessions, an event.
+async fn revoke(state: &AppState, t: &ApiToken, owner: &User, by: &User) -> ApiResult<()> {
     if !db::api_tokens::revoke(&state.db, t.id).await? {
         return Ok(());
     }
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
-    let owner = if by.id == t.user_id { String::new() } else { format!(" of user #{}", t.user_id) };
-    state.gateway.event("api_token", None, None, None, format!("{} revoked the API token \"{}\"{owner} ({}…; {closed} session(s) closed)", by.username, t.name, t.prefix)).await;
+    let of = if by.id == owner.id { String::new() } else { format!(" of {}", owner.username) };
+    if let Some(which) = ended(t, closed) {
+        state.gateway.event("api_token", None, None, None, format!("{} revoked the API token {}{of} ({which})", by.username, quoted(&t.name))).await;
+    }
     Ok(())
 }
 
@@ -249,7 +260,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     .await?;
     state.api_tokens.invalidate();
     let tunnels = tunnel_ids.as_ref().map(|ids| format!("{} tunnel(s)", ids.len())).unwrap_or_else(|| "every tunnel".into());
-    state.gateway.event("api_token", None, None, None, format!("{} created the API token \"{name}\" ({prefix}…; {scope}{}; {tunnels}; {})", me.username, destinations_note(destinations.as_deref()), row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into()))).await;
+    state.gateway.event("api_token", None, None, None, format!("{} created the API token {} ({prefix}…; {scope}{}; {tunnels}; {})", me.username, quoted(&name), destinations_note(destinations.as_deref()), row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into()))).await;
     Ok((StatusCode::CREATED, Json(json!({ "token": token_json(&state, &row).await, "secret": secret }))))
 }
 
@@ -257,7 +268,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
 async fn revoke_mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     web_only(&d)?;
     let t = db::api_tokens::by_id(&state.db, id).await?.filter(|t| t.user_id == me.id).ok_or_else(ApiError::drf_not_found)?;
-    revoke(&state, &t, &me).await?;
+    revoke(&state, &t, &me, &me).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -553,8 +564,10 @@ async fn list_for_user(State(state): State<AppState>, AuthUser(me): AuthUser, d:
 async fn revoke_for_user(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Path((id, tid)): Path<(i64, i64)>) -> ApiResult<StatusCode> {
     web_only(&d)?;
     admin_only(&me)?;
-    let t = db::api_tokens::by_id(&state.db, tid).await?.filter(|t| t.user_id == id).ok_or_else(ApiError::drf_not_found)?;
-    revoke(&state, &t, &me).await?;
+    // 只有人的：通道 token 的機器身分不是誰的帳號，那種在它的通道上撤銷。/ A person's only: a tunnel token's machine identity is nobody's account, and such a token is revoked on its tunnel.
+    let owner = db::users::person_by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
+    let t = db::api_tokens::by_id(&state.db, tid).await?.filter(|t| t.user_id == owner.id).ok_or_else(ApiError::drf_not_found)?;
+    revoke(&state, &t, &owner, &me).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

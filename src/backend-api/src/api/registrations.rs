@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{admin_cli, body_object, AppJson};
-use crate::access_change::{self, Acting, Ask, Change};
+use crate::access_change::{self, Acting, Ask, Change, Doer};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
@@ -43,7 +43,7 @@ fn not_waiting() -> ApiError {
     (status = 403, description = "Not an administrator; code = cli_sign_in_required for a token other than a `telepy login` sign-in", body = super::schemas::ErrorBody),
 ))]
 async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated) -> ApiResult<Json<Value>> {
-    admin_cli::guard(&state, &delegated).await?;
+    admin_cli::guard(&delegated)?;
     admin_only(&me)?;
     let rows = db::registrations::all(&state.db).await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -84,7 +84,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: 
     (status = 409, description = "code = not_pending: already approved or declined", body = Object),
 ))]
 async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     admin_only(&me)?;
     asked.not_here()?;
     let body = body_object(&body);
@@ -116,7 +116,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     if admin {
         db::users::set_superuser(&state.db, id, true).await?;
     }
-    let msg = format!("{} approved {}{}'s sign-up{}", me.username, if admin { "the administrator " } else { "" }, user.username, joins.describe());
+    let msg = format!("{actor} approved {}{}'s sign-up{}", if admin { "the administrator " } else { "" }, user.username, joins.describe());
     joins.apply(&state, &me, Ask::new(actor.confirmed(), changes), id, "registration", msg).await?;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
@@ -136,8 +136,8 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     (status = 404, body = super::schemas::ErrorBody),
     (status = 409, description = "code = not_pending", body = Object),
 ))]
-async fn decline(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+async fn decline(State(state): State<AppState>, Doer(me, actor): Doer, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
+    let caller = admin_cli::guard(&delegated)?;
     admin_only(&me)?;
     let body = body_object(&body);
     let reason: String = json_str(&body, "reason").unwrap_or_default().trim().chars().take(REASON_MAX_CHARS).collect();
@@ -157,6 +157,6 @@ async fn decline(State(state): State<AppState>, AuthUser(me): AuthUser, delegate
         };
     }
     let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-    state.gateway.event("registration", None, None, None, format!("{} declined {}'s sign-up{why}", me.username, user.username)).await;
+    state.gateway.event("registration", None, None, None, format!("{actor} declined {}'s sign-up{why}", user.username)).await;
     Ok(StatusCode::NO_CONTENT)
 }

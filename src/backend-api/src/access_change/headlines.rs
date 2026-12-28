@@ -7,7 +7,7 @@ use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::words;
 use super::world::{Group, World};
-use crate::util::utc_minutes;
+use crate::util::{quoted, utc_minutes};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Headline {
@@ -21,7 +21,7 @@ pub struct Headline {
 }
 
 pub fn headlines(before: &World, after: &World, by: &Actor, changes: &[Change]) -> Vec<Headline> {
-    let say = Say { before, after, by: words::actor(by), actor: by };
+    let say = Say { before, after, by };
     if by.via == Via::Time {
         return say.ran_out();
     }
@@ -31,8 +31,7 @@ pub fn headlines(before: &World, after: &World, by: &Actor, changes: &[Change]) 
 struct Say<'a> {
     before: &'a World,
     after: &'a World,
-    by: String,
-    actor: &'a Actor,
+    by: &'a Actor,
 }
 
 fn on(tunnel: i64, text: String) -> Headline {
@@ -45,7 +44,7 @@ fn admins(text: String) -> Headline {
 
 /// 「the group "ops"」；某個人自己建的是「the personal group "…"」。/ "the group "ops"", or "the personal group "…"" for one somebody made.
 fn named(g: &Group) -> String {
-    format!("the {}group \"{}\"", if g.maker.is_some() { "personal " } else { "" }, g.label)
+    format!("the {}group {}", if g.maker.is_some() { "personal " } else { "" }, quoted(&g.label))
 }
 
 impl Say<'_> {
@@ -112,9 +111,9 @@ impl Say<'_> {
         let Some(g) = self.group(group) else { return Vec::new() };
         let names = |of: Vec<&i64>| of.into_iter().map(|p| self.after.name(*p)).collect::<Vec<_>>().join(", ");
         if let Some(maker) = g.maker {
-            let me = self.actor.person.as_ref().filter(|(me, _)| was.contains(me) && !is.contains(me));
+            let me = self.by.person.as_ref().filter(|(me, _)| was.contains(me) && !is.contains(me));
             let shared = self.before.shares.values().filter(|s| s.group == group && me.is_some());
-            return shared.map(|s| on(s.tunnel, format!("{} left {}'s personal group \"{}\"", self.by, self.after.name(maker), g.label))).collect();
+            return shared.map(|s| on(s.tunnel, format!("{} left {}'s personal group {}", self.by, self.after.name(maker), quoted(&g.label)))).collect();
         }
         let moved = [("added", names(is.difference(&was).collect())), ("removed", names(was.difference(&is).collect()))];
         let moved: Vec<String> = moved.into_iter().filter(|(_, who)| !who.is_empty()).map(|(did, who)| format!("{did} {who}")).collect();
@@ -131,7 +130,7 @@ impl Say<'_> {
 
     fn nas(&self, tunnel: i64) -> String {
         let t = self.after.tunnels.get(&tunnel).or(self.before.tunnels.get(&tunnel));
-        t.map_or_else(|| format!("#{tunnel}"), |t| format!("\"{}\"", t.name))
+        t.map_or_else(|| format!("#{tunnel}"), |t| quoted(&t.name))
     }
 }
 
@@ -189,7 +188,7 @@ mod tests {
             (&ops, &root, Change::DeleteGroup { group: OPS }, vec![nas_says("The share of \"nas\" with the group \"ops\" ended: root deleted the group"), admins("root deleted the group \"ops\" (1 tunnel shares ended)")]),
             (&empty, &root, Change::DeleteGroup { group: OPS }, vec![admins("root deleted the group \"ops\" (0 tunnel shares ended)")]),
             (&ops, &root, members(OPS, &[ERIN, CAROL, BOB], &[DAVE]), vec![admins("root changed the group \"ops\": added carol, erin; removed dave")]),
-            (&ops, &scim, members(OPS, &[ERIN], &[]), vec![admins("company directory sync (SCIM) changed the group \"ops\": added erin")]),
+            (&ops, &scim, members(OPS, &[ERIN], &[]), vec![admins("company directory sync (\"SCIM\") changed the group \"ops\": added erin")]),
             (&ops, &root, members(OPS, &[BOB], &[ERIN]), vec![]),
             // 個人群組有誰，只有建立的人看得到。/ Who is in a personal group is seen by its maker only.
             (&night, &as_(CAROL, "carol"), members(NIGHT, &[BOB], &[ERIN]), vec![]),

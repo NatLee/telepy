@@ -206,7 +206,9 @@ async fn put_defaults(State(state): State<AppState>, AuthUser(me): AuthUser, App
     }
     let mut said = Vec::new();
     for (k, c, v) in &changes {
-        db::notify_prefs::set_default(&state.db, k.name(), c.as_str(), *v).await?;
+        if !db::notify_prefs::set_default(&state.db, k.name(), c.as_str(), *v).await? {
+            continue;
+        }
         let v = match v {
             Some(true) => "on",
             Some(false) => "off",
@@ -216,8 +218,9 @@ async fn put_defaults(State(state): State<AppState>, AuthUser(me): AuthUser, App
     }
     for (k, locked) in &locks {
         let chans: Vec<&str> = np::channels(*k).iter().map(|c| c.as_str()).collect();
-        db::notify_prefs::set_locked(&state.db, k.name(), &chans, *locked).await?;
-        said.push(format!("{} {}", k.name(), if *locked { "enforced" } else { "overridable" }));
+        if db::notify_prefs::set_locked(&state.db, k.name(), &chans, *locked).await? {
+            said.push(format!("{} {}", k.name(), if *locked { "enforced" } else { "overridable" }));
+        }
     }
     if !said.is_empty() {
         state.gateway.event("notify_default", None, None, None, format!("{} changed site notification defaults: {}", me.username, said.join(", "))).await;

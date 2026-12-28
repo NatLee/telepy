@@ -16,6 +16,7 @@ use super::detached::Told;
 use super::notify;
 use super::serialize::{endpoint_json, presence_json, tunnel_json, way_in_json};
 use super::AppJson;
+use crate::access_change::{Actor, Doer, Via};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::{Creation, Tunnel, TunnelPatch}, users::User};
@@ -672,28 +673,19 @@ pub(crate) struct DeleteOptions {
     ("remove_service" = Option<bool>, Query, description = "Also remove what runs the tunnel on the device (one-command install, systemd, launchd, cron / background loop, Docker, ssh / autossh scripts, Windows tasks / services / loops) with its files and logs; every login account is tried, root first (default false; needs the device online)"),
     ("stop_when_unseen" = Option<bool>, Query, description = "When the look at the device breaks off (dropped, no answer, timed out) with no service found to stop, stop with 409 `device_not_seen` and nothing deleted from Telepy, instead of deleting all the same (default false)"),
 ), responses((status = 200, description = "Deleted (usernames, shares, LAN hosts cascade; AI sessions closed; the device is disconnected). Body = what was cleaned up. With `Accept: text/event-stream` the steps arrive while it runs: `event: step` (as in `steps`, plus `state: active` when one starts, with `secs` = its longest wait), then one `event: result` with `{status, body}`", body = super::schemas::TunnelDeleteReport), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "`device_not_seen` (with `stop_when_unseen`): nothing was deleted from Telepy; `accounts` says where each look broke off", body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, d: crate::auth::extractor::Delegated, Path(id): Path<i64>, Query(opts): Query<DeleteOptions>, headers: HeaderMap) -> Response {
+async fn destroy(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, Query(opts): Query<DeleteOptions>, headers: HeaderMap) -> Response {
     // 一兩分鐘的事：在自己的 task 裡做完，前面的代理放棄這個請求也不會停在半路（見 `super::detached`）。
     // A minute or two of work: it runs to the end even when a proxy in front gives up on the request.
     let st = state.clone();
     let user_id = user.id;
-    let by = if d.0.is_some() { DeletedBy::Credential } else { DeletedBy::Person };
-    super::detached::run_with_steps(&state, user_id, &headers, ("tunnel.delete", StatusCode::OK), Some(id), |told| async move { destroy_now(&st, &user, id, opts, by, told).await }).await
-}
-
-/// 誰在刪：人在網頁上，或一把委派出去的憑證（API token、CLI 登入、MCP app）。/ Who deletes: a person in the web app, or
-/// a credential handed out (an API token, a CLI sign-in, an MCP app).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeletedBy {
-    Person,
-    Credential,
+    super::detached::run_with_steps(&state, user_id, &headers, ("tunnel.delete", StatusCode::OK), Some(id), |told| async move { destroy_now(&st, &user, id, opts, &by, told).await }).await
 }
 
 /// 要人確認身分的通道，委派的憑證連 session 都開不了，也刪不了：只有人在網頁上能刪（REST、`telepy rm`、MCP 都過這一關）。
 /// A tunnel that asks people to confirm it's them: a handed-out credential opens no session on it and does not delete it
 /// either. Only a person in the web app does (REST, `telepy rm` and MCP all pass through here).
-fn step_up_refusal(t: &Tunnel, by: DeletedBy) -> ApiResult<()> {
-    if t.require_step_up && by == DeletedBy::Credential {
+fn step_up_refusal(t: &Tunnel, by: &Actor) -> ApiResult<()> {
+    if t.require_step_up && by.via != Via::Web {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             json!({ "error": format!("\"{}\" asks people to confirm it's them, which a token or an app can't do: delete it in the Telepy web app.", t.host_friendly_name), "code": "step_up_required" }),
@@ -722,7 +714,7 @@ fn not_seen(t: &Tunnel, why: &str, p: &crate::tunnel_service::Prepared) -> ApiEr
 /// service and the keys on the device are cleaned side by side, Telepy's own part follows as soon as the service is
 /// down, and only then is the device watched for coming back: those seconds decide what the report says, nothing else,
 /// so the delete does not wait for them.
-pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions, by: DeletedBy, told: Told) -> ApiResult<Json<Value>> {
+pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions, by: &Actor, told: Told) -> ApiResult<Json<Value>> {
     let state = state.clone();
     let t = deletable_tunnel(&state, user.id, id).await?;
     step_up_refusal(&t, by)?;
@@ -785,7 +777,7 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
     // 釘選的 host key 跟著隧道刪了：這台機器從此沒有主人，快取與被拒的認領也清掉。
     // The pinned host keys went with the tunnel (the machine is unowned now); drop the cache and any refused claim.
     state.host_keys.invalidate(id);
-    let (revoked, detached) = super::oauth::detach_tunnel(&state, t.id, opts.revoke_grants.unwrap_or(false), &revoke).await?;
+    let (revoked, detached) = super::oauth::detach_tunnel(&state, &t, by, opts.revoke_grants.unwrap_or(false), &revoke).await?;
     steps.end("telepy", "done", json!({ "ai_sessions": ai_closed, "revoked": revoked, "detached": detached }));
     steps.start("disconnect", json!({}));
     steps.end("disconnect", "done", json!({ "was_connected": disconnected > 0 }));

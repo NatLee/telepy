@@ -38,7 +38,7 @@ pub(super) async fn ending(state: &AppState, ask: &Ask, (before, after): (&World
     let mut found = Vec::new();
     for l in lines.iter().filter(|l| l.loses_admin()) {
         let Some(t) = db::tunnels::by_id(&state.db, l.tunnel).await? else { continue };
-        let keeper = ask.actor.person.as_ref().map(|(id, _)| *id).filter(|id| after.manages(l.tunnel, *id));
+        let keeper = ask.actor.id().filter(|id| after.manages(l.tunnel, *id));
         for token in machine_tokens::made_by(state, &t, l.person).await? {
             let to_keep = ask.keep_tokens.contains(&token.id);
             found.push(Ending { token, tunnel: t.clone(), made_by: before.name(l.person), to_keep, keeper });

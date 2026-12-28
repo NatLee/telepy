@@ -390,6 +390,16 @@ pub(crate) async fn announce_request(state: &AppState, user: &db::users::User, m
     }
 }
 
+/// 有人自己開好了帳號：稽核日誌的一行，和 webhook。`with` = 用什麼登入；第一個帳號自動就是管理員，那一行也說。
+/// Somebody made an account for themselves: its line in the audit log, and the webhook. `with` = what they sign in with; the first
+/// account is an administrator by itself, and its line says so.
+pub(crate) async fn announce_account(state: &AppState, user: &db::users::User, with: &str, mut data: Value) {
+    let first = if user.is_superuser { ": the first account, so an administrator" } else { "" };
+    state.gateway.event("user_created", None, None, None, format!("{} signed up with {with}{first}", user.username)).await;
+    data.put("user", json!(user.username));
+    state.webhooks.emit(crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(data).link("/tunnels/admin/users"));
+}
+
 /// login.views.Register：自己註冊（帳密）。第一位使用者成為 superuser、直接開通；之後看註冊模式：關閉 = 拒絕，
 /// 要核准 = 停用的帳號 + 申請（202），開放 = 直接開通。名稱、密碼照規則，同一個來源一小時最多 5 次。
 /// Self-registration with a password. The first user becomes the superuser and gets in directly; after that the mode
@@ -467,9 +477,7 @@ async fn register(State(state): State<AppState>, meta: ClientMeta, AppJson(body)
             Json(json!({ "status": "pending", "data": { "user": { "id": user.id, "username": user.username } }, "details": "Your account is waiting for an administrator to approve it." })),
         ));
     }
-    state.webhooks.emit(
-        crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "registration" })).link("/tunnels/admin/users"),
-    );
+    announce_account(&state, &user, "a password", json!({ "via": "registration" })).await;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -490,7 +498,7 @@ async fn invited_account(state: &AppState, email: &str, sub: &str) -> ApiResult<
     }
     db::users::social_create(&state.db, user.id, "google", sub).await?;
     db::passwords::delete_google_invite(&state.db, user.id).await?;
-    state.gateway.event("google_link", None, None, None, format!("{} signed in with Google for the first time ({email})", user.username)).await;
+    state.gateway.event("google_link", None, None, None, format!("{} was linked to Google sign-in by their verified email ({email})", user.username)).await;
     Ok(Some(user))
 }
 
@@ -688,9 +696,7 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
                 return Err(registration_refusal(&r));
             }
             tracing::info!(username = account, email, "[AUTH][GOOGLE] Created user");
-            state.webhooks.emit(
-                crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": u.username, "via": "google" })).link("/tunnels/admin/users"),
-            );
+            announce_account(state, &u, "Google", json!({ "via": "google" })).await;
             u
         }
     };

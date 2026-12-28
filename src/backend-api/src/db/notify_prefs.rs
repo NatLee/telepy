@@ -32,36 +32,34 @@ pub async fn defaults(db: &Db) -> sqlx::Result<Vec<DefaultRow>> {
     sqlx::query_as("SELECT event, channel, enabled, locked FROM telepy_notify_default").fetch_all(&db.read).await
 }
 
-/// 設全站的開 / 關（None = 回到內建），保留鎖。/ Set a site value (None = built-in), keeping the lock.
-pub async fn set_default(db: &Db, event: &str, channel: &str, enabled: Option<bool>) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO telepy_notify_default (event, channel, enabled, locked, updated_at) VALUES (?, ?, ?, 0, ?) \
-         ON CONFLICT (event, channel) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
-    )
-    .bind(event)
-    .bind(channel)
-    .bind(enabled)
-    .bind(now_db())
-    .execute(&db.write)
-    .await?;
-    Ok(())
+/// 設全站的開 / 關（None = 回到內建），保留鎖。回傳有沒有改到什麼。沒有那一列就是內建的，所以回到內建不必新增一列。
+/// Set a site value (None = built-in), keeping the lock. Whether it changed anything. No row means built-in, so going back to
+/// that adds none.
+pub async fn set_default(db: &Db, event: &str, channel: &str, enabled: Option<bool>) -> sqlx::Result<bool> {
+    let sql = match enabled {
+        None => "UPDATE telepy_notify_default SET enabled = ?3, updated_at = ?4 WHERE event = ?1 AND channel = ?2 AND enabled IS NOT NULL",
+        Some(_) => {
+            "INSERT INTO telepy_notify_default (event, channel, enabled, locked, updated_at) VALUES (?1, ?2, ?3, 0, ?4) \
+             ON CONFLICT (event, channel) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at WHERE enabled IS NOT excluded.enabled"
+        }
+    };
+    let done = sqlx::query(sql).bind(event).bind(channel).bind(enabled).bind(now_db()).execute(&db.write).await?;
+    Ok(done.rows_affected() > 0)
 }
 
-/// 鎖 / 解鎖一個事件（每個管道都設）。/ Lock or unlock an event (on every channel row).
-pub async fn set_locked(db: &Db, event: &str, channels: &[&str], locked: bool) -> sqlx::Result<()> {
+/// 鎖 / 解鎖一個事件（每個管道都設）。回傳有沒有改到什麼。/ Lock or unlock an event (on every channel row). Whether it changed anything.
+pub async fn set_locked(db: &Db, event: &str, channels: &[&str], locked: bool) -> sqlx::Result<bool> {
+    let sql = if locked {
+        "INSERT INTO telepy_notify_default (event, channel, enabled, locked, updated_at) VALUES (?1, ?2, NULL, 1, ?3) \
+         ON CONFLICT (event, channel) DO UPDATE SET locked = 1, updated_at = excluded.updated_at WHERE locked = 0"
+    } else {
+        "UPDATE telepy_notify_default SET locked = 0, updated_at = ?3 WHERE event = ?1 AND channel = ?2 AND locked = 1"
+    };
+    let mut changed = false;
     for ch in channels {
-        sqlx::query(
-            "INSERT INTO telepy_notify_default (event, channel, enabled, locked, updated_at) VALUES (?, ?, NULL, ?, ?) \
-             ON CONFLICT (event, channel) DO UPDATE SET locked = excluded.locked, updated_at = excluded.updated_at",
-        )
-        .bind(event)
-        .bind(ch)
-        .bind(locked)
-        .bind(now_db())
-        .execute(&db.write)
-        .await?;
+        changed |= sqlx::query(sql).bind(event).bind(ch).bind(now_db()).execute(&db.write).await?.rows_affected() > 0;
     }
-    Ok(())
+    Ok(changed)
 }
 
 pub async fn prefs(db: &Db, user_id: i64) -> sqlx::Result<Vec<PrefRow>> {
