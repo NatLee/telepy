@@ -116,7 +116,7 @@ fn prepared(api: &Api, device: &Device, opts: &SshOpts) -> Result<Prepared> {
     // 交給 OpenSSH 之前先問 Telepy 這台電腦的金鑰進不進得去（被擋就說哪一關、為什麼、怎麼修）。
     // Before OpenSSH: ask Telepy whether this computer's key gets in (a refusal says which hop, why and the fix).
     if !opts.no_check {
-        keycheck::before_ssh(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, &extra_opts(opts))?;
+        keycheck::before_ssh(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, &extra_opts(opts), names_a_key(opts))?;
     }
     Ok(p)
 }
@@ -226,6 +226,12 @@ pub(crate) fn exe_for_config() -> Result<String> {
 
 pub(super) fn extra_opts(opts: &SshOpts) -> Vec<String> {
     opts.ssh_opt.iter().flat_map(|o| o.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect()
+}
+
+/// 這次連線自己指定了金鑰：`-i`，或 `--ssh-opt` 裡的 `-i`、`IdentityFile`。純函式。
+/// Whether this connection names its key: `-i`, or an `-i` or `IdentityFile` in `--ssh-opt`. Pure.
+fn names_a_key(opts: &SshOpts) -> bool {
+    opts.identity.is_some() || extra_opts(opts).iter().any(|o| o.starts_with("-i") || o.to_ascii_lowercase().contains("identityfile="))
 }
 
 /// 交出去的是哪個程式：跑不起來時說要裝什麼。/ Which program is handed over to: what to install when it won't start.
@@ -834,6 +840,25 @@ pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `keys check` 看不到連線自己指定的那一把，所以這時候的說明要說是哪個檔（[`keys::Ran::Connect`]）。
+    /// `keys check` doesn't see a key the connection named, so what is said then names its file ([`keys::Ran::Connect`]).
+    #[test]
+    fn a_connection_that_names_its_key_is_told_from_the_others() {
+        let with = |ssh_opt: &[&str]| SshOpts { ssh_opt: ssh_opt.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+        assert!(names_a_key(&SshOpts { identity: Some("/keys/work".into()), ..Default::default() }));
+        for (opts, named) in [
+            (&[][..], false),
+            (&["-o ServerAliveInterval=30", "-p 2222"], false),
+            (&["-o IdentitiesOnly=yes"], false),
+            (&["-i /keys/work"], true),
+            (&["-o BatchMode=yes", "-i/keys/work"], true),
+            (&["-o IdentityFile=/keys/work"], true),
+            (&["-oidentityfile=/keys/work"], true),
+        ] {
+            assert_eq!(names_a_key(&with(opts)), named, "{opts:?}");
+        }
+    }
 
     /// 經裝置到區網主機的參數：最外面不讀設定檔，裝置那一段在 ProxyCommand 裡；去哪裡、port、登入、怎麼過去都是 Telepy
     /// 的 `-o`、排在使用者的前面（ssh 留第一個），`-F none` 在最後（`-F` 留最後一個）。真的改不了路，是實驗室測試

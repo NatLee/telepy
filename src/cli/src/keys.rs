@@ -9,6 +9,7 @@
 //! whether Telepy didn't know the key, the device's list lacked it, or something else. The pure parts (fingerprints,
 //! parsing `ssh -G`, the wording) are unit-tested; only [`offered`] and [`public_of`] run ssh's tools.
 
+use crate::cmd::choose::shell_word;
 use crate::json::JsonAt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -175,8 +176,27 @@ pub struct Explained {
     pub lines: Vec<String>,
 }
 
+/// 說明是給打了哪個指令的人看的：建議他打的，得是那個指令有的旗標、說的是同一把金鑰。
+/// Whose question the explanation answers: what it says to type has to have the flag it names, and be about the same key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran<'a> {
+    /// `telepy ssh` 和其他要連線的，都有 `--no-check`。`own_key` = 這次自己指定了金鑰（`-i`）：不是平常會送的那幾把。
+    /// `telepy ssh` and the others about to connect, all with a `--no-check`. `own_key` = this one named its key (`-i`), which is none
+    /// of those offered otherwise.
+    Connect { own_key: bool },
+    /// `telepy keys check`：這台電腦會送的那幾把。/ `telepy keys check`: the keys this computer offers.
+    Check,
+    /// `telepy keys add <檔案> --device`：只有那一把，私鑰不一定在這台電腦上。
+    /// `telepy keys add <file> --device`: that key alone, whose private half need not be on this computer.
+    Add(&'a Path),
+}
+
 /// 說明要用到的事。/ What the wording needs.
 pub struct Ctx<'a> {
+    pub ran: Ran<'a>,
+    /// 要照打的那一行怎麼開頭（[`crate::cmd::choose::telepy`]：打過的 `--server` 也在裡面）。
+    /// How a line to type begins ([`crate::cmd::choose::telepy`]: with the `--server` that was typed).
+    pub telepy: &'a str,
     pub server: &'a str,
     pub tunnel: &'a str,
     pub tunnel_id: i64,
@@ -210,6 +230,24 @@ fn offered_lines(offered: &Offered, home: &Path) -> Vec<String> {
 pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Option<Explained> {
     let dev_key = check.at("device").at("key");
     let (t, a) = (c.tunnel, c.account);
+    let (telepy, target) = (c.telepy, shell_word(&format!("{t}@{a}")));
+    // 要在那一行裡說是哪個檔的金鑰：剛加的，和連線自己指定的。平常會送的不必說，`keys add`、`keys check` 自己找得到。
+    // The key whose file the line has to name: one just added, and one the connection named. Those offered otherwise need no
+    // naming: `keys add` and `keys check` find them by themselves.
+    let named = |k: Option<&LocalKey>| match c.ran {
+        Ran::Add(file) => Some(file.to_path_buf()),
+        Ran::Connect { own_key: true } => k.and_then(|k| k.path.clone()),
+        Ran::Connect { own_key: false } | Ran::Check => None,
+    };
+    let add = |file: Option<PathBuf>| match file {
+        Some(f) => format!("{telepy} keys add {}", shell_word(&f.to_string_lossy())),
+        None => format!("{telepy} keys add"),
+    };
+    // 打了就會把這把金鑰放上裝置的那一行。/ The line that puts this key on the device.
+    let fix = match named(dev_key.at("fingerprint").as_str().and_then(|fp| offered.find(fp))) {
+        Some(file) => format!("{} --device {target}", add(Some(file))),
+        None => format!("{telepy} keys check {target} --yes"),
+    };
     let e = |tone, lines: Vec<String>| Some(Explained { tone, lines });
     match problem {
         "keys_off" => e(Tone::Bad, vec![
@@ -218,7 +256,7 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
         ]),
         "no_key" if offered.keys.is_empty() && offered.unreadable.is_empty() => e(Tone::Bad, vec![
             ts!("This computer has no SSH key, and Telepy only lets ssh in with a key you registered.").into(),
-            ts!("  Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)").into(),
+            tr!("  Fix: {add}   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)", add = add(None)),
         ]),
         "no_key" => {
             let mut lines = vec![ts!("Telepy doesn't know any SSH key this computer offers, so its gateway will refuse ssh (\"Permission denied (publickey)\").").to_string()];
@@ -227,7 +265,10 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
                 lines.extend(offered_lines(offered, c.home));
             }
             for p in &offered.unreadable {
-                lines.push(tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, run with --no-check.", display_path(p, c.home)));
+                lines.push(match c.ran {
+                    Ran::Connect { .. } => tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, run with --no-check.", display_path(p, c.home)),
+                    Ran::Check | Ran::Add(_) => tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, try: {} ssh {target} --no-check", display_path(p, c.home), telepy),
+                });
             }
             let registered = check["registered"].as_i64().unwrap_or(0);
             lines.push(match registered {
@@ -235,9 +276,11 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
                 1 => ts!("  The key you added to Telepy belongs to another computer.").into(),
                 n => tr!("  The {n} keys you added to Telepy belong to other computers."),
             });
-            lines.push(match offered.first_file().and_then(|k| k.path.as_ref()) {
-                Some(p) => tr!("  Fix: telepy keys add   (adds {}.pub in your browser)", display_path(p, c.home)),
-                None => ts!("  Fix: telepy keys add").into(),
+            let first = offered.first_file();
+            let add = add(named(first));
+            lines.push(match first.and_then(|k| k.path.as_ref()) {
+                Some(p) => tr!("  Fix: {add}   (adds {}.pub in your browser)", display_path(p, c.home)),
+                None => tr!("  Fix: {add}"),
             });
             e(Tone::Bad, lines)
         }
@@ -259,17 +302,21 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
             tr!("  Confirm at {}, then run this again within 15 minutes.", step_up_url(c.server, c.tunnel_id)),
         ]),
         "offline" => e(Tone::Bad, vec![
-            tr!("{t} is offline right now, so there is nothing to connect to (telepy status {t})."),
-            ts!("  Run with --no-check to try anyway.").into(),
+            tr!("{t} is offline right now, so there is nothing to connect to ({}).", format!("{telepy} status {}", shell_word(t))),
+            match c.ran {
+                Ran::Connect { .. } => ts!("  Run with --no-check to try anyway."),
+                Ran::Check | Ran::Add(_) => ts!("  Run this again when it is back online."),
+            }
+            .into(),
         ]),
         "not_on_device" => e(Tone::Bad, vec![
             tr!("{t} won't let your key {} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.", key_label(dev_key)),
-            tr!("  Fix: telepy keys check {t}@{a} --yes   (puts it on the list; Telepy installs it within seconds)"),
+            tr!("  Fix: {fix}   (puts it on the list; Telepy installs it within seconds)"),
         ]),
         "not_listed" => {
             let mut lines = vec![tr!("Telepy hasn't put your key {} on {t} for {a} (it isn't on the device's key list).", key_label(dev_key))];
             lines.extend(check.at("device").at("error").as_str().map(|why| tr!("  Telepy couldn't check that account's authorized_keys just now: {why}")));
-            lines.push(tr!("  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes"));
+            lines.push(tr!("  Unless it was added there another way, {t} will refuse it. Fix: {fix}"));
             e(Tone::Warn, lines)
         }
         "unverified" => e(Tone::Warn, vec![
@@ -463,7 +510,7 @@ mod tests {
     }
 
     fn ctx(home: &Path) -> Ctx<'_> {
-        Ctx { server: "https://t.example", tunnel: "box", tunnel_id: 4, account: "pi", home }
+        Ctx { ran: Ran::Connect { own_key: false }, telepy: "telepy", server: "https://t.example", tunnel: "box", tunnel_id: 4, account: "pi", home }
     }
 
     #[test]
@@ -505,6 +552,66 @@ mod tests {
         assert!(explain("key_expired", &exp, &offered, &ctx(home)).unwrap().lines[0].contains("on 2026-10-01"));
         assert!(explain("step_up", &dev, &offered, &ctx(home)).unwrap().lines[1].contains("/tunnels/4?stepUp=1"));
         assert_eq!(explain("something_new", &dev, &offered, &ctx(home)), None);
+    }
+
+    /// 建議再打的那一行，是打了這個指令的人打得下去、也說同一把金鑰的：`keys check` 看的是這台電腦會送的，剛加的那一把（手機的）不在
+    /// 裡面；`--no-check` 只有要連線的指令有。
+    /// The line it says to type is one the person who ran this very command can type, about the same key: `keys check` is about the
+    /// keys this computer offers, which the one just added (a phone's) is not among, and only the commands that connect have a
+    /// `--no-check`.
+    #[test]
+    fn the_line_to_type_fits_the_command_that_asked() {
+        let home = Path::new("/home/al");
+        let dev = json!({"device": {"key": {"name": "phone", "fingerprint": ED_FP}}});
+        let locked = Offered { keys: vec![], unreadable: vec![home.join(".ssh/id_rsa")] };
+        let (check, back) = ("Fix: telepy keys check box@pi --yes", "  Run this again when it is back online.");
+        let add = format!("Fix: telepy keys add {} --device box@pi", if cfg!(windows) { "\"my phone.pub\"" } else { "'my phone.pub'" });
+        // (指令, 裝置離線, 金鑰不在裝置上, 有一把讀不到公鑰) / (the command, the device offline, the key not on it, a key whose public half can't be read)
+        let cases = [
+            (Ran::Connect { own_key: false }, "  Run with --no-check to try anyway.", check, "if that one is registered, run with --no-check."),
+            (Ran::Check, back, check, "if that one is registered, try: telepy ssh box@pi --no-check"),
+            (Ran::Add(Path::new("phone.pub")), back, "Fix: telepy keys add phone.pub --device box@pi", "if that one is registered, try: telepy ssh box@pi --no-check"),
+            (Ran::Add(Path::new("my phone.pub")), back, &add, "if that one is registered, try: telepy ssh box@pi --no-check"),
+        ];
+        for (ran, offline, fix, unread) in cases {
+            let said = |problem: &str| explain(problem, &dev, &locked, &Ctx { ran, ..ctx(home) }).unwrap().lines;
+            assert_eq!(said("offline")[1], offline, "{ran:?}");
+            for missing in ["not_on_device", "not_listed"] {
+                assert!(said(missing).last().unwrap().contains(fix), "{ran:?}: {:?}", said(missing));
+            }
+            assert!(said("no_key").iter().any(|l| l.ends_with(unread)), "{ran:?}: {:?}", said("no_key"));
+        }
+        // 連線自己指定的那一把（`-i`）不在平常會送的裡面：登記它、把它放上裝置，都說是哪個檔。/ The key a connection named (`-i`) is not among
+        // those offered otherwise: registering it and putting it on the device both name its file.
+        let work = Offered { keys: vec![LocalKey { fingerprint: ED_FP.into(), line: ED.into(), path: Some("/keys/work".into()) }], unreadable: vec![] };
+        for (own_key, register, place) in [
+            (false, "Fix: telepy keys add   (adds /keys/work.pub in your browser)", check),
+            (true, "Fix: telepy keys add /keys/work   (adds /keys/work.pub in your browser)", "Fix: telepy keys add /keys/work --device box@pi"),
+        ] {
+            let said = |problem: &str| explain(problem, &dev, &work, &Ctx { ran: Ran::Connect { own_key }, ..ctx(home) }).unwrap().lines;
+            assert!(said("no_key").last().unwrap().contains(register), "{:?}", said("no_key"));
+            assert!(said("not_on_device").last().unwrap().contains(place), "{:?}", said("not_on_device"));
+        }
+        // 這次說了是哪台伺服器的，照打的每一行也都要說。/ With the server named this time, every line to type names it as well.
+        let b = "telepy --server https://b.example";
+        for (ran, problem, offered, line) in [
+            (Ran::Check, "not_listed", &locked, "Fix: telepy --server https://b.example keys check box@pi --yes"),
+            (Ran::Add(Path::new("phone.pub")), "not_on_device", &locked, "Fix: telepy --server https://b.example keys add phone.pub --device box@pi"),
+            (Ran::Check, "no_key", &locked, "try: telepy --server https://b.example ssh box@pi --no-check"),
+            (Ran::Check, "no_key", &locked, "Fix: telepy --server https://b.example keys add"),
+            (Ran::Check, "no_key", &work, "Fix: telepy --server https://b.example keys add   (adds"),
+            (Ran::Check, "no_key", &Offered::default(), "Fix: telepy --server https://b.example keys add   (creates"),
+            (Ran::Check, "offline", &locked, "(telepy --server https://b.example status box)"),
+        ] {
+            let said = explain(problem, &dev, offered, &Ctx { ran, telepy: b, ..ctx(home) }).unwrap().lines.join("\n");
+            assert!(said.contains(line), "{line}\n{said}");
+        }
+        // 很舊的通道名稱裡可以有空白。/ A very old tunnel name can have a blank in it.
+        let old = explain("offline", &dev, &locked, &Ctx { tunnel: "office box", ..ctx(home) }).unwrap().lines;
+        assert!(old[0].ends_with(if cfg!(windows) { "(telepy status \"office box\")." } else { "(telepy status 'office box')." }), "{old:?}");
+        // 帳號裡有空白的（Windows 上常見）：加上引號。/ An account with a blank in it (common on Windows) is quoted.
+        let odd = explain("not_listed", &dev, &locked, &Ctx { account: "Al Smith", ..ctx(home) }).unwrap().lines;
+        assert!(odd.last().unwrap().contains(if cfg!(windows) { "check \"box@Al Smith\" --yes" } else { "check 'box@Al Smith' --yes" }), "{odd:?}");
     }
 
     #[test]
