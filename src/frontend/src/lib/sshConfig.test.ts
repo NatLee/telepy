@@ -559,7 +559,8 @@ function sshG(h: ReturnType<typeof fakeHome>, names: string[]): string[] {
     // from the real home: point it at this scratch HOME's telepy.conf.
     const probe = join(h.home, ".ssh", "config.probe");
     writeFileSync(probe, h.config().replace("Include telepy.conf", `Include ${join(h.home, ".ssh", "telepy.conf")}`));
-    return names.map((n) => execFileSync("ssh", ["-G", "-F", probe, n], { encoding: "utf8" }));
+    // Windows 的 ssh 每行以 \r\n 結尾。/ ssh on Windows ends its lines with \r\n.
+    return names.map((n) => execFileSync("ssh", ["-G", "-F", probe, n], { encoding: "utf8" }).replace(/\r\n/g, "\n"));
 }
 const sharedHostLine = (text: string) => text.split("\n").find((_, i, all) => i > 0 && all[i - 1] === SHARED_OPEN) ?? null;
 

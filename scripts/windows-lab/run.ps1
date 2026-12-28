@@ -561,8 +561,12 @@ Step 'CLI: every command on Windows' {
 }
 
 # 裝置上的金鑰檔被人動過：`telepy keys check` 每次都去裝置上看，不照 Telepy 的紀錄說；少掉的那一把 Telepy 自己放回去。
+# 要放回去時剛好有人開著那個檔也一樣（Windows 不讓人換掉別人開著的檔）：這裡由這台自己開著它，check 回來一秒多才放開，
+# 所以 Telepy 一定碰得到，等一下再試就好——沒有那幾次再試，要等到兩分鐘後才放得回去。
 # Somebody changed the key file on the device: `telepy keys check` looks there every time instead of going by Telepy's
-# records, and Telepy puts the missing key back by itself.
+# records, and Telepy puts the missing key back by itself. Also when somebody has the file open just then (Windows lets
+# nobody replace a file that is open): this machine holds it open until a second or so after the check, so Telepy is sure
+# to meet that and tries again a moment later; without those tries the key would be back two minutes on.
 Step 'CLI (Windows): keys check goes by the device''s key file as it is now' {
     $blob = ($script:LaptopPub -split '\s+')[1]
     $file = '$f = "$env:USERPROFILE\.ssh\authorized_keys"; $lines = @([IO.File]::ReadAllText($f) -split "(?<=\n)"); '
@@ -571,15 +575,20 @@ Step 'CLI (Windows): keys check goes by the device''s key file as it is now' {
     Must ($r.Code -eq 0 -and (Has2 $r.Out 'your key is installed')) "before (exit $($r.Code)):`n$($r.Out)"
     $before = & $others
     AsDev ($file + '[IO.File]::WriteAllText($f, (-join @($lines | Where-Object { -not $_.Contains("' + $blob + '") })))') | Out-Null
-    $r = TelepyRun @('keys', 'check', 'win-lab')
+    $log = "$Logs\server.log"; $said = @(Get-Content $log).Count
+    # 像一般讀檔的程式那樣開著：別人讀得到、也寫得進去，就是換不掉。/ Open as a program that reads it would have it: others may read and write it, but not replace it.
+    $held = [IO.File]::Open('C:\Users\tpdev\.ssh\authorized_keys', 'Open', 'Read', 'ReadWrite')
+    try { $r = TelepyRun @('keys', 'check', 'win-lab'); Start-Sleep -Milliseconds 1500 } finally { $held.Dispose() }
     Must ($r.Code -eq 1 -and (Has2 $r.Out 'on the key list, not installed yet')) "with the key gone from the file (exit $($r.Code)):`n$($r.Out)"
     $t = [Diagnostics.Stopwatch]::StartNew()
-    WaitFor 'the key to be put back' 60 { $x = TelepyRun @('keys', 'check', 'win-lab'); if ($x.Code -eq 0 -and (Has2 $x.Out 'your key is installed')) { $x } } | Out-Null
+    WaitFor 'the key to be put back' 20 { $x = TelepyRun @('keys', 'check', 'win-lab'); if ($x.Code -eq 0 -and (Has2 $x.Out 'your key is installed')) { $x } } | Out-Null
+    $waited = Get-Content $log | Select-Object -Skip $said | Select-String 'the key file was in use on the device' | Select-Object -Last 1
+    Must ($null -ne $waited) "the key is back, but Telepy never met the open file, so this step proved nothing about it:`n$((Get-Content $log | Select-Object -Skip $said | Select-String 'device_keys' | Select-Object -Last 20) -join "`n")"
     $n = AsDev ($file + '@($lines | Where-Object { $_.Contains("' + $blob + '") }).Count')
     Must ($n -eq '1') "the key is in the file $n time(s)"
     $after = & $others
     Must ($after -eq $before) "the other lines changed:`n$before`n---`n$after"
-    "installed; taken out by hand: said at once; back after $([int]$t.Elapsed.TotalSeconds) s, the other lines as they were"
+    "installed; taken out by hand: said at once; written once the open file was free ($([regex]::Match("$waited", 'waited_ms=\d+').Value)), back $([int]$t.Elapsed.TotalSeconds) s after that, the other lines as they were"
 }
 
 # ══ 裝置後面的主機 / A machine behind the device ══════════════════════════════════════════════════════════════════════
