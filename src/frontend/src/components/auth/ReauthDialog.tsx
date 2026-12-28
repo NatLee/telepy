@@ -9,18 +9,17 @@ import React, { useState } from "react";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Segmented } from "@/components/ui/segmented";
+import { SecondFactorCode } from "@/components/auth/SecondFactorCode";
 import { apiFetch, readJson } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { getPasskey, isPasskeyCancel, passkeySupported } from "@/lib/webauthn";
-import { mfaErrorMessage, type MfaMethod, type MfaProof } from "@/lib/mfa";
+import { codeKinds, mfaErrorMessage, type CodeKind, type MfaMethod, type MfaProof } from "@/lib/mfa";
 
 export function ReauthDialog({ methods, onDone, description }: { methods: MfaMethod[]; onDone: (proof: MfaProof | null) => void; description?: string }) {
     const { t } = useI18n();
     const canPasskey = methods.includes("passkey") && passkeySupported();
-    const codeMethods = methods.filter((m): m is "totp" | "recovery_code" => m === "totp" || m === "recovery_code");
-    const [codeMethod, setCodeMethod] = useState<"totp" | "recovery_code">(codeMethods[0] ?? "recovery_code");
+    const kinds = codeKinds(methods);
+    const [kind, setKind] = useState<CodeKind>(kinds[0] ?? "recovery_code");
     const [code, setCode] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -46,7 +45,7 @@ export function ReauthDialog({ methods, onDone, description }: { methods: MfaMet
 
     const submitCode = (e: React.FormEvent) => {
         e.preventDefault();
-        if (code.trim()) onDone({ method: codeMethod, code: code.trim() });
+        if (code.trim()) onDone({ method: kind, code: code.trim() });
     };
 
     return (
@@ -70,34 +69,25 @@ export function ReauthDialog({ methods, onDone, description }: { methods: MfaMet
                         {t("security.reauthUsePasskey")}
                     </Button>
                 )}
-                {codeMethods.length > 0 && (
-                    <form onSubmit={submitCode} className="space-y-2.5">
-                        {codeMethods.length > 1 && (
-                            <Segmented
-                                fullWidth
-                                size="sm"
-                                options={codeMethods.map((m) => ({ value: m, label: m === "totp" ? t("security.reauthTotp") : t("security.reauthRecovery") }))}
-                                value={codeMethod}
-                                onChange={(m) => {
-                                    setCodeMethod(m);
-                                    setCode("");
-                                }}
-                            />
-                        )}
-                        <div className="flex gap-2">
-                            <Input
-                                autoFocus={!canPasskey}
-                                value={code}
-                                onChange={(e) => setCode(e.target.value)}
-                                inputMode={codeMethod === "totp" ? "numeric" : "text"}
-                                autoComplete="one-time-code"
-                                placeholder={codeMethod === "totp" ? "123456" : "xxxx-xxxx-xxxx"}
-                                className="font-mono tracking-wider"
-                            />
-                            <Button type="submit" variant="outline" disabled={busy || !code.trim()}>
-                                {t("security.reauthConfirm")}
-                            </Button>
-                        </div>
+                {kinds.length > 0 && (
+                    <form onSubmit={submitCode}>
+                        <SecondFactorCode
+                            kinds={kinds}
+                            kind={kind}
+                            onKind={(k) => {
+                                setKind(k);
+                                setCode("");
+                            }}
+                            code={code}
+                            onCode={setCode}
+                            autoFocus={!canPasskey}
+                            inputClassName="tracking-wider"
+                            action={
+                                <Button type="submit" variant="outline" disabled={busy || !code.trim()}>
+                                    {t("security.reauthConfirm")}
+                                </Button>
+                            }
+                        />
                     </form>
                 )}
                 {error && <p className="text-sm text-destructive">{error}</p>}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askedFor, type Confirmer } from "./mfa.ts";
+import { askedFor, codeKinds, secondStepWhy, type CodeKind, type Confirmer, type MfaMethod } from "./mfa.ts";
 
 const google: Confirmer = { kind: "google", name: "Google", client_id: "x.apps.googleusercontent.com" };
 const corp: Confirmer = { kind: "sso", id: 3, name: "公司帳號" };
@@ -41,4 +41,23 @@ test("a way to confirm this page doesn't know is left out", () => {
         ["recent_sign_in_required", odd, null],
     ];
     for (const [code, providers, want] of cases) assert.deepEqual(askedFor(403, { code, error: "…", providers }), want, `${code} ${JSON.stringify(providers)}`);
+});
+
+test("the second step offers and names only what the account has, and can use here", () => {
+    const cases: [MfaMethod[], boolean, CodeKind[], ReturnType<typeof secondStepWhy>][] = [
+        // 只有 passkey 的帳號：一種代碼，沒有東西可切換。/ A passkey only: one kind of code, nothing to switch.
+        [["passkey", "recovery_code"], true, ["recovery_code"], "login.mfaWhyPasskey"],
+        [["totp", "recovery_code"], true, ["totp", "recovery_code"], "login.mfaWhyTotp"],
+        [["passkey", "totp", "recovery_code"], true, ["totp", "recovery_code"], "login.mfaWhyBoth"],
+        // 伺服器怎麼排都一樣：天天用的那一種在前。/ Whatever order the server names them in: the everyday one first.
+        [["recovery_code", "totp", "passkey"], true, ["totp", "recovery_code"], "login.mfaWhyBoth"],
+        // 這裡用不了 passkey：不叫人用它。/ Passkeys don't work here: nobody is told to use one.
+        [["passkey", "recovery_code"], false, ["recovery_code"], "login.mfaWhyNoPasskeyHere"],
+        [["passkey", "totp", "recovery_code"], false, ["totp", "recovery_code"], "login.mfaWhyTotp"],
+        [["totp", "recovery_code"], false, ["totp", "recovery_code"], "login.mfaWhyTotp"],
+    ];
+    for (const [methods, passkeysWork, codes, why] of cases) {
+        assert.deepEqual(codeKinds(methods), codes, methods.join());
+        assert.equal(secondStepWhy(methods, passkeysWork), why, `${methods.join()} ${passkeysWork}`);
+    }
 });

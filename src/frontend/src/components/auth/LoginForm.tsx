@@ -16,8 +16,10 @@ import { Label } from "@/components/ui/label";
 import { AuthDivider, AuthHeading, AuthSpinner } from "@/components/auth/AuthShell";
 import { GoogleSignIn } from "@/components/auth/GoogleSignIn";
 import { PasswordInput } from "@/components/auth/PasswordInput";
+import { SecondFactorCode } from "@/components/auth/SecondFactorCode";
 import { safeNextPath, useLoginPage } from "@/hooks/useLoginPage";
 import { useGoogleClientId, useRegistrationMode, useSsoButtons } from "@/hooks/useSignInLook";
+import { codeKinds, secondStepWhy } from "@/lib/mfa";
 import { offersSignUp } from "@/lib/registration";
 import { ssoStartUrl, type SsoButton } from "@/lib/sso";
 import { useI18n } from "@/lib/i18n";
@@ -144,6 +146,10 @@ export function LoginFormView({
     const { handleSubmit, signInWithPasskey, submitMfaCode, verifyWithPasskey, cancelMfa } = actions;
     const { t } = useI18n();
     const registration = useRegistrationMode();
+    const kinds = codeKinds(mfa?.methods ?? []);
+    // 伺服器說過這個網址不行（IP 位址）的也算用不了。/ The server saying "not at this address" (an IP) counts as well.
+    const passkeysWork = passkeySupported() && passkeyAvailable !== false;
+    const usePasskey = !!mfa?.methods.includes("passkey") && passkeysWork;
 
     return (
         <>
@@ -157,54 +163,35 @@ export function LoginFormView({
                             </span>
                         }
                         title={t("login.mfaTitle")}
-                        description={t("login.mfaSubtitle")}
+                        description={t(secondStepWhy(mfa.methods, passkeysWork))}
                     />
                     <div className="flex flex-col gap-5">
-                        {mfa.methods.includes("passkey") && passkeySupported() && (
+                        {usePasskey && (
                             <>
                                 <Button type="button" className="h-11 w-full font-semibold" size="lg" disabled={isSubmitting} onClick={verifyWithPasskey}>
                                     <KeyRound size={18} />
                                     {t("login.mfaUsePasskey")}
                                 </Button>
-                                {mfa.methods.some((m) => m !== "passkey") && <AuthDivider label={t("auth.or")} className="my-0" />}
+                                {kinds.length > 0 && <AuthDivider label={t("auth.or")} className="my-0" />}
                             </>
                         )}
-                        {mfa.methods.some((m) => m !== "passkey") && (
+                        {kinds.length > 0 && (
                             <form onSubmit={submitMfaCode} className="space-y-4">
-                                <div role="group" className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-                                    {(["totp", "recovery_code"] as const)
-                                        .filter((m) => mfa.methods.includes(m))
-                                        .map((m) => (
-                                            <button
-                                                key={m}
-                                                type="button"
-                                                aria-pressed={mfaMethod === m}
-                                                onClick={() => {
-                                                    setMfaMethod(m);
-                                                    setMfaCode("");
-                                                }}
-                                                className={cn(
-                                                    "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                                                    mfaMethod === m ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                                                )}
-                                            >
-                                                {m === "totp" ? t("login.mfaUseTotp") : t("login.mfaUseRecovery")}
-                                            </button>
-                                        ))}
-                                </div>
-                                <Input
-                                    autoFocus={!mfa.methods.includes("passkey")}
-                                    aria-label={mfaMethod === "totp" ? t("login.mfaUseTotp") : t("login.mfaUseRecovery")}
-                                    value={mfaCode}
-                                    onChange={(e) => setMfaCode(e.target.value)}
-                                    inputMode={mfaMethod === "totp" ? "numeric" : "text"}
-                                    autoComplete="one-time-code"
-                                    placeholder={mfaMethod === "totp" ? t("login.mfaCodePlaceholder") : "xxxx-xxxx-xxxx"}
-                                    className="h-12 font-mono text-center text-lg tracking-[0.3em] md:text-lg placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
+                                <SecondFactorCode
+                                    kinds={kinds}
+                                    kind={mfaMethod}
+                                    onKind={(k) => {
+                                        setMfaMethod(k);
+                                        setMfaCode("");
+                                    }}
+                                    code={mfaCode}
+                                    onCode={setMfaCode}
+                                    autoFocus={!usePasskey}
+                                    inputClassName="h-12 text-center text-lg tracking-[0.3em] md:text-lg"
                                 />
                                 <Button
                                     type="submit"
-                                    variant={mfa.methods.includes("passkey") ? "outline" : "default"}
+                                    variant={usePasskey ? "outline" : "default"}
                                     className="h-11 w-full font-semibold"
                                     size="lg"
                                     disabled={isSubmitting || !mfaCode.trim()}
