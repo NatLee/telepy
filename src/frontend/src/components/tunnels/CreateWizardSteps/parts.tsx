@@ -44,7 +44,7 @@ export function CancelButton({ onClick, children }: { onClick: () => void; child
             type="button"
             variant="destructive"
             className={cn(
-                "h-auto min-h-9 max-w-full whitespace-normal",
+                "h-auto min-h-9 max-w-full py-1.5 whitespace-normal",
                 // 深色的 --destructive 太亮，白字只有 3:1：填色壓暗到 4.5:1 以上。/ Dark --destructive is too light for
                 // white text (3:1): a darker fill keeps it above 4.5:1.
                 "dark:bg-[color-mix(in_oklab,var(--destructive)_68%,black)] dark:hover:bg-[color-mix(in_oklab,var(--destructive)_58%,black)]",
