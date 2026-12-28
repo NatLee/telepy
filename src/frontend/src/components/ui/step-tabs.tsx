@@ -138,7 +138,7 @@ export function StepFooter<T extends string>({ tabs, value, onChange, final, pro
                 </Button>
             )}
             {next && nextTab ? (
-                <Button type="button" onClick={() => onChange(next)} className="max-sm:h-auto max-sm:min-h-9 max-sm:flex-1 max-sm:whitespace-normal">
+                <Button type="button" onClick={() => onChange(next)} className="max-sm:h-auto max-sm:min-h-9 max-sm:flex-1 max-sm:py-1.5 max-sm:whitespace-normal">
                     {t("ui.steps.next", { step: typeof nextTab.label === "string" ? nextTab.label : "" })}
                     <ArrowRight />
                 </Button>

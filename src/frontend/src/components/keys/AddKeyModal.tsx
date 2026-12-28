@@ -356,7 +356,7 @@ function AddKeyForm({ onClose, devices, keyGroups = [], keyGroupsLoaded = true, 
                         <Button type="button" variant="outline" onClick={() => setStep("key")} disabled={submitting}>
                             <ArrowLeft /> {t("ui.steps.back")}
                         </Button>
-                        <Button type="submit" form="add-key-form" disabled={submitting || !keyReady} className="h-auto min-h-9 min-w-0 shrink whitespace-normal text-left">
+                        <Button type="submit" form="add-key-form" disabled={submitting || !keyReady} className="h-auto min-h-9 min-w-0 shrink py-1.5 whitespace-normal text-left">
                             {submitLabel}
                         </Button>
                     </>
