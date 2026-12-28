@@ -31,9 +31,9 @@
     "ja": "「{raw}」：/ の前のトンネルがありません。{form} の形で書いてください。",
     "zh-TW": "「{raw}」：/ 前面少了通道。請寫成 {form}。"
   },
-  "'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.": {
-    "ja": "「{whole}」は 1 つのコマンドとして書けません（デバイスの部分に / がある、またはその名前そのもののトンネルがある）。選んだものをそのまま使います。",
-    "zh-TW": "「{whole}」寫不成一個指令（裝置那一段裡有 /，或剛好有一條通道就叫這個名稱）；照你選的那一台做。"
+  "'{whole}' can't be written as one command (a / in the device's part, or a device of that very name); the one you picked is used.": {
+    "ja": "「{whole}」は 1 つのコマンドとして書けません（デバイスの部分に / がある、またはその名前そのもののデバイスがある）。選んだものをそのまま使います。",
+    "zh-TW": "「{whole}」寫不成一個指令（裝置那一段裡有 /，或剛好有一台裝置就叫這個名稱）；照你選的那一台做。"
   },
   "--every takes 1h, 6h, 12h, 1d, 1w or off (not '{other}').": {
     "ja": "--every には 1h、6h、12h、1d、1w、off のどれかを指定してください（「{other}」ではなく）。",
@@ -131,9 +131,9 @@
     "ja": "名前を調べています…",
     "zh-TW": "正在查名稱…"
   },
-  "Name the host after the /: telepy ssh {device_part}/<host>.\n  telepy lan ls {device_part} lists them.": {
-    "ja": "/ の後ろにホストを書いてください：telepy ssh {device_part}/<host>。\n  telepy lan ls {device_part} で一覧を表示できます。",
-    "zh-TW": "請在 / 後面寫出主機：telepy ssh {device_part}/<host>。\n  telepy lan ls {device_part} 會列出它們。"
+  "Name the host after the /: telepy ssh {device_part}/<host>.\n  telepy lan ls {0} lists them.": {
+    "ja": "/ の後ろにホストを書いてください：telepy ssh {device_part}/<host>。\n  telepy lan ls {0} で一覧を表示できます。",
+    "zh-TW": "請在 / 後面寫出主機：telepy ssh {device_part}/<host>。\n  telepy lan ls {0} 會列出它們。"
   },
   "No LAN hosts on {name} yet.\n  telepy lan scan {name} finds them.": {
     "ja": "{name} にはまだ LAN ホストがありません。\n  telepy lan scan {name} で見つけられます。",
