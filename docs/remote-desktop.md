@@ -61,17 +61,17 @@ Some VNC servers only sign in with VeNCrypt over a certificate (X509Plain and it
 
 ## Connecting to RDP or VNC
 
-1. Open **Remote desktop** and pick the device. The top of the form is a path diagram, the same as on the terminal page: your browser → Telepy → device → desktop.
-2. In that diagram, choose **Desktop on** (the device itself or a computer on its network), the device account, the **Protocol** and the **Port**.
+1. Open **Remote desktop**. The strip at the top shows the path, live: your browser → Telepy → device → desktop. The form below it reads downwards, like the terminal page's.
+2. Under **Connect to**, pick the device and the account on it, then **Desktop on** (the device itself or a computer on its network), the **Protocol** and the **Port**.
 3. Fill in the login: **Desktop user**, **Password** and, for Windows, **Domain**. Or pick a **Saved login**.
-4. Check **Quality**, **Clipboard**, **Sound** and **Display** (what each does is in [During a session](remote-desktop-using.md)). They start from your saved preferences.
+4. The column at the right, **Desktop settings**, holds **Quality**, **Clipboard**, **Sound** and **Display** (what each does is in [During a session](remote-desktop-using.md)). They start from your saved preferences, so you can leave them alone. In a narrow window they fold into one line under the login.
 5. Click **Connect**.
 
 Telepy logs in to the desktop on the server side. Your password is sent for this connection only, kept in memory while the session lasts, and never stored, unless you tick **Save this login for this desktop**.
 
 If the tunnel asks for a confirmation before sessions (step-up), Telepy asks for your second factor first.
 
-Once connected, the page scrolls so the picture sits just under the header. Click the picture to type into it.
+Once connected, the page scrolls so the picture sits just under the header. Click the picture to type into it. Pasting and typing text have their own buttons in the toolbar; everything you can adjust is behind **Settings**, in a panel laid over the picture so the remote keeps its size. What only the next connection takes is listed at the bottom of it.
 
 ## Saved logins
 

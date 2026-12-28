@@ -331,7 +331,7 @@ function RustDeskPanel({ state, actions }: { state: PageState; actions: PageActi
 }
 
 /**
- * 連線前的「顯示」欄：目前的預設（縮放 · 解析度怎麼來）+ 這種方式什麼會跟著視窗；改在偏好設定裡（和連線中的「顯示」選單同一份）。
+ * 連線前的「顯示」欄：目前的預設（縮放 · 解析度怎麼來）+ 這種方式什麼會跟著視窗；改在偏好設定裡（和連線中的「設定」面板同一份）。
  * The connect form's Display field: the current defaults, what follows the window for this way, and a link to change them.
  */
 function DisplayField({ state }: { state: PageState }) {

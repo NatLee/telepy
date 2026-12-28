@@ -3,9 +3,9 @@
 /**
  * 偏好設定 → 遠端桌面 → 顯示：每個桌面的預設縮放、RDP 解析度（跟著視窗 / 固定）、HiDPI、VNC 要不要也跟著視窗，
  * 以及一張「哪些會即時調整」的對照（RDP 改遠端解析度；VNC / RustDesk 由遠端決定、在瀏覽器裡縮放）。
- * 存在這台瀏覽器（useDesktopDisplay），桌面頁的「顯示」選單讀寫同一份。
+ * 存在這台瀏覽器（useDesktopDisplay），桌面頁的「設定」面板讀寫同一份。
  * Preferences → Remote desktop → Display: default scaling, the RDP resolution, HiDPI, VNC resizing and what adjusts
- * live per way. Kept in this browser; the desktop page's Display menu shares the same value.
+ * live per way. Kept in this browser; the Settings panel on the desktop page shares the same value.
  */
 import React, { useState } from "react";
 import { HidpiInfoButton } from "@/components/desktop/HidpiInfo";

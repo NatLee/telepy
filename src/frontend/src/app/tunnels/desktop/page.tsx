@@ -247,9 +247,9 @@ function DesktopPageInner() {
     const barNote = noteKey ? t(noteKey) : null;
     // ⌘（Mac）或 Win：補充鍵列上那顆鍵的字。/ ⌘ for a Mac, Win otherwise: the label on the extra keys row.
     const metaLabel = (session ? screens.os === "Darwin" : isMacPlatform(rdInfo?.platform ?? "")) ? "⌘" : "Win";
-    // 解析度鏈（顯示選單打開時量）：跟著框走的 session（RDP、要求改大小的 VNC）與固定大小的 RDP 有「向遠端要的」，
+    // 解析度鏈（設定面板開著時量）：跟著框走的 session（RDP、要求改大小的 VNC）與固定大小的 RDP 有「向遠端要的」，
     // 其餘（一般 VNC、RustDesk）由遠端決定。和 viewer 實際送出的是同一個算式（requestedSize）。
-    // The resolution chain, measured when the Display menu opens: a session that follows the frame, or an RDP session
+    // The resolution chain, measured while the Settings panel is open: a session that follows the frame, or an RDP session
     // with a fixed size, has an "asked for"; a plain VNC or RustDesk remote decides. Same formula as the viewer sends.
     const display = state.display;
     const full = view.full;
@@ -267,9 +267,9 @@ function DesktopPageInner() {
         const asked = asks ? requestedSize(display, session.protocol, facts.frame!, pixelRatio, max) : null;
         return { input: { ...common, asked, wanted, remote: framebuffer, fixed, couldAsk: session.protocol === "vnc" && !session.resize, hidpi: session.resize ? display.hidpi : null }, at: facts.at, max };
     }, [session, rdSize, framebuffer, display, pixelRatio, full]);
-    // 「解析度跟著視窗」（顯示選單）：RDP 是帳號上的解析度選擇，一開始就跟著視窗的 session 連線中就能切（改成固定 = 送一次
+    // 「解析度跟著視窗」（設定面板）：RDP 是帳號上的解析度選擇，一開始就跟著視窗的 session 連線中就能切（改成固定 = 送一次
     // 固定的大小）；一開始就固定的 session（中繼不收 size）和 VNC（連線時就決定要不要請遠端改）要下次連線才生效；RustDesk 做不到。
-    // "Resolution follows the window" (Display menu): for RDP it is the account's resolution choice, live in a session
+    // "Resolution follows the window" (Settings panel): for RDP it is the account's resolution choice, live in a session
     // that started following (switching to fixed sends the fixed size once); a session that started fixed (the relay
     // drops `size`) and VNC (decided at connect) take it from the next connection; RustDesk cannot.
     const followSwitch = (() => {

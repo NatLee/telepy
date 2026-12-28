@@ -352,8 +352,8 @@ export function UserPreferencesModal({ isOpen, onClose, initialTab }: { isOpen: 
                         <p className="text-xs text-muted-foreground">{t(QUALITY_HINT[quality])}</p>
                     </Section>
 
-                    {/* 顯示：縮放、解析度、HiDPI（這台瀏覽器；桌面頁的「顯示」選單是同一份）。
-                        Display: scaling, resolution, HiDPI (this browser; shared with the desktop page's Display menu). */}
+                    {/* 顯示：縮放、解析度、HiDPI（這台瀏覽器；桌面頁的「設定」面板是同一份）。
+                        Display: scaling, resolution, HiDPI (this browser; shared with the desktop page's Settings panel). */}
                     <Section wrapTitle icon={<ZoomIn />} title={t("desktop.display.title")} description={t("prefs.desktopDisplayDescription")}>
                         <DisplaySettings />
                     </Section>

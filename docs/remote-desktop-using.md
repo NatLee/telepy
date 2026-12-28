@@ -18,18 +18,18 @@ Faster is for a slow tunnel; Sharper costs bandwidth. Sharper text on a HiDPI sc
 
 ### Scaling
 
-Display settings live in three places that share one value: Preferences → Remote desktop → Display, the **Display** field on the connect form, and the **Display** menu in the toolbar. They're saved on your account, so every browser you sign in to uses them.
+Display settings live in three places that share one value: Preferences → Remote desktop → Display, the **Display** field on the connect form, and the **Settings** button in the toolbar while you're connected. They're saved on your account, so every browser you sign in to uses them.
 
 - **Fit to window** (default): the whole picture fills the frame, and a small remote screen is enlarged too.
 - **Shrink only**: a big screen shrinks to fit, a smaller one stays at 1:1.
 - **Actual size (1:1)**: one remote pixel per screen pixel (per device pixel with HiDPI). Move the mouse to an edge of the picture, or drag with two fingers, to see the rest.
 - **Custom %**: anything from 25 to 400 %.
 
-Modes stick: when the window changes size, Fit fits again and 1:1 stays 1:1. The toolbar's − / % / + buttons and pinching switch to a fixed percentage.
+Modes stick: when the window changes size, Fit fits again and 1:1 stays 1:1. The − / % / + buttons under Settings and pinching switch to a fixed percentage.
 
 ### Resolution and HiDPI
 
-- **RDP resolution**: **Match the window** (default) makes the remote desktop the size of the picture frame. It follows when you resize the window, fill the window or go full screen; Telepy waits until the frame has been still for 400 ms before asking. **Fixed size** (1280×720, 1600×900, 1920×1080, 2560×1440 or custom) keeps that size and scales it in the browser, from the next connection on. The Display menu has the same choice as a switch, **Resolution follows the window**: in an RDP session that started following it takes effect at once, both ways; in a session that started at a fixed size, and for VNC, it applies from the next connection, and the menu says so.
+- **RDP resolution**: **Match the window** (default) makes the remote desktop the size of the picture frame. It follows when you resize the window, fill the window or go full screen; Telepy waits until the frame has been still for 400 ms before asking. **Fixed size** (1280×720, 1600×900, 1920×1080, 2560×1440 or custom) keeps that size and scales it in the browser, from the next connection on. **Settings** in the toolbar has the same choice as a switch, **Resolution follows the window**: in an RDP session that started following it takes effect at once, both ways; in a session that started at a fixed size, and for VNC, it applies from the next connection, and the panel says so.
 - **HiDPI (device pixels)**: on a Retina / HiDPI screen, ask for the screen's real pixels (up to 2×) so text is sharper. Off by default: Windows enlarges its interface to match, but xrdp and most VNC servers don't, so text gets tiny. Flipping it mid-session resizes a window-following session right away. The ⓘ beside the switch (**What is HiDPI?**) shows what it means on the screen you're sitting at: its points and real pixels, what off and on would each ask the remote for, the same letter drawn both ways, and what happens when the remote doesn't enlarge its interface. On a screen with one pixel per point it simply says the switch changes nothing there.
 - **Resize VNC desktops too** (off by default): asks the VNC server to take the window's size. Only virtual desktops (TigerVNC Xvnc, KasmVNC) follow; real screens (x11vnc, macOS Screen Sharing, most Windows servers) keep theirs. It's off because quietly changing the resolution of someone's real monitor is rarely the surprise they were hoping for.
 - **RustDesk**: the remote decides its resolution, and Telepy only scales the picture in the browser.
@@ -37,16 +37,16 @@ Modes stick: when the window changes size, Fit fits again and 1:1 stays 1:1. The
 
 ### Full screen and filling the window
 
-**Full screen** (the toolbar button, or the Display menu) gives the remote your whole screen, and nothing else is on it:
+**Full screen** (the toolbar button) gives the remote your whole screen, and nothing else is on it:
 
 - The toolbar leaves the layout and becomes a **connection bar** at the top edge. It tucks itself away and leaves a small handle at the top centre; rest the pointer on the handle, or tap it, to bring the bar back. The pin keeps it in view. Only the handle listens, not the whole edge, because the remote keeps its own things up there (browser tabs, the macOS menu bar) and you'll want to click them.
 - The picture frame is therefore exactly your screen. An RDP desktop, or a VNC desktop that resizes, becomes your screen's resolution: a 1920×1080 screen gets a 1920×1080 remote, where it used to get 1920×1031 because the toolbar kept its 49 pixels.
 - In Chrome and Edge, Esc and the shortcuts your browser normally keeps for itself (Ctrl+W, Ctrl+T, Alt+Tab) go to the remote. Hold Esc to leave. Firefox and Safari don't offer that, so there Esc leaves full screen and never reaches the remote; the bar says which one you have.
 - A browser that can't put a page in full screen (Safari on an iPhone) fills the window instead and tucks the toolbar away the same way.
 
-**Fill the browser window** in the Display menu only covers the sidebar and page header. The toolbar stays, and so does your browser's own frame; Esc goes to the remote in every browser. **Back to the page** in the toolbar leaves it. If you then press your browser's own full-screen key, Telepy notices and switches to the connection bar, which is the way to keep Esc for the remote in Firefox.
+**Fill the browser window** under **Settings** only covers the sidebar and page header. The toolbar stays, and so does your browser's own frame; Esc goes to the remote in every browser. **Back to the page** in the toolbar leaves it. If you then press your browser's own full-screen key, Telepy notices and switches to the connection bar, which is the way to keep Esc for the remote in Firefox.
 
-**Why isn't it my screen's resolution?** The Display menu answers that under **Resolution**: a small drawing of your screen, the picture frame and the remote picture to scale, then the chain from your screen to the frame, to what Telepy asked for, to what the remote really has. The link that lost pixels is marked, with the reason: not full screen yet, HiDPI off on a Retina screen, the site's ceiling, a fixed size you chose, or a remote that decides for itself.
+**Why isn't it my screen's resolution?** Open **Settings → Why this size?** in the toolbar: a small drawing of your screen, the picture frame and the remote picture to scale, then the chain from your screen to the frame, to what Telepy asked for, to what the remote really has. The link that lost pixels is marked, with the reason: not full screen yet, HiDPI off on a Retina screen, the site's ceiling, a fixed size you chose, or a remote that decides for itself.
 
 ### Touch screens and phones
 
@@ -66,7 +66,7 @@ Touch devices get two extra toolbar buttons: a **keyboard** button and a **point
 
 A VNC server sends every monitor stitched into one big picture (macOS Screen Sharing, x11vnc and TightVNC all do this). With three monitors, that's one very wide desktop with very small text. guacd can't pick a monitor, so Telepy crops in your browser instead, and clicks still land in the right place.
 
-The toolbar's **Screen** menu offers:
+**Settings → Screen** in the toolbar offers:
 
 - **Whole desktop**
 - each detected screen, with its name, size and which one is main

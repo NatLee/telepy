@@ -27,7 +27,7 @@ Type the **RustDesk password** and click **Connect in the browser**. The passwor
 
 You get the picture, mouse and keyboard, clipboard text, screen switching, quality, sound and files. There's no terminal, remote printing or microphone; use the RustDesk app for those.
 
-- **Screen** menu: the remote's own displays (RustDesk switches natively), and quality. Faster / Auto / Sharper map to RustDesk's own low / balanced / best.
+- **Settings** in the toolbar: the remote's own displays when it has several (RustDesk switches natively), zoom, and quality, which changes at once. Faster / Auto / Sharper map to RustDesk's own low / balanced / best.
 - **Keyboard** menu: Type text… and Ctrl+Alt+Del.
 - The latency button shows what RustDesk's engine measures (latency, frames per second, target bitrate) plus the tunnel's latency.
 - RustDesk asks you to confirm an "unencrypted direct connection". Telepy confirms it for you, since the whole path already runs inside TLS and the SSH tunnel.
