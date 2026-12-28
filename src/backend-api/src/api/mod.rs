@@ -67,6 +67,7 @@ pub mod users;
 pub mod webhooks;
 pub mod whoami;
 
+use axum::body::{Body as Content, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
@@ -75,7 +76,11 @@ use serde::de::DeserializeOwned;
 use crate::error::ApiError;
 
 /// JSON body extractor，解析失敗回 DRF 風格的 400 `{"detail": "JSON parse error - ..."}`。
-/// 缺 body / 非 JSON content-type 時視為空物件（Django `request.data` 對空 body 回空 dict）。
+/// 沒有內容就是什麼都沒送（Django `request.data` 對空 body 回空 dict），標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標
+/// JSON，不帶內容的 DELETE 也是。非 JSON content-type 一樣當成沒送。
+/// The JSON body extractor; what can't be parsed gets DRF's 400 `{"detail": "JSON parse error - ..."}`. No body means
+/// nothing was sent (as Django's `request.data`), whatever the header says: the web's `apiFetch` marks every request as
+/// JSON, a DELETE that carries nothing too. A content type other than JSON counts as nothing sent as well.
 pub struct AppJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for AppJson<T>
@@ -86,7 +91,15 @@ where
     type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match axum::Json::<T>::from_request(req, state).await {
+        let (parts, body) = req.into_parts();
+        let bytes = match Bytes::from_request(Request::from_parts(parts.clone(), body), state).await {
+            Ok(bytes) if bytes.is_empty() => return Ok(AppJson(T::default())),
+            Ok(bytes) => bytes,
+            // body 超過上限（預設 2 MiB）：413，不是 400。/ A body over the limit (2 MiB by default): 413, not 400.
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(ApiError::detail(StatusCode::PAYLOAD_TOO_LARGE, "The request body is too large.")),
+            Err(e) => return Err(ApiError::detail(StatusCode::BAD_REQUEST, e.body_text())),
+        };
+        match axum::Json::<T>::from_request(Request::from_parts(parts, Content::from(bytes)), state).await {
             Ok(axum::Json(v)) => Ok(AppJson(v)),
             Err(JsonRejection::MissingJsonContentType(_)) => Ok(AppJson(T::default())),
             Err(JsonRejection::JsonSyntaxError(e)) => Err(ApiError::detail(
@@ -94,8 +107,6 @@ where
                 format!("JSON parse error - {}", e.body_text()),
             )),
             Err(JsonRejection::JsonDataError(e)) => Err(ApiError::detail(StatusCode::BAD_REQUEST, e.body_text())),
-            // body 超過上限（預設 2 MiB）：413，不是 400。/ A body over the limit (2 MiB by default): 413, not 400.
-            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::detail(StatusCode::PAYLOAD_TOO_LARGE, "The request body is too large.")),
             Err(e) => Err(ApiError::detail(StatusCode::BAD_REQUEST, e.body_text())),
         }
     }
@@ -148,5 +159,43 @@ mod view_scope_tests {
         assert_eq!(ViewScope::parse(Some("all"), true).unwrap(), ViewScope::All);
         assert_eq!(ViewScope::parse(Some("all"), false).unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
         assert_eq!(ViewScope::parse(Some("everything"), true).unwrap_err().status, axum::http::StatusCode::BAD_REQUEST);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header::CONTENT_TYPE;
+    use serde_json::{json, Value};
+
+    /// 沒有內容就是什麼都沒送，標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標 JSON，不帶內容的 DELETE 也是。
+    /// No body means nothing was sent, whatever the header says: the web's `apiFetch` marks every request as JSON, a
+    /// DELETE without a body too.
+    #[tokio::test]
+    async fn a_request_without_a_body_is_an_empty_one() {
+        let broken = "JSON parse error - ";
+        for (what, content_type, body, want) in [
+            ("marked as JSON, no body", Some("application/json"), "", Ok(Value::Null)),
+            ("not marked, no body", None, "", Ok(Value::Null)),
+            ("a body", Some("application/json; charset=utf-8"), "{\"a\": 1}", Ok(json!({ "a": 1 }))),
+            ("half a body", Some("application/json"), "{\"a\":", Err((400, broken))),
+            ("blanks only", Some("application/json"), " ", Err((400, broken))),
+            ("something that isn't JSON", Some("text/plain"), "hello", Ok(Value::Null)),
+        ] {
+            let mut req = Request::delete("/");
+            if let Some(kind) = content_type {
+                req = req.header(CONTENT_TYPE, kind);
+            }
+            let got = AppJson::<Value>::from_request(req.body(axum::body::Body::from(body)).unwrap(), &()).await;
+            match (got, want) {
+                (Ok(AppJson(v)), Ok(want)) => assert_eq!(v, want, "{what}"),
+                (Err(e), Err((status, begins))) => {
+                    assert_eq!(e.status.as_u16(), status, "{what}");
+                    assert!(e.body["detail"].as_str().is_some_and(|d| d.starts_with(begins)), "{what}: {}", e.body);
+                }
+                (Ok(AppJson(v)), Err(_)) => panic!("{what}: taken as {v}"),
+                (Err(e), Ok(_)) => panic!("{what}: refused with {}", e.body),
+            }
+        }
     }
 }
