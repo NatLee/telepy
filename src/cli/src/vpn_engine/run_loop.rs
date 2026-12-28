@@ -1,6 +1,8 @@
 //! 開網卡（unix 的 TUN、Windows 的 Wintun）、加路由與 DNS、讀寫封包的主迴圈與收工（`run_on`），以及交給 ipstack 的 `Packets`。
 //! Bringing the device up (TUN on unix, Wintun on Windows), routes and DNS, the main loop reading and writing packets and the stop (`run_on`), and `Packets` for ipstack.
 
+use std::net::Ipv6Addr;
+
 use super::*;
 
 /// Windows 上虛擬網卡的名字（網路連線裡看得到）。/ The adapter's name on Windows (shown in Network Connections).
@@ -13,6 +15,33 @@ const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 /// How long a quiet TCP connection is kept: practically for good, like a normal network (the stack's default of 60 s cut
 /// an idle SSH session after a minute).
 const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// 把 IPv6 收進虛擬網卡（`address` 替它加位址，再加兩條路由），回傳結果與第一個錯誤。
+/// Take IPv6 into the device (`address` gives it its address, then two routes); what came of it, and the first error.
+fn take_v6(name: &str, stop: &Stop, address: impl Fn() -> std::io::Result<()>) -> (vpn::V6, String) {
+    // 有路出去的才值得多試幾次（Windows 認得新網卡要一兩秒）；沒有的，失敗了也不漏。/ Only a computer with a way out is worth retrying for (Windows takes a second or two to know a new adapter); without one, a failure leaks nothing.
+    let way_out = v6_source().is_some();
+    let mut why = address().err().map(|e| e.to_string());
+    let mut routed = true;
+    for cmd in vpn::v6_routes(os(), name).into_iter().take_while(|_| !stop.asked()) {
+        if let Err(e) = if way_out { run_cmd_settled(&cmd, stop) } else { run_cmd(&cmd) } {
+            routed = false;
+            why.get_or_insert_with(|| format!("{e:#}"));
+        }
+    }
+    (vpn::v6_outcome(routed, v6_source()), why.unwrap_or_default())
+}
+
+/// 現在從這台電腦連 IPv6 的網際網路會用哪個位址；沒有路就是 None。UDP 的 connect 只查路由，什麼都不送。
+/// The address this computer would reach the IPv6 internet from now; None without a way there. Connecting UDP only looks the route up and sends nothing.
+fn v6_source() -> Option<Ipv6Addr> {
+    let s = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    s.connect((vpn::V6_OUTSIDE, 53)).ok()?;
+    match s.local_addr().ok()?.ip() {
+        std::net::IpAddr::V6(ip) => Some(ip),
+        std::net::IpAddr::V4(_) => None,
+    }
+}
 
 /// 外層的錯誤 = 沒有起來；裡層 = 怎麼結束的（起來過，或還在設定時就要它停）。
 /// The outer error = it never came up; the inner result = how it ended, after being up or asked to stop on the way there.
@@ -42,22 +71,30 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         // Windows: no peer address — there tun-rs turns it into a default gateway (a 0.0.0.0/0 route), so a VPN for one
         // network would take all traffic. 198.18.0.2 is inside the adapter's own /30 and reachable anyway.
         let peer = if cfg!(windows) { None } else { Some(DNS_ADDR) };
-        let mut builder = tun_rs::DeviceBuilder::new().ipv4(TUN_ADDR, 30u8, peer).mtu(MTU);
-        if o.block_v6 {
-            builder = builder.ipv6(vpn::TUN_V6, 64u8);
-        }
+        // IPv6 的位址等網卡開好再加（`take_v6`）：關掉 IPv6 的電腦加不上去，網卡不該因此開不起來。
+        // The IPv6 address is added once the device is there (`take_v6`): a computer with IPv6 turned off refuses it, and
+        // that must not keep the device from coming up.
+        let builder = tun_rs::DeviceBuilder::new().ipv4(TUN_ADDR, 30u8, peer);
+        #[cfg(not(windows))]
+        let builder = builder.mtu(MTU);
         #[cfg(windows)]
-        {
+        let builder = {
+            // `mtu` 在 Windows 連 IPv6 的一起設，沒有 IPv6 就整個失敗；所以這裡只設 IPv4，IPv6 的等開好再試。
+            // On Windows `mtu` sets the IPv6 one too and fails without IPv6: IPv4 only here, IPv6 is tried once the device is there.
+            let mut builder = builder.mtu_v4(MTU);
             // 固定的識別碼：Windows 每看到一張新識別碼的網卡就多記一個「網路 N」；固定就只有一個。
             // A fixed identifier: Windows keeps one more "Network N" profile for every new adapter GUID; fixed means one.
             builder = builder.name(ADAPTER).device_guid(ADAPTER_GUID);
             if let Some(dll) = &o.wintun {
                 builder = builder.wintun_file(dll.display().to_string());
             }
-        }
+            builder
+        };
         let how = if cfg!(windows) { wire_str!("open the terminal as administrator") } else { wire_str!("run as root / with sudo") };
         let made = || -> Result<_> {
             let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
+            #[cfg(windows)]
+            let _ = dev.set_mtu_v6(MTU);
             let shown = dev.name().context(wire_str!("the network device has no name"))?;
             // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
             let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
@@ -122,17 +159,7 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 return over;
             }
         }
-        if o.block_v6 {
-            let mut said = false;
-            for cmd in vpn::v6_routes(os(), &name).into_iter().take_while(|_| !stop.asked()) {
-                if let Err(e) = run_cmd(&cmd) {
-                    if !said {
-                        say!("  IPv6 could not be taken into the VPN ({e:#}). If this computer has IPv6, sites that support it may still see its own address.");
-                        said = true;
-                    }
-                }
-            }
-        }
+        let v6 = (o.block_v6 && !stop.asked()).then(|| take_v6(&name, stop, || dev.add_address_v6(vpn::TUN_V6, 64u8)));
         let domains = if stop.asked() { &[][..] } else { o.dns_domains.as_slice() };
         let dns = match Dns::set_up(&name, domains) {
             Ok(d) => d,
@@ -168,8 +195,12 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             1 => say!("{}", vpn::up_line("kept", wire_str!("1 computer connected to this one keeps its own path"))),
             n => say!("{}", vpn::up_line("kept", &wire!("{n} computers connected to this one keep their own path"))),
         }
-        if o.block_v6 {
-            say!("{}", vpn::up_line("IPv6", wire_str!("refused while it runs, so nothing leaves around the VPN")));
+        // 照真的結果說。/ Said as it really turned out.
+        match v6 {
+            Some((vpn::V6::Refused, _)) => say!("{}", vpn::up_line("IPv6", wire_str!("refused while it runs, so nothing leaves around the VPN"))),
+            Some((vpn::V6::Absent, _)) => say!("{}", vpn::up_line("IPv6", wire_str!("this computer has no way out over IPv6, so nothing leaves around the VPN"))),
+            Some((vpn::V6::Around, why)) => say!("{}", vpn::up_line("IPv6", &wire!("could not be taken into the VPN ({why}): sites that support IPv6 may still see this computer's own address"))),
+            None => {}
         }
         say!("  Press Ctrl-C to stop.");
         let block_v6 = o.block_v6;

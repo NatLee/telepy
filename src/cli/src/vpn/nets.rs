@@ -150,6 +150,30 @@ pub const TUN_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7e1e, 0, 0, 0, 0, 0, 1);
 /// 回 IPv6 拒絕訊息時用的來源位址。/ The source of the IPv6 refusals.
 pub const TUN_V6_PEER: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7e1e, 0, 0, 0, 0, 0, 2);
 
+/// 網際網路上的一個 IPv6 位址，只拿來查路由，不連它。/ An IPv6 address on the internet, only to look the route up; nothing is sent to it.
+pub const V6_OUTSIDE: Ipv6Addr = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+
+/// 全部流量都走裝置時，IPv6 實際上怎麼了。/ What really became of IPv6 when everything goes through the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V6 {
+    /// 收進來拒絕掉。/ Taken in and refused.
+    Refused,
+    /// 收不進來，但這台電腦本來就沒有 IPv6 可以出去。/ Not taken in, and this computer has no way out over IPv6 anyway.
+    Absent,
+    /// 收不進來，會繞過 VPN。/ Not taken in: it goes around the VPN.
+    Around,
+}
+
+/// `routed` = 兩條路由都加上了；`source` = 之後連 IPv6 網際網路會用的位址。/ `routed` = both routes are in; `source` = the address the IPv6 internet would be reached from afterwards.
+pub fn v6_outcome(routed: bool, source: Option<Ipv6Addr>) -> V6 {
+    match source {
+        _ if routed => V6::Refused,
+        Some(TUN_V6) => V6::Refused,
+        Some(_) => V6::Around,
+        None => V6::Absent,
+    }
+}
+
 /// 真的寫進路由表的網段：`0.0.0.0/0` 拆成兩個 /1。它們比預設路由精確所以贏過它，預設路由本身不用動；虛擬網卡一消失
 /// 它們就跟著消失，當機也不會留下一台沒有預設路由的電腦。這台電腦自己接著的網段更精確，照舊走原本的網卡。
 /// The networks really put in the routing table: `0.0.0.0/0` becomes two /1 routes. They are more specific than the
