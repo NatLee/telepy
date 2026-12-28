@@ -113,7 +113,7 @@ export function ConsentChoices({ scopes, state, actions, cli }: { scopes: Consen
     const { t } = useI18n();
     return (
         <div className="space-y-8">
-            <ScopeChoices scopes={scopes} selected={state.selectedScopes} onToggle={actions.toggleScope} hint={cli ? t("oauth.cli.permissionsHint") : undefined} copy={cli ? undefined : APP_SCOPE} had={state.held?.had} />
+            <ScopeChoices scopes={scopes} selected={state.selectedScopes} onToggle={actions.toggleScope} cli={cli} hint={cli ? t("oauth.cli.permissionsHint") : undefined} copy={cli ? undefined : APP_SCOPE} had={state.held?.had} />
             <TunnelChoice
                 hint={cli ? t("oauth.cli.tunnelsHint") : undefined}
                 emptyText={cli ? t("oauth.cli.noTunnels") : undefined}

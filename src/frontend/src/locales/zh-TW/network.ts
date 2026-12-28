@@ -281,7 +281,7 @@ export const network: Record<keyof typeof source, string> = {
     "network.configTitle": "ssh config 設定",
     "network.configHint": "把這段加在通道 SSH config（通道 → SSH config）裡 {alias} 那段的下面。",
     "network.configThen": "之後用 {command} 連線。",
-    "network.configDepends": "這段經過 {alias}。那個名稱變了（通道改名、或設了名稱前綴），就要重新複製這一段。",
+    "network.configDepends": "這段經過 {alias}，你的 ssh 設定裡要有這個名稱。名稱變了（通道改名、或設了名稱前綴），就要重新複製這一段。",
     "network.field.address": "位址",
     "network.field.hostname": "主機名稱",
     "network.field.mac": "MAC",

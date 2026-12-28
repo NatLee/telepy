@@ -1,19 +1,20 @@
 /**
- * 每個權限（scope）在哪一段發生：只在 Telepy、在裝置上（shell / SFTP），還是從裝置再往外連（區網 / 網際網路）。
- * 權限清單每一列的附註、通道 token 路徑圖的「裝置」那一站都從這裡來；`scopeWhere.test.ts` 有測試。
- * Where each permission (scope) acts: in Telepy only, on the device (a shell / SFTP), or onwards from the device (its
- * network / the internet). Every permission row's note and the tunnel token diagram's device stop come from here;
- * tested in `scopeWhere.test.ts`.
+ * 每個權限（scope）在哪一段發生：只在 Telepy、在 Telepy 也順便清理裝置（刪除通道）、在裝置上（shell / SFTP），還是從
+ * 裝置再往外連（區網 / 網際網路）。權限清單每一列的附註、通道 token 路徑圖的「裝置」那一站都從這裡來；
+ * `scopeWhere.test.ts` 有測試。
+ * Where each permission (scope) acts: in Telepy only, in Telepy and on the device it cleans (deleting a tunnel), on the
+ * device (a shell / SFTP), or onwards from the device (its network / the internet). Every permission row's note and the
+ * tunnel token diagram's device stop come from here; tested in `scopeWhere.test.ts`.
  */
 import type { TranslationKey } from "../locales/en.ts";
 
-export type ScopeWhere = "telepy" | "shell" | "sftp" | "scan" | "browser" | "proxy";
+export type ScopeWhere = "telepy" | "clean" | "shell" | "sftp" | "scan" | "browser" | "proxy";
 
 export const SCOPE_WHERE: Readonly<Record<string, ScopeWhere>> = {
     "tunnels:read": "telepy",
     "tunnels:join": "telepy",
     "tunnels:share": "telepy",
-    "tunnels:delete": "telepy",
+    "tunnels:delete": "clean",
     "tunnels:manage": "telepy",
     "ssh:exec": "shell",
     "ssh:files": "sftp",
@@ -25,6 +26,7 @@ export const SCOPE_WHERE: Readonly<Record<string, ScopeWhere>> = {
 /** 每一列的附註。/ The note on each row. */
 export const WHERE_NOTE: Readonly<Record<ScopeWhere, TranslationKey>> = {
     telepy: "oauth.where.telepy",
+    clean: "oauth.where.clean",
     shell: "oauth.where.shell",
     sftp: "oauth.where.sftp",
     scan: "oauth.where.scan",
@@ -39,8 +41,12 @@ export function scopeBeyond(scope: string): "lan" | "internet" | null {
     return w === "scan" ? "lan" : w === "browser" || w === "proxy" ? "internet" : null;
 }
 
-/** 這個 scope 的附註（不認得的 scope 沒有）。/ This scope's note (none for an unknown scope). */
-export function whereNote(scope: string): TranslationKey | null {
+/** 這個 scope 的附註（不認得的 scope 沒有）。`cli` = 給指令列的登入：它的「查看通道」會讓 Telepy 在 `ssh` 之前到裝置上看
+ *  你的金鑰還在不在（`telepy keys check` 那個檢查），app 沒有這件事。
+ *  This scope's note (none for an unknown scope). `cli` = a sign-in for the command line: with it, seeing tunnels has
+ *  Telepy look on the device for your key before `ssh` (the check of `telepy keys check`); an app has no such check. */
+export function whereNote(scope: string, cli = false): TranslationKey | null {
+    if (cli && scope === "tunnels:read") return "oauth.where.check";
     const w = SCOPE_WHERE[scope];
     return w ? WHERE_NOTE[w] : null;
 }

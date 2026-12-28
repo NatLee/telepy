@@ -63,6 +63,8 @@ export const oauth: Record<keyof typeof source, string> = {
     "oauth.scope.readOnly": "唯讀",
     "oauth.scope.canChange": "可以變更內容",
     "oauth.where.telepy": "只在 Telepy",
+    "oauth.where.check": "在 Telepy，ssh 之前會到裝置上檢查金鑰",
+    "oauth.where.clean": "在 Telepy，也會清理裝置",
     "oauth.where.shell": "在裝置上開 shell",
     "oauth.where.sftp": "在裝置上走 SFTP",
     "oauth.where.scan": "從裝置連到它的區網",

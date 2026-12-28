@@ -56,7 +56,7 @@
 
 `tunnels:read` 也涵蓋裝置背後的區網主機（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 
-`ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。連線前的檢查（跟 `telepy keys check` 一樣）需要時，會由 Telepy 自己去看裝置上那個帳號的金鑰檔；token 拿到的是答案，不是那個檔案。
+`ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。連線前的檢查（跟 `telepy keys check` 一樣）需要時，會由 Telepy 自己去看裝置上那個帳號的金鑰檔；token 拿到的是答案，不是那個檔案。Telepy 之前放上去、這次卻找不到的金鑰，會放回去。
 
 ### 用 token 分享通道
 

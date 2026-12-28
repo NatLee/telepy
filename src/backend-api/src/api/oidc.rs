@@ -659,7 +659,7 @@ struct CallbackQuery {
 }
 
 #[utoipa::path(get, path = "/api/auth/oidc/{slug}/callback", tag = "Login", params(("slug" = String, Path, description = "The provider's slug")), responses(
-    (status = 302, description = "To /login?sso=<ticket> (redeem it with POST /api/auth/oidc/redeem), /tunnels/sso?linked=<slug> / ?test=<ticket>, or back with ?sso_error=<code> / ?error=<code>")
+    (status = 302, description = "To /login?sso=<ticket> (redeem it with POST /api/auth/oidc/redeem), /tunnels/sso?linked=<slug> / ?test=<ticket>, or the page that asked for a confirmation with ?confirmed=<slug>; when it fails, to the same page with ?sso_error=<code>, ?error=<code> or ?confirm_error=<code>&confirm_by=<slug>")
 ))]
 async fn callback(State(state): State<AppState>, Path(slug): Path<String>, Query(q): Query<CallbackQuery>, meta: ClientMeta, headers: HeaderMap) -> Response {
     let secure = base(&state, &headers).starts_with("https://");
