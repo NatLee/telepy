@@ -47,10 +47,6 @@
     "ja": "IPv6",
     "zh-TW": "IPv6"
   },
-  "IPv6 could not be taken into the VPN ({e}). If this computer has IPv6, sites that support it may still see its own address.": {
-    "ja": "IPv6 を VPN に入れられませんでした（{e}）。このコンピューターに IPv6 があると、対応するサイトには自身のアドレスが見えることがあります。",
-    "zh-TW": "沒辦法讓 IPv6 走 VPN（{e}）。這台電腦如果有 IPv6，支援它的網站還是可能看到這台自己的位址。"
-  },
   "It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.": {
     "ja": "このコンピューター自身のネットワークにあるので、そのままにします。以後、そこへの問い合わせは VPN を通りません。",
     "zh-TW": "它在這台電腦自己的網路上，所以留在那裡：之後查名稱問它時不再經過 VPN。"
@@ -198,6 +194,10 @@
   "copying {0} to {1}": {
     "ja": "{0} を {1} にコピー",
     "zh-TW": "把 {0} 複製到 {1}"
+  },
+  "could not be taken into the VPN ({why}): sites that support IPv6 may still see this computer's own address": {
+    "ja": "VPN に入れられませんでした（{why}）：IPv6 に対応するサイトには、このコンピューター自身のアドレスが見えることがあります",
+    "zh-TW": "沒辦法收進 VPN（{why}）：支援 IPv6 的網站還是可能看到這台電腦自己的位址"
   },
   "could not keep the replies to {ip} outside the VPN: {e}": {
     "ja": "{ip} への返事を VPN の対象外にできませんでした：{e}",
@@ -478,6 +478,10 @@
   "this computer has no default route, so there is no path to keep the Telepy server on": {
     "ja": "このコンピューターには既定の経路がないため、Telepy サーバーへの経路を残せません",
     "zh-TW": "這台電腦沒有預設路由，沒有路可以讓 Telepy 伺服器留在原本的網路上"
+  },
+  "this computer has no way out over IPv6, so nothing leaves around the VPN": {
+    "ja": "このコンピューターには IPv6 で外へ出る経路がないので、VPN を迂回する通信はありません",
+    "zh-TW": "這台電腦沒有 IPv6 可以出去，所以沒有東西會繞過 VPN"
   },
   "this computer's limit on open files": {
     "ja": "このコンピューターのファイル数の上限",

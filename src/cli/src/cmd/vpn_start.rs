@@ -109,7 +109,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if everything {
         nets = vec![vpn::EVERYTHING];
         if !a.all && !a.check {
-            ui::tell(color::PLAIN, &tr!("Everything goes through {name}: websites see its address, and IPv6 is refused while it runs."));
+            ui::tell(color::PLAIN, &tr!("Everything goes through {name}: websites see its address."));
         }
         if !a.all {
             ui::tell(

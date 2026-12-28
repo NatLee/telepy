@@ -51,7 +51,7 @@ pub fn tones(line: &str) -> Vec<(Tone, &str)> {
     if let Some(body) = line.strip_prefix("  ") {
         if UP_LABELS.iter().any(|l| body.strip_prefix(l).is_some_and(|r| r.starts_with(' '))) {
             if let Some((label, text)) = line.split_at_checked(11).filter(|(_, text)| !text.is_empty()) {
-                return vec![(Tone::Dim, label), (Tone::Plain, text)];
+                return vec![(Tone::Dim, label), (if text.starts_with("could not") { Tone::Warn } else { Tone::Plain }, text)];
             }
         }
         if body.contains("is back") {

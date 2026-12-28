@@ -324,6 +324,7 @@ fn vpn_lines_get_their_tone_and_stay_the_same_text() {
     assert_eq!(kept, "  kept     the Telepy server (203.0.113.9) stays on your own network");
     assert_eq!(tones(&kept), [(Tone::Dim, "  kept     "), (Tone::Plain, "the Telepy server (203.0.113.9) stays on your own network")]);
     assert_eq!(tones(&up_line("IPv6", "refused while it runs"))[0], (Tone::Dim, "  IPv6     "));
+    assert_eq!(tones(&up_line("IPv6", "could not be taken into the VPN (x)")), [(Tone::Dim, "  IPv6     "), (Tone::Warn, "could not be taken into the VPN (x)")]);
     assert_eq!(tones(&up_line("rest", REST_NOTE)), vec![(Tone::Dim, "  rest     "), (Tone::Plain, REST_NOTE)]);
     assert!(REST_NOTE.contains("--all"));
     assert_eq!(tones("  Press Ctrl-C to stop."), [(Tone::Dim, "  Press Ctrl-C to stop.")]);
@@ -456,6 +457,16 @@ fn everything_becomes_two_halves_and_the_server_keeps_its_own_path() {
     let h = Helper { bypass: vec!["telepy.example.com".into()], block_v6: true, sshd_names: true, ..Default::default() };
     let argv = helper_argv(&h);
     assert!(argv.windows(2).any(|w| w == ["--bypass", "telepy.example.com"]) && argv.contains(&"--block-v6".to_string()), "{argv:?}");
+}
+
+/// 說「IPv6 已拒絕」只有真的收進來了才說；收不進來時，有沒有路出去決定漏不漏。
+/// "IPv6 is refused" is only said when it was taken in; when it wasn't, whether there is a way out decides if it leaks.
+#[test]
+fn ipv6_is_told_as_it_turned_out() {
+    let own = Some("2001:db8::5".parse().unwrap());
+    for (routed, source, want) in [(true, Some(TUN_V6), V6::Refused), (true, own, V6::Refused), (true, None, V6::Refused), (false, Some(TUN_V6), V6::Refused), (false, None, V6::Absent), (false, own, V6::Around)] {
+        assert_eq!(v6_outcome(routed, source), want, "{routed} {source:?}");
+    }
 }
 
 #[test]
