@@ -1160,16 +1160,17 @@ async fn sample_outputs_of_the_rest() {
     finish(&mut out, "keysAdd", &["keys", "add"], said, child).await;
     run(&mut out, "keysLs", h, &["keys", "ls"], &[]).await;
     run(&mut out, "keysCheck", h, &["keys", "check", "office-pi@pi", "--yes"], &[]).await;
-    // `keys add <檔案> --device`：留著看（`z`），不是範例的輸出——它放上裝置的是 ssh 會送的那把（上面已經裝好的 laptop），
-    // 不是剛指定的那個檔。/ `keys add <file> --device`, kept for a look (`z`), not an example's output: what it puts on
-    // the device is the key ssh offers (laptop, installed above), not the file just named.
+    // `keys add <檔案> --device`：留著看（`z`），那個範例不印輸出（它等瀏覽器）。放上裝置的是說的那一把，不是 ssh 會送、上面已經裝好的
+    // laptop。/ `keys add <file> --device`, kept for a look (`z`): that example shows no output (it waits for the browser).
+    // What it puts on the device is the key it was given, not laptop, which ssh offers and which was installed above.
     let work = dot.join("id_work.pub");
     let args = ["keys", "add", work.to_str().unwrap(), "--device", "office-pi@pi"];
     let mut child = spawn(h, &args, &no_browser);
     let said = until_it_says(&mut child, "Waiting for you to add it").await;
     let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "laptop-2", "key": public("id_work")})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    finish(&mut out, "zKeysAddDevice", &args, said, child).await;
+    let said = finish(&mut out, "zKeysAddDevice", &args, said, child).await;
+    assert!(said.contains("\"laptop-2\" is installed on office-pi for pi."), "{said}");
 
     // ---- ssh：指令的輸出就是裝置印的。OpenSSH 展開 `~` 用帳號的家目錄、不是 $HOME，所以金鑰檔明寫。
     // ---- ssh: the output is what the device printed. OpenSSH expands `~` from the account's home, not $HOME, so the key file is named.
