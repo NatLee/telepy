@@ -37,7 +37,10 @@ test("categories", () => {
 // Every kind the server can write has a badge (its name is in all three languages by `TranslationKey`); the only ones extra here are still seen in old logs.
 test("each kind the server writes has a badge", () => {
     const rust = readFileSync(new URL("../../../backend-api/src/gateway/kinds.rs", import.meta.url), "utf8");
-    const kinds = [...rust.split("pub const KINDS")[1].split("];")[0].matchAll(/^ +"(\w+)",$/gm)].map((found) => found[1]);
+    const list = rust.split("pub const KINDS")[1].split("];")[0];
+    const kinds = [...list.matchAll(/^ *"(\w+)",/gm)].map((found) => found[1]);
+    // 一行一種，後面有沒有註解都算；讀漏了就在這裡停。/ One kind to a line, with or without a comment after it; one that wasn't read stops here.
+    assert.equal(kinds.length, list.replace(/\/\/.*$/gm, "").split('"').length >> 1);
     const old = ["service_key_migrated"];
     assert.deepEqual(Object.keys(EVENT_KINDS).sort(), [...kinds, ...old].sort());
 });

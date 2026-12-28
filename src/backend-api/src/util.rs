@@ -362,6 +362,18 @@ pub fn clip(s: &str, max: usize) -> String {
     }
 }
 
+/// 一段時間照人說的寫：「8 hours」「3 days」「45 minutes」。/ A length of time as people say it: "8 hours", "3 days", "45 minutes".
+pub fn human_duration(secs: i64) -> String {
+    let unit = |n: i64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    if secs % 86_400 == 0 {
+        unit(secs / 86_400, "day")
+    } else if secs % 3_600 == 0 {
+        unit(secs / 3_600, "hour")
+    } else {
+        unit(secs.saturating_add(59) / 60, "minute")
+    }
+}
+
 /// 一行就是一行：換行、控制字元、U+2028 / U+2029 變成空格，連著的空白收成一個，看不見的格式字元（零寬、讓字反著排的）
 /// 拿掉。名稱是人取的，不收乾淨的話，名字裡的一個換行就能在紀錄檔裡多出一行沒發生過的事。
 /// One line stays one line: line breaks, control characters and U+2028 / U+2029 become a space, a run of white space becomes
@@ -453,6 +465,13 @@ pub fn uname_says_windows(uname_s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_of_time_as_people_say_it() {
+        for (secs, want) in [(28_800, "8 hours"), (86_400, "1 day"), (259_200, "3 days"), (3_600, "1 hour"), (2_700, "45 minutes"), (5_400, "90 minutes")] {
+            assert_eq!(human_duration(secs), want);
+        }
+    }
 
     #[test]
     fn a_change_is_told_from_what_to_what() {

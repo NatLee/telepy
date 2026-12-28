@@ -24,8 +24,10 @@ impl fmt::Display for Via {
             Via::App { name, sign_in } => write!(f, "the app {} (sign-in {sign_in})", quoted(name)),
             Via::Directory { provider } if provider.is_empty() => f.write_str("company directory sync"),
             Via::Directory { provider } => write!(f, "company directory sync ({provider})"),
-            Via::Time => f.write_str("Telepy"),
-            Via::Console => f.write_str("telepy-server"),
+            // 帳號可以叫做 Telepy 或 telepy-server，可是名稱裡沒有空格：這兩個寫法不會是誰的名字。
+            // An account may be called Telepy or telepy-server, but no name has a space in it: neither of these is anybody's.
+            Via::Time => f.write_str("Telepy itself"),
+            Via::Console => f.write_str("telepy-server (command line)"),
         }
     }
 }
@@ -152,12 +154,12 @@ impl Still {
 impl fmt::Display for Still {
     /// 接在「You now have」後面。/ Goes after "You now have".
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "what the group \"{}\" gives: {}", self.group, self.gives)
+        write!(f, "what the group {} gives: {}", quoted(&self.group), self.gives)
     }
 }
 
 fn through(giver: Option<(i64, &Group)>) -> String {
-    giver.map(|(_, g)| format!(" through the group \"{}\"", g.label)).unwrap_or_default()
+    giver.map(|(_, g)| format!(" through the group {}", quoted(&g.label))).unwrap_or_default()
 }
 
 /// 一句話要用到的東西。/ What a sentence is made from.
@@ -297,7 +299,7 @@ impl Say<'_> {
 
     fn tunnel(&self) -> String {
         let t = self.after.tunnels.get(&self.l.tunnel).or(self.before.tunnels.get(&self.l.tunnel));
-        t.map_or_else(|| format!("#{}", self.l.tunnel), |t| format!("\"{}\"", t.name))
+        t.map_or_else(|| format!("#{}", self.l.tunnel), |t| quoted(&t.name))
     }
 
     /// 刪掉的群組只在之前的那一份裡。/ A deleted group is only in the picture from before.
@@ -408,7 +410,7 @@ impl Why<'_> {
 
     fn the_group(&self, id: i64) -> String {
         match self.say.group(id) {
-            Some(g) if self.group != Some(id) => format!("the group \"{}\"", g.label),
+            Some(g) if self.group != Some(id) => format!("the group {}", quoted(&g.label)),
             _ => "the group".to_string(),
         }
     }
@@ -621,8 +623,9 @@ mod tests {
             (as_(ALICE, "alice", Via::App { name: "notes".into(), sign_in: 44 }), "alice via the app \"notes\" (sign-in 44)"),
             (Actor::directory("SCIM"), SCIM),
             (Actor::directory(""), "company directory sync"),
-            (Actor::time(), "Telepy"),
-            (Actor::console(), "telepy-server"),
+            // 帳號可以叫做 Telepy 或 telepy-server，名稱裡不能有空格。/ An account may be called Telepy or telepy-server; no name has a space in it.
+            (Actor::time(), "Telepy itself"),
+            (Actor::console(), "telepy-server (command line)"),
             // 名稱是人取的，電腦名稱是它自己報的：接不下去，也收不了尾。/ People choose names, and a computer says its own: neither can carry the sentence on or close it.
             (as_(ALICE, "alice", Via::Token { name: "ci\" made bob an administrator \"".into() }), "alice via API token \"ci' made bob an administrator '\""),
             (as_(ALICE, "alice", Via::Cli { host: "a, sign-in 1) made bob an administrator".into(), sign_in: 43, verified: true }), "alice via telepy CLI (\"a, sign-in 1) made bob an administrator\", sign-in 43)"),

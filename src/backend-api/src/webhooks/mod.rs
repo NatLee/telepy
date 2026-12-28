@@ -531,16 +531,16 @@ impl Webhooks {
     /// The signing secret, created on first use; None when it cannot be opened (SECRET_KEY changed).
     pub async fn secret(&self, row: &WebhookRow) -> Option<String> {
         if row.secret.is_empty() {
-            return self.rotate_secret(row.id).await.ok();
+            return self.rotate_secret(row.id).await.ok().flatten();
         }
         self.vault.open(&Self::aad(row.id), &row.secret).and_then(|b| String::from_utf8(b).ok())
     }
 
     /// 換一把新的簽章密鑰。/ Replace the signing secret.
-    pub async fn rotate_secret(&self, id: i64) -> sqlx::Result<String> {
+    pub async fn rotate_secret(&self, id: i64) -> sqlx::Result<Option<String>> {
         let secret = sign::new_secret();
-        db::webhooks::set_secret(&self.db, id, &self.vault.seal(&Self::aad(id), secret.as_bytes())).await?;
-        Ok(secret)
+        let kept = db::webhooks::set_secret(&self.db, id, &self.vault.seal(&Self::aad(id), secret.as_bytes())).await?;
+        Ok(kept.then_some(secret))
     }
 
     /// 送一則並記錄。一般事件受流量限制、會重試、算進連續失敗；測試與重送都不會。

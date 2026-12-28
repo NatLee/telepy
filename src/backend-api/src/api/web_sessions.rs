@@ -56,12 +56,11 @@ async fn list(state: &AppState, user_id: i64, current: Option<i64>) -> ApiResult
     })))
 }
 
-/// 撤銷一個屬於 `user_id`、還有效的 session，回傳是哪一個；不是他的、已經結束或過期的 = 404。
-/// Revoke one of the user's live sessions and return which it was; 404 when it isn't theirs, or is over or expired.
+/// 撤銷一個屬於 `user_id` 的 session，回傳是哪一個；不是他的、已經撤銷的 = 404。
+/// Revoke one of the user's sessions and return which it was; 404 when it isn't theirs or was revoked already.
 async fn revoke_one(state: &AppState, user_id: i64, sid: i64, reason: &str) -> ApiResult<WebSession> {
     let not_found = || ApiError::not_found("Session not found.");
-    let live = |s: &WebSession| s.user_id == user_id && s.revoked_at.is_none() && s.expires_at > now_db();
-    let session = db::web_sessions::by_id(&state.db, sid).await?.filter(live).ok_or_else(not_found)?;
+    let session = db::web_sessions::by_id(&state.db, sid).await?.filter(|s| s.user_id == user_id).ok_or_else(not_found)?;
     if !sessions::revoke_sid(state, sid, reason).await? {
         return Err(not_found());
     }
@@ -133,8 +132,11 @@ async fn revoke_user_all(State(state): State<AppState>, Doer(me, actor): Doer, C
 #[utoipa::path(delete, path = "/api/user/users/{id}/sessions/{sid}", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path), ("sid" = i64, Path, description = "Session id")), responses((status = 200, description = "{\"revoked\": 1}", body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn revoke_user(State(state): State<AppState>, Doer(me, actor): Doer, Path((id, sid)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     require_admin(&me)?;
-    let target = db::users::by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
+    let target = db::users::by_id(&state.db, id).await?;
     let session = revoke_one(&state, id, sid, "admin").await?;
-    note(&state, &actor, &target, 1, Some(&session)).await;
+    // 早就過期的：沒有人因此被登出。/ One that had run out: nobody was signed out by this.
+    if let Some(target) = target.filter(|_| session.expires_at > now_db()) {
+        note(&state, &actor, &target, 1, Some(&session)).await;
+    }
     Ok(Json(json!({ "revoked": 1 })))
 }

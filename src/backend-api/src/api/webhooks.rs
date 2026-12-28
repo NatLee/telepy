@@ -501,7 +501,7 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(b
     if let Some(h) = &form.headers {
         state.webhooks.set_headers(row.id, h).await?;
     }
-    let secret = state.webhooks.rotate_secret(row.id).await?;
+    let secret = state.webhooks.rotate_secret(row.id).await?.ok_or_else(not_found)?;
     state.webhooks.invalidate();
     log_site(&state, &me, "added", &row, "").await;
     let row = db::webhooks::by_id(&state.db, row.id).await?.ok_or_else(not_found)?;
@@ -521,6 +521,8 @@ async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     let tunnels = db::webhooks::tunnels_of(&state.db, id).await?;
     let form = parse_form(&state, &me, was.is_site(), &body, Some((&was, tunnels.clone()))).await?;
     let events = catalog::join_list(&form.events);
+    // 紀錄要用的名稱先查好：存了才查的話，查不到就少了那一行。/ The names the log needs come first: looked up after the save, a failure would cost the line.
+    let names = if was.is_site() { tunnel_names(&state).await? } else { HashMap::new() };
     db::webhooks::update(&state.db, id, &form.fields(&events)).await?;
     db::webhooks::set_tunnels(&state.db, id, &form.tunnel_ids).await?;
     if let Some(h) = &form.headers {
@@ -531,7 +533,7 @@ async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     if row.is_site() {
         let before = Saved { row: &was, tunnels: &tunnels, headers: state.webhooks.headers(&was) };
         let after = Saved { row: &row, tunnels: &form.tunnel_ids, headers: state.webhooks.headers(&row) };
-        let changed = changes(&before, &after, &tunnel_names(&state).await?);
+        let changed = changes(&before, &after, &names);
         if let Some((did, what)) = switched((was.enabled != row.enabled).then_some(row.enabled), &changed) {
             log_site(&state, &me, did, &row, &what).await;
         }
@@ -542,9 +544,10 @@ async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
 #[utoipa::path(delete, path = "/api/webhooks/{id}", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), responses((status = 204), (status = 404, body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let row = manageable(&state, &me, id).await?;
-    db::webhooks::delete(&state.db, id).await?;
-    state.webhooks.invalidate();
-    log_site(&state, &me, "removed", &row, "").await;
+    if db::webhooks::delete(&state.db, id).await? {
+        state.webhooks.invalidate();
+        log_site(&state, &me, "removed", &row, "").await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -600,7 +603,7 @@ async fn get_secret(State(state): State<AppState>, AuthUser(me): AuthUser, Path(
 #[utoipa::path(post, path = "/api/webhooks/{id}/secret", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), responses((status = 200, body = super::schemas::WebhookSecret), (status = 404, body = super::schemas::ErrorBody)))]
 async fn rotate_secret(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let row = manageable(&state, &me, id).await?;
-    let secret = state.webhooks.rotate_secret(row.id).await?;
+    let secret = state.webhooks.rotate_secret(row.id).await?.ok_or_else(not_found)?;
     log_site(&state, &me, "rotated the signing secret of", &row, "").await;
     Ok(Json(json!({ "secret": secret })))
 }
@@ -647,7 +650,7 @@ async fn log_optouts(state: &AppState, me: &User, row: &WebhookRow, names: &Hash
     for (list, direction) in [(added, "out of"), (removed, "back into")] {
         for t in list {
             let tunnel = names.get(t).cloned().unwrap_or_else(|| format!("#{t}"));
-            let msg = format!("{} opted {tunnel} {direction} the site webhook \"{hook}\"", me.username);
+            let msg = format!("{} opted {tunnel} {direction} the site webhook {}", me.username, quoted(&hook));
             state.gateway.event("webhook_optout", None, None, Some(*t), msg).await;
         }
     }

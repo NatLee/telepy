@@ -470,6 +470,14 @@ async fn share_group_ids(state: &AppState) -> sqlx::Result<std::collections::Has
     Ok(db::features::share_groups(&state.db).await?.into_iter().map(|g| g.id).collect())
 }
 
+/// 規則能指向的每一列在紀錄裡的寫法。角色和群組可以同名，所以說是哪一種。
+/// What rules may point at, as the log writes them. A role and a group may have the same name, so it says which it is.
+async fn targets_in_words(state: &AppState) -> sqlx::Result<std::collections::HashMap<i64, String>> {
+    let shared = share_group_ids(state).await?;
+    let said = |(id, name): (i64, String)| (id, format!("the {} {}", if shared.contains(&id) { "group" } else { "role" }, quoted(&name)));
+    Ok(group_names(state).await?.into_iter().map(said).collect())
+}
+
 /// 這個提供者的規則，指向已經不存在的群組的那些不算。/ The provider's rules, minus ones whose group is gone.
 async fn live_rules(state: &AppState, provider_id: i64) -> sqlx::Result<Vec<Rule>> {
     let names = group_names(state).await?;
@@ -545,13 +553,13 @@ async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claim
     }
     state.features.invalidate();
     let names = group_names(state).await?;
-    let quoted = |ids: &[i64]| ids.iter().map(|id| format!("\"{}\"", names.get(id).cloned().unwrap_or_else(|| format!("#{id}")))).collect::<Vec<_>>().join(", ");
+    let these = |ids: &[i64]| ids.iter().map(|id| names.get(id).map_or_else(|| format!("#{id}"), |name| quoted(name))).collect::<Vec<_>>().join(", ");
     let mut parts = Vec::new();
     if !sync.join.is_empty() {
-        parts.push(format!("joined {}", quoted(&sync.join)));
+        parts.push(format!("joined {}", these(&sync.join)));
     }
     if !sync.leave.is_empty() {
-        parts.push(format!("left {}", quoted(&sync.leave)));
+        parts.push(format!("left {}", these(&sync.leave)));
     }
     if sync.make_admin {
         parts.push("became an administrator".to_string());
@@ -874,8 +882,9 @@ async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
         return Err(sso_error(StatusCode::BAD_REQUEST, "last_sign_in_method", msg));
     }
     super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
-    db::oidc::unlink(&state.db, p.id, me.id).await?;
-    state.gateway.event("sso_link", None, None, None, format!("{} unlinked their {} sign-in", me.username, p.name)).await;
+    if db::oidc::unlink(&state.db, p.id, me.id).await? > 0 {
+        state.gateway.event("sso_link", None, None, None, format!("{} unlinked their {} sign-in", me.username, p.name)).await;
+    }
     Ok(Json(links_json(&state, &me).await?))
 }
 
@@ -1170,21 +1179,21 @@ fn slug_taken(e: sqlx::Error) -> ApiError {
     }
 }
 
-/// 規則寫進紀錄的樣子。/ A rule as the log writes it.
-fn rule_words(rule: &Rule, known: &std::collections::HashMap<i64, String>) -> String {
+/// 規則寫進紀錄的樣子；`targets` 是 [`targets_in_words`]。/ A rule as the log writes it; `targets` is [`targets_in_words`].
+fn rule_words(rule: &Rule, targets: &std::collections::HashMap<i64, String>) -> String {
     let gives = match rule.target {
         Target::Admin => "administrator".to_string(),
-        Target::Group(id) => known.get(&id).map_or_else(|| format!("group #{id}"), |name| quoted(name)),
+        Target::Group(id) => targets.get(&id).cloned().unwrap_or_else(|| format!("#{id}, deleted since")),
     };
     format!("{} → {gives}", quoted(&rule.idp_group))
 }
 
 /// 這次存檔改了提供者的什麼。issuer 只寫到主機；密鑰只說換了還是拿掉了（`secret`）。
 /// What a save changed about a provider. The issuer goes no further than its host; of the secret, only whether it was replaced or removed (`secret`).
-fn changes(was: (&Provider, &[Rule]), is: (&Provider, &[Rule]), secret: Option<&str>, known: &std::collections::HashMap<i64, String>) -> Vec<String> {
+fn changes(was: (&Provider, &[Rule]), is: (&Provider, &[Rule]), secret: Option<&str>, targets: &std::collections::HashMap<i64, String>) -> Vec<String> {
     let ((old, old_rules), (new, new_rules)) = (was, is);
     let list = |what: &str, was: Vec<String>, is: Vec<String>| came_and_went(&was, &is).map(|said| format!("{what}: {said}"));
-    let words = |rules: &[Rule]| rules.iter().map(|r| rule_words(r, known)).collect::<Vec<_>>();
+    let words = |rules: &[Rule]| rules.iter().map(|r| rule_words(r, targets)).collect::<Vec<_>>();
     [
         from_to("name", old.name.as_str(), new.name.as_str(), quoted),
         from_to("slug", old.slug.as_str(), new.slug.as_str(), str::to_string),
@@ -1267,7 +1276,7 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on, or until they get a reset link or a temporary password.", old.name, people(&stranded))));
         }
     }
-    let old_rules = db::oidc::rules(&state.db, id).await?;
+    let (old_rules, targets) = (db::oidc::rules(&state.db, id).await?, targets_in_words(&state).await?);
     let secret = match form.secret.as_deref() {
         Some("") if !old.client_secret.is_empty() => Some("client secret removed"),
         Some(new) if !new.is_empty() && open_secret(&state, &old).as_deref() != Some(new) => Some("a new client secret"),
@@ -1279,7 +1288,7 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         db::oidc::set_rules(&state.db, id, rules).await?;
     }
     let new = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
-    let changed = changes((&old, &old_rules), (&new, form.rules.as_deref().unwrap_or(&old_rules)), secret, &known);
+    let changed = changes((&old, &old_rules), (&new, form.rules.as_deref().unwrap_or(&old_rules)), secret, &targets);
     if let Some((did, what)) = switched((old.enabled != new.enabled).then_some(new.enabled), &changed) {
         let left = if stranded.is_empty() { String::new() } else { format!("; left without a way to sign in: {}", crate::util::listed(&stranded, NAMES_SHOWN)) };
         state.gateway.event("sso_provider", None, None, None, format!("{} {did} the sign-in provider {}{what}{left}", me.username, new.name)).await;
@@ -1304,8 +1313,9 @@ async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if !stranded.is_empty() {
         return Err(would_lock_out(&stranded, format!("Deleting {} would leave {} with no way to sign in. Give them another way first (while it is turned off: a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
     }
-    db::oidc::delete(&state.db, id).await?;
-    state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, old.name)).await;
+    if db::oidc::delete(&state.db, id).await? > 0 {
+        state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, old.name)).await;
+    }
     Ok(Json(admin_json(&state, &headers).await?))
 }
 

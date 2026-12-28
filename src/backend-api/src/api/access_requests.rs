@@ -21,7 +21,7 @@ use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel, users::Us
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, utc_minutes};
+use crate::util::{db_time, db_to_iso_utc_z, human_duration, utc_minutes};
 use crate::webhooks::{Event, Kind};
 
 /// 最短 15 分鐘、最長 7 天。/ Between 15 minutes and 7 days.
@@ -77,18 +77,6 @@ pub fn validate(
         return Err(("nothing_requested", "Pick an account you can't use yet, or a higher permission.".into()));
     }
     Ok((ids.into_iter().collect(), permission))
-}
-
-/// 「8 hours」「3 days」「45 minutes」。/ A short human duration.
-pub fn human_duration(secs: i64) -> String {
-    let unit = |n: i64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
-    if secs % 86_400 == 0 {
-        unit(secs / 86_400, "day")
-    } else if secs % 3_600 == 0 {
-        unit(secs / 3_600, "hour")
-    } else {
-        unit(secs.saturating_add(59) / 60, "minute")
-    }
 }
 
 /// 一個申請要的。申請之後被刪掉的登入帳號已經沒有名稱，只說有幾個。/ What a request asks for. Login accounts deleted since have no name any more: only how many there were is told.
@@ -440,13 +428,5 @@ mod tests {
             };
             assert_eq!(asked_for(&r, &names), want, "{ids} {permission:?}");
         }
-    }
-
-    #[test]
-    fn words() {
-        assert_eq!(human_duration(H8), "8 hours");
-        assert_eq!(human_duration(86_400), "1 day");
-        assert_eq!(human_duration(3 * 86_400), "3 days");
-        assert_eq!(human_duration(45 * 60), "45 minutes");
     }
 }

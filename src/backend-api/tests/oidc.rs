@@ -395,8 +395,10 @@ async fn linking_unlinking_and_test_sign_ins() {
     assert_eq!(location(&get_with(&app, &url, &[], None).await), "/tunnels/sso?error=sso_expired&provider=keycloak");
     let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({"password": "pw"})).await;
     let (url, intent_jar) = (r.json["url"].as_str().unwrap().to_string(), set_cookies(&r));
+    let told = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'sso_link' ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
     let (r, _) = through(&app, &idp, &url, &intent_jar, json!({"sub": "kc-erin", "preferred_username": "erin.w@corp.example"})).await;
     assert_eq!(location(&r), "/tunnels/sso?linked=keycloak");
+    assert_eq!(told().await, ["erin linked their Keycloak sign-in"]);
     assert_eq!(app.get("/api/auth/oidc/links", Some(&erin)).await.json["providers"][0]["linked"], true);
     let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({})).await;
     assert_eq!(r.json["code"], "already_linked");
@@ -415,8 +417,10 @@ async fn linking_unlinking_and_test_sign_ins() {
     // 解除：erin 有密碼可以；frank 只有這個登入方式不行。/ Unlink: erin has a password; frank has no other way in.
     let r = post_with(&app, Method::DELETE, &format!("/api/auth/oidc/links/{id}"), &[], Some(&frank), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("last_sign_in_method")), "{}", r.text);
+    let lines = told().await.len();
     let r = post_with(&app, Method::DELETE, &format!("/api/auth/oidc/links/{id}"), &[], Some(&erin), json!({})).await;
     assert_eq!((r.status, r.json["providers"][0]["linked"].as_bool()), (StatusCode::OK, Some(false)), "{}", r.text);
+    assert_eq!(told().await[lines..], ["erin unlinked their Keycloak sign-in"]);
 
     // 管理員試登入（提供者還沒啟用也可以）：看 claim 與 Telepy 會怎麼做，誰都沒登入、沒建帳號。
     // An admin's test (works before enabling): the claims and what Telepy would do; nobody signed in or created.
@@ -448,10 +452,6 @@ async fn linking_unlinking_and_test_sign_ins() {
     let r = app.delete(&format!("/api/site/oidc/{id}"), Some(&admin)).await;
     assert_eq!((r.status, r.json["providers"].as_array().map(Vec::len)), (StatusCode::OK, Some(0)), "{}", r.text);
     assert_eq!(telepy_server::db::oidc::user_for(&app.state.db, id, "kc-frank").await.unwrap(), None);
-    let r = app.get("/api/log/ssh/events?scope=all&limit=50", Some(&admin)).await;
-    for kind in ["sso_provider", "sso_link"] {
-        assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == kind), "{kind} event: {}", r.text);
-    }
 }
 
 /// 不能經由它登入的人，也不能把它連到自己的帳號：不然偏好設定說「已連結」，用的時候卻進不來。每一種都跟登入的回答比對。

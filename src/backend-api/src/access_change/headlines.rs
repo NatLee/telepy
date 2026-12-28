@@ -7,7 +7,7 @@ use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::words;
 use super::world::{Group, World};
-use crate::util::utc_minutes;
+use crate::util::{quoted, utc_minutes};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Headline {
@@ -44,7 +44,7 @@ fn admins(text: String) -> Headline {
 
 /// 「the group "ops"」；某個人自己建的是「the personal group "…"」。/ "the group "ops"", or "the personal group "…"" for one somebody made.
 fn named(g: &Group) -> String {
-    format!("the {}group \"{}\"", if g.maker.is_some() { "personal " } else { "" }, g.label)
+    format!("the {}group {}", if g.maker.is_some() { "personal " } else { "" }, quoted(&g.label))
 }
 
 impl Say<'_> {
@@ -113,7 +113,7 @@ impl Say<'_> {
         if let Some(maker) = g.maker {
             let me = self.by.person.as_ref().filter(|(me, _)| was.contains(me) && !is.contains(me));
             let shared = self.before.shares.values().filter(|s| s.group == group && me.is_some());
-            return shared.map(|s| on(s.tunnel, format!("{} left {}'s personal group \"{}\"", self.by, self.after.name(maker), g.label))).collect();
+            return shared.map(|s| on(s.tunnel, format!("{} left {}'s personal group {}", self.by, self.after.name(maker), quoted(&g.label)))).collect();
         }
         let moved = [("added", names(is.difference(&was).collect())), ("removed", names(was.difference(&is).collect()))];
         let moved: Vec<String> = moved.into_iter().filter(|(_, who)| !who.is_empty()).map(|(did, who)| format!("{did} {who}")).collect();
@@ -130,7 +130,7 @@ impl Say<'_> {
 
     fn nas(&self, tunnel: i64) -> String {
         let t = self.after.tunnels.get(&tunnel).or(self.before.tunnels.get(&tunnel));
-        t.map_or_else(|| format!("#{tunnel}"), |t| format!("\"{}\"", t.name))
+        t.map_or_else(|| format!("#{tunnel}"), |t| quoted(&t.name))
     }
 }
 

@@ -14,7 +14,7 @@
 //! Every write answers the whole policy (it is small) and applies at once. Personal groups live in
 //! `api::personal_groups`; the routes here can't reach them (404).
 
-use crate::util::JsonAt;
+use crate::util::{quoted, JsonAt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::extract::{Path, State};
@@ -145,11 +145,15 @@ async fn policy_json(state: &AppState) -> ApiResult<Value> {
     }))
 }
 
-/// 角色 / 功能的寫入之後：快取作廢、結束失去功能的 session、寫稽核事件。角色不碰通道，所以不比對群組分享。
-/// After a role / grant write: invalidate, end lost sessions, audit. Roles never touch tunnels, so no share reconcile.
-pub(crate) async fn after_write(state: &AppState, me: &User, kind: &str, message: String) {
+/// 角色 / 功能的寫入之後：快取作廢、結束失去功能的 session，不管這一次有沒有改到（別的程式可能先寫了）；真的改了才有那一行（`changed`）。
+/// 角色不碰通道，所以不比對群組分享。
+/// After a role / grant write: invalidate and end lost sessions, whether or not this one changed anything (another program may
+/// have written it before); only a real change leaves its line (`changed`). Roles never touch tunnels, so no share reconcile.
+pub(crate) async fn after_write(state: &AppState, me: &User, kind: &str, changed: Option<String>) {
     state.features.invalidate();
-    state.gateway.event(kind, None, None, None, message).await;
+    if let Some(what) = changed {
+        state.gateway.event(kind, None, None, None, what).await;
+    }
     let (state, by) = (state.clone(), me.username.clone());
     tokio::spawn(async move {
         let n = crate::features::end_denied_sessions(&state, &by).await;
@@ -268,17 +272,23 @@ async fn create_group(State(state): State<AppState>, AuthUser(me): AuthUser, App
         return Err(ApiError::field("name", "A role with this name already exists."));
     }
     let id = db::features::create_group(&state.db, &name, &description).await?;
-    let mut msg = format!("{} created the role \"{name}\"", me.username);
+    let mut msg = format!("{} created the role {}", me.username, quoted(&name));
     if let Some(m) = &members {
         db::features::set_role_members(&state.db, id, m).await?;
         if !m.is_empty() {
             msg.push_str(&format!(" with {}", usernames(&state, m).await?));
         }
     }
-    after_write(&state, &me, "user_group", msg).await;
+    after_write(&state, &me, "user_group", Some(msg)).await;
     let mut out = policy_json(&state).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
+}
+
+/// 改了一個角色的什麼（都沒有就沒有那一行）。/ What changed about a role (no line when nothing did).
+async fn role_changed(state: &AppState, me: &User, role: &db::features::Group, changes: &[String]) {
+    let changed = (!changes.is_empty()).then(|| format!("{} changed the role {}: {}", me.username, quoted(&role.name), changes.join("; ")));
+    after_write(state, me, "user_group", changed).await;
 }
 
 /// 成員名單換掉前後：(加進來的, 拿掉的)。/ Before / after a member list change: (added, removed).
@@ -303,7 +313,7 @@ async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     db::features::update_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
     let mut changes: Vec<String> = Vec::new();
     if let Some(n) = name.as_deref().filter(|n| *n != group.name) {
-        changes.push(format!("renamed it to \"{n}\""));
+        changes.push(format!("renamed it to {}", quoted(n)));
     }
     if description.as_deref().is_some_and(|d| d != group.description) {
         changes.push("changed its description".into());
@@ -319,9 +329,7 @@ async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             changes.push(format!("removed {}", usernames(&state, &removed).await?));
         }
     }
-    if !changes.is_empty() {
-        after_write(&state, &me, "user_group", format!("{} changed the role \"{}\": {}", me.username, group.name, changes.join("; "))).await;
-    }
+    role_changed(&state, &me, &group, &changes).await;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -329,11 +337,11 @@ async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 async fn delete_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     let group = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
-    db::features::delete_role(&state.db, id).await?;
+    let gone = db::features::delete_role(&state.db, id).await?;
     // 單一登入規則、紀錄與 SCIM 對應指向它的一起走。/ Sign-in rules, grant records and the SCIM mapping pointing at it go too.
     db::oidc::forget_user_group(&state.db, id).await?;
     db::scim::forget_group(&state.db, id).await?;
-    after_write(&state, &me, "user_group", format!("{} deleted the role \"{}\"", me.username, group.name)).await;
+    after_write(&state, &me, "user_group", gone.then(|| format!("{} deleted the role {}", me.username, quoted(&group.name)))).await;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -369,7 +377,7 @@ async fn create_share_group(State(state): State<AppState>, Acting(me, actor, ask
     }
     let id = db::features::create_share_group(&state.db, &name, &description, &members).await?;
     let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await?) };
-    note(&state, format!("{actor} created the group \"{name}\"{with}")).await;
+    note(&state, format!("{actor} created the group {}{with}", quoted(&name))).await;
     let mut out = policy_json(&state).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
@@ -397,13 +405,13 @@ async fn update_share_group(State(state): State<AppState>, Acting(me, actor, ask
     db::features::update_share_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
     let mut changes: Vec<String> = Vec::new();
     if let Some(n) = name.as_deref().filter(|n| *n != group.label()) {
-        changes.push(format!("renamed it to \"{n}\""));
+        changes.push(format!("renamed it to {}", quoted(n)));
     }
     if description.as_deref().is_some_and(|d| d != group.description) {
         changes.push("changed its description".into());
     }
     if !changes.is_empty() {
-        note(&state, format!("{actor} changed the group \"{}\": {}", group.label(), changes.join("; "))).await;
+        note(&state, format!("{actor} changed the group {}: {}", quoted(group.label()), changes.join("; "))).await;
     }
     Ok(Json(policy_json(&state).await?))
 }
@@ -454,9 +462,7 @@ async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if !removed.is_empty() {
         changes.push(format!("removed {}", usernames(&state, &removed).await?));
     }
-    if !changes.is_empty() {
-        after_write(&state, &me, "user_group", format!("{} changed the role \"{}\": {}", me.username, group.name, changes.join("; "))).await;
-    }
+    role_changed(&state, &me, &group, &changes).await;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -492,12 +498,13 @@ async fn set_grant(State(state): State<AppState>, AuthUser(me): AuthUser, AppJso
     let value = parse_value(body.get("value"))?;
     let subject = body.get("subject").and_then(Value::as_str).unwrap_or_default();
     let (kind, sid, who) = match subject {
-        "everyone" => ("everyone", 0, "everyone".to_string()),
+        // 帳號可以叫做 everyone，紀錄裡要分得出來。/ An account may be called everyone; the log has to tell the two apart.
+        "everyone" => ("everyone", 0, "every account".to_string()),
         "group" => {
             let id = body.get("id").and_then(Value::as_i64).ok_or_else(|| ApiError::field("id", "This field is required."))?;
             // 只有角色；群組（管理員維護的、個人的）永遠不決定功能 → 404。/ Roles only; groups never decide features → 404.
             let g = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
-            ("group", id, format!("the role \"{}\"", g.name))
+            ("group", id, format!("the role {}", quoted(&g.name)))
         }
         "user" => {
             let id = body.get("id").and_then(Value::as_i64).ok_or_else(|| ApiError::field("id", "This field is required."))?;
@@ -509,14 +516,13 @@ async fn set_grant(State(state): State<AppState>, AuthUser(me): AuthUser, AppJso
         }
         _ => return Err(ApiError::field("subject", "Must be one of: everyone, group, user.")),
     };
-    if db::features::set_grant(&state.db, kind, sid, feature.id(), value).await? {
-        let verb = match value {
-            Some(true) => "allowed",
-            Some(false) => "denied",
-            None => "reset to inherit",
-        };
-        after_write(&state, &me, "feature_grant", format!("{} {verb} {} for {who}", me.username, feature.label())).await;
-    }
+    let verb = match value {
+        Some(true) => "allowed",
+        Some(false) => "denied",
+        None => "reset to inherit",
+    };
+    let changed = db::features::set_grant(&state.db, kind, sid, feature.id(), value).await?;
+    after_write(&state, &me, "feature_grant", changed.then(|| format!("{} {verb} {} for {who}", me.username, feature.label()))).await;
     Ok(Json(policy_json(&state).await?))
 }
 

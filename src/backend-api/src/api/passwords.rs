@@ -25,7 +25,7 @@ use crate::db::{self, passwords::Pending, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::password_rules;
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, json_str, now_db, parse_db_datetime, plural, utc_minutes};
+use crate::util::{db_time, db_to_iso_utc_z, human_duration, json_str, now_db, parse_db_datetime, plural, utc_minutes};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -463,9 +463,7 @@ pub async fn issue_link(state: &AppState, target: &User, by: &Actor, secs: i64, 
     let expires_at = db_time(chrono::Utc::now().plus(crate::util::span::seconds(secs)));
     let replaced = db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.id(), &expires_at).await?;
     let signed_out = if sign_out { crate::auth::sessions::revoke_all(state, target.id, None, "admin").await? } else { 0 };
-    let hours = secs / 3600;
-    let valid_for = if hours % 24 == 0 { plural((hours / 24) as usize, "day", "days") } else { plural(hours as usize, "hour", "hours") };
-    Ok(IssuedLink { token, expires_at, valid_for, replaced, signed_out })
+    Ok(IssuedLink { token, expires_at, valid_for: human_duration(secs), replaced, signed_out })
 }
 
 /// 發一條重設連結，寫下那一行。/ Issue a reset link and write its line.

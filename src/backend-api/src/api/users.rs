@@ -439,7 +439,7 @@ impl Memberships {
         if self.roles.is_empty() {
             state.gateway.event(kind, None, None, None, message).await;
         } else {
-            super::access::after_write(state, me, kind, message).await;
+            super::access::after_write(state, me, kind, Some(message)).await;
         }
         if !ask.changes.is_empty() {
             access_change::run(state, ask).await?;

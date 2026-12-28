@@ -32,6 +32,7 @@ use crate::db::{self, health_acks::AckRow};
 use crate::doctor::{self, Check, Status};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use crate::util::quoted;
 
 /// 說明的長度上限（字元）。/ Longest note, in characters.
 const NOTE_MAX: usize = 500;
@@ -163,7 +164,7 @@ async fn acknowledge(State(state): State<AppState>, AuthUser(me): AuthUser, head
         at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     };
     db::health_acks::upsert(&state.db, &row).await?;
-    let msg = format!("{} acknowledged \"{}\" ({}): {note}", me.username, c.name, c.status.as_str());
+    let msg = format!("{} acknowledged {} ({}): {note}", me.username, quoted(c.name), c.status.as_str());
     state.gateway.event("health_ack", None, None, None, msg).await;
     respond(&state, checks).await
 }
@@ -180,7 +181,7 @@ async fn remove_ack(State(state): State<AppState>, AuthUser(me): AuthUser, Path(
     }
     let checks = run(&state).await;
     let name = checks.iter().find(|c| c.id == check_id).map(|c| c.name.to_string()).unwrap_or_else(|| check_id.clone());
-    state.gateway.event("health_ack", None, None, None, format!("{} removed the acknowledgement of \"{name}\"", me.username)).await;
+    state.gateway.event("health_ack", None, None, None, format!("{} removed the acknowledgement of {}", me.username, quoted(&name))).await;
     respond(&state, checks).await
 }
 

@@ -144,13 +144,14 @@ pub async fn count_for_user(db: &Db, user_id: i64) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM telepy_webhook WHERE scope = 'user' AND user_id = ?").bind(user_id).fetch_one(&db.read).await
 }
 
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
+pub async fn delete(db: &Db, id: i64) -> sqlx::Result<bool> {
     let mut tx = db.write.begin().await?;
     sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_webhook_delivery WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_webhook_optout WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_webhook WHERE id = ?").bind(id).execute(&mut *tx).await?;
-    tx.commit().await
+    let gone = sqlx::query("DELETE FROM telepy_webhook WHERE id = ?").bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    tx.commit().await?;
+    Ok(gone)
 }
 
 /// 每個 webhook 限定的隧道（只有 all_tunnels = 0 的才有）。/ The tunnels each limited webhook covers.
@@ -276,9 +277,8 @@ pub async fn set_headers(db: &Db, id: i64, sealed: &str) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn set_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE telepy_webhook SET secret = ? WHERE id = ?").bind(sealed).bind(id).execute(&db.write).await?;
-    Ok(())
+pub async fn set_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<bool> {
+    Ok(sqlx::query("UPDATE telepy_webhook SET secret = ? WHERE id = ?").bind(sealed).bind(id).execute(&db.write).await?.rows_affected() > 0)
 }
 
 /// 送完一則：記下結果。`count` = 這次算不算進連續失敗（測試送出不算）。回傳現在的連續失敗次數。

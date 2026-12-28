@@ -324,7 +324,8 @@ pub async fn set_role_members(db: &Db, role: i64, users: &[i64]) -> sqlx::Result
 pub async fn apply_role_delta(db: &Db, role: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
     let mut tx = db.write.begin().await?;
     let (mut added, mut removed) = (Vec::new(), Vec::new());
-    for uid in remove {
+    // 又加又拿掉的人留在裡面，跟原來就在的一樣。/ Someone both added and taken out stays in, like one who was in already.
+    for uid in remove.iter().filter(|uid| !add.contains(uid)) {
         if sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND user_id = ? AND {OF_A_ROLE}")).bind(role).bind(uid).execute(&mut *tx).await?.rows_affected() > 0 {
             removed.push(*uid);
         }

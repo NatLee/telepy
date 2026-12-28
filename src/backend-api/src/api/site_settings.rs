@@ -469,13 +469,13 @@ async fn update_settings(State(state): State<AppState>, Doer(me, by): Doer, head
     // Saved together or not at all: the change to the list may still be refused here (too long once added, which only the list
     // in the database can tell), and then nothing was written.
     let (before, after) = db::settings::save(&state.db, updates, names_change).await?.map_err(|why| ApiError::field(NAMES_REFUSED, why))?;
-    if let Some(what) = changes(&before, &after) {
-        state.gateway.event("site_settings", None, None, None, format!("{by} changed the site settings: {what}")).await;
-    }
     if touches_mfa {
         state.mfa.requirement.invalidate_all();
     }
     state.webhooks.invalidate();
+    if let Some(what) = changes(&before, &after) {
+        state.gateway.event("site_settings", None, None, None, format!("{by} changed the site settings: {what}")).await;
+    }
     // 伺服器設定的記憶體快照（log 等級也在這裡換）。/ The server settings snapshot (the log level switches here too).
     state.config.reload_saved(&state.db).await?;
     Ok(Json(json!({ "values": values_json(&after), "meta": meta_json(), "env": state.config.env_json() })))

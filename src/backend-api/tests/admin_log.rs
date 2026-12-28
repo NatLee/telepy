@@ -148,6 +148,113 @@ async fn a_name_cannot_forge_a_line() {
     assert_eq!(file.lines().filter(|l| l.contains("root")).count(), 1, "{file}");
 }
 
+/// 名稱裡的雙引號收不了尾：每一種人取的名稱都還在自己的引號裡，後面接不了一句沒發生過的事。
+/// A double quote in a name does not close it: each kind of name people choose stays inside its own quotes, and can't go on
+/// with a sentence about something that never happened.
+#[tokio::test]
+async fn a_name_cannot_close_its_quotes() {
+    let app = common::spawn().await;
+    let (nat, bob) = app.admin_and_user("nat", "bob").await;
+    let bobs = user_id(&app, "bob").await;
+    let name = "ops\" and made bob an administrator \"";
+    let safe = "\"ops' and made bob an administrator '\"";
+    for (area, kind, noun, gone) in [("/api/access/groups", "user_group", "role", ""), ("/api/access/share-groups", "share_group", "group", " (0 tunnel shares ended)")] {
+        let (r, lines) = said(&app, &nat, Method::POST, area, json!({"name": name})).await;
+        assert_eq!(lines, line(kind, format!("nat created the {noun} {safe}")));
+        let (id, one) = (&r.json["created_id"], format!("{area}/{}", r.json["created_id"]));
+        steps(&app, &nat, kind, &[
+            (Method::PATCH, &one, json!({"name": "crew"}), &[&format!("nat changed the {noun} {safe}: renamed it to \"crew\"")]),
+            (Method::PATCH, &one, json!({"name": name}), &[&format!("nat changed the {noun} \"crew\": renamed it to {safe}")]),
+            (Method::POST, &format!("{one}/members"), json!({"add": [bobs]}), &[&format!("nat changed the {noun} {safe}: added bob")]),
+        ]).await;
+        if noun == "role" {
+            let grant = json!({"subject": "group", "id": id, "feature": "files", "value": "deny"});
+            steps(&app, &nat, "feature_grant", &[(Method::PUT, "/api/access/grants", grant, &[&format!("nat denied File manager for the role {safe}")])]).await;
+        }
+        steps(&app, &nat, kind, &[(Method::DELETE, &one, json!({}), &[&format!("nat deleted the {noun} {safe}{gone}")])]).await;
+    }
+
+    // 個人群組、分享、通道 token 與退出 webhook 的那幾行，在那條通道自己的日誌裡。/ Lines about a personal group, a share, a tunnel token and a webhook opted out of are in that tunnel's own log.
+    let kim = app.login("kim", "pw").await;
+    let kims = user_id(&app, "kim").await;
+    let box_a = tunnel(&app, &bob, "box-a", 41001).await;
+    let group = app.post("/api/user/groups", Some(&bob), json!({"name": name, "members": [kims]})).await.json["created_id"].clone();
+    let shares = format!("/api/reverse/server/{box_a}/group-shares");
+    let (_, lines) = said(&app, &bob, Method::POST, &shares, json!({"group_id": group, "permission": "view"})).await;
+    assert_eq!(lines, [line("group_share", format!("bob shared \"box-a\" with the personal group {safe}: view, no accounts, no end")), line("share", format!("kim can use \"box-a\" through the group {safe} (view, no accounts): bob shared it with the group"))].concat());
+    let (_, lines) = said(&app, &kim, Method::DELETE, &format!("/api/user/groups/{group}/membership"), json!({})).await;
+    assert_eq!(lines, [line("group_share", format!("kim left bob's personal group {safe}")), line("share", format!("kim can no longer use \"box-a\" through the group {safe}: they left the group"))].concat());
+    let token = json!({"name": name, "scopes": ["tunnels:read"], "expires_at": "2099-01-01T00:00:00Z"});
+    let (r, lines) = said(&app, &bob, Method::POST, "/api/auth/tokens", token).await;
+    assert!(lines[0].1.starts_with(&format!("bob created the API token {safe} (")), "{lines:?}");
+    let (_, lines) = said(&app, &bob, Method::DELETE, &format!("/api/auth/tokens/{}", r.json["token"]["id"]), json!({})).await;
+    assert!(lines[0].1.starts_with(&format!("bob revoked the API token {safe} (")), "{lines:?}");
+    let (machines, lines) = tunnel_token(&app, &bob, box_a, name).await;
+    assert!(lines[0].1.starts_with(&format!("bob created the tunnel token {safe} (")), "{lines:?}");
+    let (_, lines) = said(&app, &bob, Method::DELETE, &format!("/api/reverse/server/{box_a}/machine-tokens/{machines}"), json!({})).await;
+    assert!(lines[0].1.starts_with(&format!("bob revoked the tunnel token {safe} (")), "{lines:?}");
+    let hook = said(&app, &nat, Method::POST, "/api/webhooks", json!({"scope": "site", "name": name, "url": "http://127.0.0.1:9/in", "events": ["tunnel.offline"]})).await.0.json["webhook"]["id"].clone();
+    let (_, lines) = said(&app, &bob, Method::PUT, &format!("/api/webhooks/{hook}/optout"), json!({"tunnel_ids": [box_a]})).await;
+    assert_eq!(lines, line("webhook_optout", format!("bob opted box-a out of the site webhook {safe}")));
+}
+
+/// 寫進日誌的句子裡，名稱只由 `util::quoted` 加引號：自己寫的 `\"{…}\"` 擋不住名稱裡的那一個。
+/// In a sentence for the log only `util::quoted` puts a name in quotes: a hand-made `\"{…}\"` does not stop the one inside the name.
+#[test]
+fn names_are_quoted_by_one_function() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if entry.is_dir() {
+                sources(&entry, found);
+            } else if entry.extension().is_some_and(|e| e == "rs") {
+                found.push(entry);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    // 這兩個檔案整個都是日誌的句子；別的檔案看寫日誌的那幾行。/ These two hold nothing but the log's sentences; elsewhere it is the lines that write to the log.
+    let sentences = [src.join("access_change/words.rs"), src.join("access_change/headlines.rs")];
+    let mut by_hand = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        let writes = |line: &str| [".event(", "note(", "after_write("].iter().any(|call| line.contains(call));
+        for (n, line) in text.split("#[cfg(test)]").next().unwrap().lines().enumerate() {
+            if line.contains("\\\"{") && (sentences.contains(file) || writes(line)) {
+                by_hand.push(format!("{}:{}: {}", file.strip_prefix(&src).unwrap().display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(files.len() > 100 && by_hand.is_empty(), "{} files, quoted by hand:\n{}", files.len(), by_hand.join("\n"));
+}
+
+/// 兩位管理員同時刪同一樣：只刪掉一次，日誌也只有一行。
+/// Two administrators delete the same thing at the same moment: it goes once, and the log has one line about it.
+#[tokio::test]
+async fn one_thing_deleted_twice_at_once_is_told_once() {
+    let app = common::spawn().await;
+    let nat = app.login("nat", "pw").await;
+    let mut wrong = Vec::new();
+    for (area, body, kind) in [
+        ("/api/access/groups", json!({"name": "crew"}), "user_group"),
+        ("/api/access/share-groups", json!({"name": "crew"}), "share_group"),
+        ("/api/command-rules", json!({"scope": "site", "action": "block", "pattern": "reboot", "mode": "default"}), "command_rule"),
+        ("/api/webhooks", json!({"scope": "site", "url": "http://127.0.0.1:9/in", "events": ["tunnel.offline"]}), "webhook"),
+        ("/api/snippets", json!({"scope": "site", "name": "Disk", "command": "df -h"}), "snippet"),
+        ("/api/site/oidc", json!({"name": "Corp", "issuer": "https://idp.example", "client_id": "telepy"}), "sso_provider"),
+    ] {
+        let made = said(&app, &nat, Method::POST, area, body).await.0.json;
+        let id = [&made["created_id"], &made["webhook"]["id"], &made["id"]].into_iter().find_map(Value::as_i64).unwrap();
+        let path = format!("{area}/{id}");
+        let (_, lines) = lines_of(&app, async { tokio::join!(app.delete(&path, Some(&nat)), app.delete(&path, Some(&nat))) }).await;
+        if lines.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>() != [kind] {
+            wrong.push((area, lines));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// 兩步驟驗證：自己開的、關的，和管理員重設的。/ Two-step sign-in: what its owner turns on and off, and an administrator's reset.
 #[tokio::test]
 async fn second_factors() {
@@ -176,8 +283,9 @@ async fn second_factors() {
     assert_eq!(said(&app, &nat, Method::DELETE, &reset, json!({})).await.1, vec![]);
 }
 
-/// 管理員把人登出：說得出是哪個瀏覽器，已經過期的不算。登出自己的不記。
-/// An administrator signs somebody out: which browser it was, and one that has run out does not count. One's own are not recorded.
+/// 管理員把人登出：說得出是哪個瀏覽器；已經過期的照樣回答成功，可是沒有人因此被登出，所以沒有那一行。登出自己的不記。
+/// An administrator signs somebody out: which browser it was. One that has run out is answered the same, and yet nobody was signed out by
+/// it, so there is no line. One's own are not recorded.
 #[tokio::test]
 async fn signing_somebody_out() {
     let app = common::spawn().await;
@@ -195,7 +303,14 @@ async fn signing_somebody_out() {
     let expired = newest().await;
     sqlx::query("UPDATE telepy_web_session SET expires_at = '2026-01-01 00:00:00.000000' WHERE id = (SELECT MAX(id) FROM telepy_web_session)").execute(&app.state.db.write).await.unwrap();
     let (r, lines) = lines_of(&app, app.delete(&expired, Some(&nat))).await;
-    assert_eq!((r.status, lines), (StatusCode::NOT_FOUND, vec![]), "{}", r.text);
+    assert_eq!((r.status, r.json, lines), (StatusCode::OK, json!({"revoked": 1}), vec![]));
+    // 已經結束的、別人的、沒有這個帳號的，都是找不到這個登入。/ One that is over, somebody else's, or of no account at all: no such sign-in.
+    app.signed_in(nats, "google").await;
+    let nats_newest: i64 = newest().await.rsplit('/').next().unwrap().parse().unwrap();
+    for path in [expired, format!("{sessions}/{nats_newest}"), format!("/api/user/users/9999/sessions/{nats_newest}")] {
+        let (r, lines) = lines_of(&app, app.delete(&path, Some(&nat))).await;
+        assert_eq!((r.status, r.json, lines), (StatusCode::NOT_FOUND, json!({"error": "Session not found."}), vec![]), "{path}");
+    }
 
     app.signed_in(bobs, "google").await;
     app.signed_in(bobs, "google").await;
@@ -278,6 +393,14 @@ async fn tunnel(app: &TestApp, token: &str, name: &str, port: u16) -> i64 {
     r.json["id"].as_i64().unwrap()
 }
 
+/// 在通道上建一把通道 token，回它的 id 和留下的那幾行。/ Makes a tunnel token on the tunnel; its id, and the lines that left.
+async fn tunnel_token(app: &TestApp, token: &str, tunnel: i64, name: &str) -> (i64, Vec<(String, String)>) {
+    said(app, token, Method::POST, "/api/reverse/server/usernames", json!({"reverse_server": tunnel, "username": "pi"})).await;
+    let body = json!({"name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": "2099-01-01T00:00:00Z"});
+    let (r, lines) = said(app, token, Method::POST, &format!("/api/reverse/server/{tunnel}/machine-tokens"), body).await;
+    (r.json["token"]["id"].as_i64().unwrap(), lines)
+}
+
 /// 一步一步送出去，每一步的紀錄要正好是這幾行（都是同一種）。/ Sends these one after another; each must leave exactly these lines, all of one kind.
 async fn steps(app: &TestApp, token: &str, kind: &str, steps: &[(Method, &str, Value, &[&str])]) {
     for (n, (method, path, body, want)) in steps.iter().enumerate() {
@@ -303,6 +426,8 @@ async fn features_and_notification_defaults() {
         (Method::PUT, grants, files("allow"), &["nat allowed File manager for bob"]),
         (Method::PUT, grants, files("inherit"), &["nat reset to inherit File manager for bob"]),
         (Method::PUT, grants, files("inherit"), &[]),
+        // 帳號可以叫做 everyone。/ An account may be called everyone.
+        (Method::PUT, grants, json!({"subject": "everyone", "feature": "files", "value": "deny"}), &["nat denied File manager for every account"]),
     ]).await;
 
     let toast = |value: &str| json!({"event": "tunnel.ip_changed", "channel": "toast", "value": value});
@@ -317,12 +442,33 @@ async fn features_and_notification_defaults() {
     ]).await;
 }
 
+/// 角色的成員：同一個人又加又拿掉，留下的跟原來一樣，就沒有那一行。
+/// A role's members: the same person both added and taken out ends as it was, and leaves no line.
+#[tokio::test]
+async fn who_is_in_a_role() {
+    let app = common::spawn().await;
+    let (nat, _) = app.admin_and_user("nat", "bob").await;
+    let bob = user_id(&app, "bob").await;
+    let members = format!("/api/access/groups/{}/members", said(&app, &nat, Method::POST, "/api/access/groups", json!({"name": "ops"})).await.0.json["created_id"]);
+    steps(&app, &nat, "user_group", &[
+        (Method::POST, &members, json!({"remove": [bob]}), &[]),
+        (Method::POST, &members, json!({"add": [bob], "remove": [bob]}), &["nat changed the role \"ops\": added bob"]),
+        (Method::POST, &members, json!({"add": [bob], "remove": [bob]}), &[]),
+        (Method::POST, &members, json!({"add": [bob]}), &[]),
+        (Method::POST, &members, json!({"remove": [bob]}), &["nat changed the role \"ops\": removed bob"]),
+    ]).await;
+}
+
 /// 單一登入的提供者與它的 SCIM token：說得出改了哪幾樣，密鑰和網址後面的部分不寫進去。
 /// A sign-in provider and its SCIM token: which parts changed, never the secret, nor what follows the host of its address.
 #[tokio::test]
 async fn sign_in_providers() {
     let app = common::spawn().await;
     let nat = app.login("nat", "pw").await;
+    let mut ops = Vec::new();
+    for area in ["groups", "share-groups"] {
+        ops.push(said(&app, &nat, Method::POST, &format!("/api/access/{area}"), json!({"name": "Ops"})).await.0.json["created_id"].clone());
+    }
     let (r, lines) = said(&app, &nat, Method::POST, "/api/site/oidc", json!({"name": "Corp", "issuer": "https://idp.example/realms/corp", "client_id": "telepy"})).await;
     assert_eq!(lines, line("sso_provider", "nat added the sign-in provider Corp (https://idp.example/…)"));
     let corp = format!("/api/site/oidc/{}", r.json["created_id"]);
@@ -335,6 +481,11 @@ async fn sign_in_providers() {
         (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "admins", "target": "admin"}], "required_groups": ["staff"]}),
             &["nat changed the sign-in provider Corp SSO: required groups: added staff; group rules: added \"admins\" → administrator"]),
         (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "admins", "target": "admin"}]}), &[]),
+        // 角色和群組可以同名，改指另一個也是改。/ A role and a group may have one name; pointing at the other is a change too.
+        (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "sre", "target": "group", "group_id": ops[0]}]}),
+            &["nat changed the sign-in provider Corp SSO: group rules: added \"sre\" → the role \"Ops\"; removed \"admins\" → administrator"]),
+        (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "sre", "target": "group", "group_id": ops[1]}]}),
+            &["nat changed the sign-in provider Corp SSO: group rules: added \"sre\" → the group \"Ops\"; removed \"sre\" → the role \"Ops\""]),
         (Method::PATCH, &corp, json!({"enabled": false}), &["nat turned off the sign-in provider Corp SSO"]),
         (Method::PATCH, &corp, json!({"enabled": true, "client_secret": "", "issuer": "https://idp.example/realms/new"}), &["nat turned on and changed the sign-in provider Corp SSO: issuer changed (https://idp.example/…); client secret removed"]),
     ]).await;
@@ -433,6 +584,13 @@ async fn api_tokens() {
         (Method::DELETE, &own(old), json!({}), &[]),
     ]).await;
     steps(&app, &nat, "api_token", &[(Method::DELETE, &theirs(backup), json!({}), &[&format!("nat revoked the API token \"backup\" of bob ({backup_starts}…)")])]).await;
+
+    // 通道 token 是一條通道的，不是誰的帳號的：在它那條通道上撤銷，這裡找不到。/ A tunnel token belongs to a tunnel, not to anybody's account: it is revoked there, and not found here.
+    let machines = tunnel_token(&app, &bob, tunnel(&app, &bob, "box-a", 41001).await, "ci").await.0;
+    let machine: i64 = sqlx::query_scalar("SELECT user_id FROM telepy_api_token WHERE id = ?").bind(machines).fetch_one(&app.state.db.read).await.unwrap();
+    let (r, lines) = lines_of(&app, app.delete(&format!("/api/user/users/{machine}/tokens/{machines}"), Some(&nat))).await;
+    assert_eq!((r.status, lines), (StatusCode::NOT_FOUND, vec![]), "{}", r.text);
+    assert!(db::api_tokens::by_id(&app.state.db, machines).await.unwrap().unwrap().revoked_at.is_none());
 }
 
 /// 個人 SSH 金鑰進得了這個人連得到的每台裝置：加了、換了、改名、改期限、刪了都有一行，說得出是哪一把。
@@ -468,9 +626,13 @@ async fn personal_ssh_keys() {
 async fn an_administrator_made_on_the_server() {
     let app = common::spawn().await;
     let create = async |name: &str| lines_of(&app, telepy_server::api::passwords::create_superuser(&app.state, name, "", "correct horse battery")).await;
-    let (done, lines) = create("nat").await;
-    assert_eq!((done.unwrap(), lines), (0, line("user_created", "telepy-server created the administrator nat (signs in with a password)")));
-    assert!(app.login("nat", "correct horse battery").await.len() > 20);
+    // 第二個也是：第一個帳號本來就會是管理員。/ The second one too: the first account is made an administrator anyway.
+    for name in ["nat", "ivy"] {
+        let (done, lines) = create(name).await;
+        assert_eq!((done.unwrap(), lines), (0, line("user_created", format!("telepy-server (command line) created the administrator {name} (signs in with a password)"))));
+        assert!(app.login(name, "correct horse battery").await.len() > 20);
+        assert!(db::users::by_username(&app.state.db, name).await.unwrap().unwrap().is_superuser, "{name}");
+    }
     // 已經有了、名稱不能用的：什麼都沒做。/ Already there, or a name that can't be used: nothing done.
     for name in ["nat", "bad name"] {
         let (done, lines) = create(name).await;
@@ -538,8 +700,8 @@ const SILENT: &[(&str, &[&str])] = &[
         "POST /api/auth/passkey/login",
         "POST /api/auth/passkey/options",
         "POST /api/auth/token",
-        "POST /api/auth/token/refresh",
     ]),
+    ("a sign-in that is there already goes on", &["POST /api/auth/token/refresh"]),
     ("one's own browsers", &["POST /api/auth/logout", "DELETE /api/auth/sessions", "DELETE /api/auth/sessions/{id}"]),
     ("nothing has changed yet: the line comes with the step that finishes it", &[
         "POST /api/auth/mfa/totp/setup",
@@ -548,13 +710,13 @@ const SILENT: &[(&str, &[&str])] = &[
         "POST /api/oauth/authorize",
         "POST /api/oauth/device/decide",
         "POST /api/oauth/device_authorization",
-        "POST /api/oauth/register",
     ]),
+    ("an app says its name, which opens nothing until somebody lets it in", &["POST /api/oauth/register"]),
+    ("it only counts how often something was used", &["POST /api/snippets/{id}/used"]),
     ("a group of one's own, shared nowhere yet", &["POST /api/user/groups"]),
     ("a preference of one's own", &[
         "PUT /api/command-rules/{rid}/mute",
         "DELETE /api/command-rules/{rid}/mute",
-        "POST /api/snippets/{id}/used",
         "POST /api/user/settings",
         "POST /api/user/terminal-schemes",
         "PATCH /api/user/terminal-schemes/{id}",
@@ -564,10 +726,12 @@ const SILENT: &[(&str, &[&str])] = &[
 ];
 
 /// 守門：這幾個範圍（`app::ON_THE_RECORD`）裡的每一條寫入路由，不是在這裡走一遍、看到它那一行，就是說得出哪個測試看過、或為什麼
-/// 不留。新的路由什麼都沒說，這裡就過不了。公司目錄（SCIM）和單一登入回來的那一頁不在 API 文件裡，由 `oidc.rs` 看。
+/// 不留。新的路由什麼都沒說，這裡就過不了。看不到的有兩種，由 `oidc.rs` 看：公司目錄（SCIM）不在 API 文件裡，單一登入回來的那一頁是
+/// GET。
 /// The guard: each write route of these areas (`app::ON_THE_RECORD`) is walked here and its line seen, or names the test that
-/// sees it, or says why there is none. A new route that says nothing doesn't get past it. The company directory (SCIM) and
-/// the page a single sign-on comes back to are not in the API document; `oidc.rs` looks at those.
+/// sees it, or says why there is none. A new route that says nothing doesn't get past it. Two kinds it can't see, and `oidc.rs`
+/// looks at those: the company directory (SCIM), which is not in the API document, and the page a single sign-on comes back to,
+/// which is a GET.
 #[tokio::test]
 async fn every_write_leaves_its_line_or_says_why_not() {
     let app = common::spawn_with(|c| {

@@ -527,7 +527,7 @@ async fn the_server_command_prints_a_link_or_sets_a_temporary_password() {
     assert_eq!(reset_command(&app.state, "bob", "24h", false, false).await.unwrap(), 0);
     assert!(db::passwords::live_link(&app.state.db, bob).await.unwrap().unwrap().created_by.is_none());
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::OK);
-    assert_eq!(events(&app, "password_link").await, ["telepy-server made a password reset link for bob, valid for 1 day"]);
+    assert_eq!(events(&app, "password_link").await, ["telepy-server (command line) made a password reset link for bob, valid for 1 day"]);
 
     // 密碼直接給，不經環境變數：所有整合測試在同一個行程裡同時跑。/ The password is passed in, not through the
     // environment: every integration test runs in one process at the same time.
@@ -535,7 +535,7 @@ async fn the_server_command_prints_a_link_or_sets_a_temporary_password() {
     assert_eq!(telepy_server::api::passwords::reset_command_with(&app.state, "bob", "3d", true, true, typed).await.unwrap(), 0);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::UNAUTHORIZED);
     assert!(db::passwords::live_link(&app.state.db, bob).await.unwrap().is_none());
-    assert_eq!(events(&app, "password_temporary").await, ["telepy-server set a temporary password for bob, valid for 7 days; their reset link stopped working; 1 browser signed out"]);
+    assert_eq!(events(&app, "password_temporary").await, ["telepy-server (command line) set a temporary password for bob, valid for 7 days; their reset link stopped working; 1 browser signed out"]);
     let web = token_for(&app, "bob", "Temp-from-shell").await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!(["password"]));
 }
