@@ -18,6 +18,9 @@ pub struct VpnArgs {
     /// Only the device's own networks Telepy knows; everything else, websites too, stays on your own network
     #[arg(long = "lan-only", conflicts_with_all = ["nets", "all"])]
     pub lan_only: bool,
+    /// With everything going through the device, leave IPv6 on your own network: sites that support IPv6 see this computer's own address (without it, a computer whose IPv6 can't be taken into the VPN doesn't start one)
+    #[arg(long = "keep-ipv6", conflicts_with = "lan_only")]
+    pub keep_ipv6: bool,
     /// Don't start the VPN: show what it would route and try the device's network through it (no admin rights needed)
     #[arg(long)]
     pub check: bool,

@@ -1792,6 +1792,11 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     let (bare, all) = (telepy(h, &["vpn", "box", "--check", "--probe", &probe]).await, telepy(h, &["vpn", "box", "--all", "--check", "--probe", &probe]).await);
     assert!(bare.code == 0 && bare.stdout.contains("Would route through box: everything") && bare.stdout.contains("IPv6 is refused") && bare.stdout.contains("Start it: telepy vpn box --all"), "{}\n{}", bare.stdout, bare.stderr);
     assert_eq!(plan(&bare), plan(&all));
+    // `--keep-ipv6`：IPv6 不收進來，計畫與開始的指令都這樣說；跟 `--lan-only` 一起寫是矛盾。
+    // `--keep-ipv6`: IPv6 is not taken in, and both the plan and the start command say so; with `--lan-only` it contradicts.
+    let kept = telepy(h, &["vpn", "box", "--keep-ipv6", "--check", "--probe", &probe]).await;
+    assert!(kept.code == 0 && kept.stdout.contains("IPv6 stays on your own network (--keep-ipv6)") && !kept.stdout.contains("IPv6 is refused") && kept.stdout.contains("Start it: telepy vpn box --all --keep-ipv6"), "{}\n{}", kept.stdout, kept.stderr);
+    assert!(telepy(h, &["vpn", "box", "--keep-ipv6", "--lan-only", "--check"]).await.code != 0);
     for flag in ["--all", "--lan-only"] {
         let o = telepy(h, &["vpn", "10.9.0.0/24", flag, "--check"]).await;
         assert!(o.code != 0 && o.stderr.contains("not both"), "{flag}: {}\n{}", o.stdout, o.stderr);

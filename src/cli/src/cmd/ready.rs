@@ -71,7 +71,8 @@ pub(super) fn vpn(a: &VpnArgs, named: bool, over_proxy: bool, nets: &[vpn::Net],
     if a.lan_only && nets.is_empty() {
         return Vec::new();
     }
-    let said = a.all || a.lan_only || named;
+    // `--keep-ipv6` 只有全部流量才有意義：打了它就是說了要全部。/ `--keep-ipv6` only means something with everything: typing it says everything.
+    let said = a.all || a.lan_only || named || a.keep_ipv6;
     let mut out = Vec::new();
     if !said {
         let rest = if mine.is_empty() {

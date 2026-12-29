@@ -71,6 +71,10 @@
     "ja": "  このコンピューター自身のネットワークはローカルのままです。実行中は IPv6 を拒否します。",
     "zh-TW": "  這台電腦自己的網段維持走本地。執行期間會拒絕 IPv6。"
   },
+  "  This computer's own networks stay local. IPv6 stays on your own network (--keep-ipv6): sites that support IPv6 see this computer's own address.": {
+    "ja": "  このコンピューター自身のネットワークはローカルのままです。IPv6 は自分のネットワークのままです（--keep-ipv6）：IPv6 に対応するサイトには、このコンピューター自身のアドレスが見えます。",
+    "zh-TW": "  這台電腦自己的網段維持走本地。IPv6 留在你自己的網路（--keep-ipv6）：支援 IPv6 的網站看到的是這台電腦自己的位址。"
+  },
   "  and, host by host on a network this computer shares: {0}": {
     "ja": "  さらに、このコンピューターと共通のネットワーク上で 1 台ずつ：{0}",
     "zh-TW": "  另外，在這台電腦也在的網段上，一台一台導過去：{0}"
@@ -322,6 +326,10 @@
   "The Telepy VPN service is telepy {version} and this is {VERSION}: bringing it to the same version…": {
     "ja": "Telepy VPN サービスは telepy {version}、こちらは {VERSION} です。同じ版にそろえています…",
     "zh-TW": "Telepy VPN 服務是 telepy {version}，這個是 {VERSION}：正在換成同一版…"
+  },
+  "The Telepy VPN service on this computer is an older one: it started the VPN although IPv6 could not be taken into it, so sites that support IPv6 would see this computer's own address. The VPN is being stopped. Bring the service to this version (telepy vpn-service install), or add --keep-ipv6 to start with IPv6 left on your own network.": {
+    "ja": "このコンピューターの Telepy VPN サービスは古いバージョンです。IPv6 を VPN に入れられないまま VPN を開始したため、IPv6 に対応するサイトにこのコンピューター自身のアドレスが見えてしまいます。VPN を停止しています。サービスをこのバージョンに合わせる（telepy vpn-service install）か、--keep-ipv6 を付けて IPv6 を自分のネットワークに残したまま開始してください。",
+    "zh-TW": "這台電腦上的 Telepy VPN 服務是較舊的版本：IPv6 沒辦法收進 VPN，它還是把 VPN 開起來了，支援 IPv6 的網站會看到這台電腦自己的位址。正在停止 VPN。請把服務換成這一版（telepy vpn-service install），或加上 --keep-ipv6，讓 IPv6 留在你自己的網路、照樣啟動。"
   },
   "The Telepy VPN service was installed but is not answering ({e}). Look at it with: telepy vpn-service status": {
     "ja": "Telepy VPN サービスはインストールされましたが、応答がありません（{e}）。確認するには：telepy vpn-service status",

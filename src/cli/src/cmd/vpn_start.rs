@@ -233,7 +233,9 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if !bypass.is_empty() && own_default_route().is_none() {
         bail!(ts!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks."));
     }
-    let block_v6 = vpn::everything(&nets);
+    // 全部流量 = IPv6 也收進來拒絕掉；`--keep-ipv6` 是這個人說「IPv6 照舊走我自己的網路」。/ Everything = IPv6 is taken in and
+    // refused as well; `--keep-ipv6` is this person saying "IPv6 stays on my own network".
+    let block_v6 = vpn::everything(&nets) && !a.keep_ipv6;
     let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, windows_device: windows, sshd_names: !mac, bypass, block_v6 };
     if a.check {
         let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();

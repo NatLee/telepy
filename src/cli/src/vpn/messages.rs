@@ -38,6 +38,18 @@ pub fn up_line(label: &str, text: &str) -> String {
     format!("  {label:<9}{text}")
 }
 
+/// 舊版的服務在 IPv6 收不進來、又有路出去時照樣把 VPN 開起來，只說這一行（這一版的引擎不開，直接回錯誤）。
+/// What an older service says when it brings the VPN up although IPv6 could not be taken in and has a way out (this version's
+/// engine does not start, and answers with an error).
+pub fn v6_went_around(line: &str) -> bool {
+    let begins = V6_AROUND_OLDER.split(" (").next().unwrap_or(V6_AROUND_OLDER);
+    line.trim_start().strip_prefix("IPv6").is_some_and(|said| said.trim_start().starts_with(begins))
+}
+
+/// 那一行本身：這一版的引擎不說了，留在這裡是為了認得它，也為了照樣翻得出來。
+/// That line itself: this version's engine no longer says it; it is kept to be known, and to be said in the user's language all the same.
+pub const V6_AROUND_OLDER: &str = wire_str!("could not be taken into the VPN ({why}): sites that support IPv6 may still see this computer's own address");
+
 /// 把引擎的一行輸出拆成有語氣的幾段：「VPN up」綠色、標籤與提示淡色、斷線與做不成的事黃色，其他照原樣。
 /// Split one line of the engine's output into toned pieces: "VPN up" green, labels and hints dim, drops and failures
 /// yellow, everything else as it is.

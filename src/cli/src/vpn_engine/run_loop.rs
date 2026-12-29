@@ -19,12 +19,16 @@ const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// 把 IPv6 收進虛擬網卡（`address` 替它加位址，再加兩條路由），回傳結果與第一個錯誤。
 /// Take IPv6 into the device (`address` gives it its address, then two routes); what came of it, and the first error.
 fn take_v6(name: &str, stop: &Stop, address: impl Fn() -> std::io::Result<()>) -> (vpn::V6, String) {
-    // 有路出去的才值得多試幾次（Windows 認得新網卡要一兩秒）；沒有的，失敗了也不漏。/ Only a computer with a way out is worth retrying for (Windows takes a second or two to know a new adapter); without one, a failure leaks nothing.
-    let way_out = v6_source().is_some();
     let mut why = address().err().map(|e| e.to_string());
+    // 這台電腦有 IPv6（網卡拿得到位址，或現在就有路出去）：路由加不上就只是系統還沒認得新網卡（Windows 要一兩秒），多試幾次，因為
+    // 加不上的話 VPN 不會起來。兩個都沒有 = IPv6 關著：路由試一次就夠，不讓每次啟動多等幾秒。
+    // This computer has IPv6 (the device took its address, or there is a way out right now): a route that does not go in is
+    // only the system not knowing the new device yet (a second or two on Windows), so it is tried again, because without the
+    // routes the VPN does not start. Neither = IPv6 is off: one try at the routes, so that no start waits seconds for nothing.
+    let has_v6 = why.is_none() || v6_source().is_some();
     let mut routed = true;
     for cmd in vpn::v6_routes(os(), name).into_iter().take_while(|_| !stop.asked()) {
-        if let Err(e) = if way_out { run_cmd_settled(&cmd, stop) } else { run_cmd(&cmd) } {
+        if let Err(e) = if has_v6 { run_cmd_settled(&cmd, stop) } else { run_cmd(&cmd) } {
             routed = false;
             why.get_or_insert_with(|| format!("{e:#}"));
         }
@@ -32,13 +36,15 @@ fn take_v6(name: &str, stop: &Stop, address: impl Fn() -> std::io::Result<()>) -
     (vpn::v6_outcome(routed, v6_source()), why.unwrap_or_default())
 }
 
-/// 現在從這台電腦連 IPv6 的網際網路會用哪個位址；沒有路就是 None。UDP 的 connect 只查路由，什麼都不送。
-/// The address this computer would reach the IPv6 internet from now; None without a way there. Connecting UDP only looks the route up and sends nothing.
+/// 現在從這台電腦連 IPv6 的網際網路會用哪個位址；沒有路就是 None，只拿得出離不開這條線的位址（[`vpn::v6_leaves`]）也是。UDP 的
+/// connect 只查路由，什麼都不送。
+/// The address this computer would reach the IPv6 internet from now; None without a way there, and also when all it has is an
+/// address that can't leave its own link ([`vpn::v6_leaves`]). Connecting UDP only looks the route up and sends nothing.
 fn v6_source() -> Option<Ipv6Addr> {
     let s = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
     s.connect((vpn::V6_OUTSIDE, 53)).ok()?;
     match s.local_addr().ok()?.ip() {
-        std::net::IpAddr::V6(ip) => Some(ip),
+        std::net::IpAddr::V6(ip) => Some(ip).filter(|ip| vpn::v6_leaves(*ip)),
         std::net::IpAddr::V4(_) => None,
     }
 }
@@ -160,6 +166,17 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             }
         }
         let v6 = (o.block_v6 && !stop.asked()).then(|| take_v6(&name, stop, || dev.add_address_v6(vpn::TUN_V6, 64u8)));
+        // 說了全部流量，IPv6 卻收不進來、又有路出去：起來的話，支援 IPv6 的網站（很多）看到的是這台電腦自己的位址。不起來，說怎麼照樣開。
+        // Everything was asked for, IPv6 can't be taken in and has a way out: started like this, the many sites that
+        // support IPv6 would see this computer's own address. It does not start, and says how to start it all the same.
+        if let (Some((vpn::V6::Around, why)), false) = (&v6, stop.asked()) {
+            undo_bypass(&bypass);
+            // 系統的錯誤自己可能是兩句（「Element not found. (os error 1168)」）：收成一句，這一行才認得出來、翻得出來（`lang::wire`）。
+            // The system's error may be two sentences by itself ("Element not found. (os error 1168)"): made one clause, so that
+            // this line is still known and said in the user's language (`lang::wire`).
+            let why = why.replace(". (", " (").replace(". ", "; ");
+            return Err(anyhow!(wire!("IPv6 could not be taken into the VPN ({why}), and this computer has a way out over IPv6: sites that support IPv6 would see its own address, so the VPN was not started. To start it with IPv6 left on your own network, add --keep-ipv6.")));
+        }
         let domains = if stop.asked() { &[][..] } else { o.dns_domains.as_slice() };
         let dns = match Dns::set_up(&name, domains) {
             Ok(d) => d,
@@ -195,11 +212,14 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             1 => say!("{}", vpn::up_line("kept", wire_str!("1 computer connected to this one keeps its own path"))),
             n => say!("{}", vpn::up_line("kept", &wire!("{n} computers connected to this one keep their own path"))),
         }
-        // 照真的結果說。/ Said as it really turned out.
+        // 照真的結果說。收不進來又有路出去的，上面已經不讓它起來；剩下的是要它停的時候（什麼都不說）。
+        // Said as it really turned out. One that can't be taken in and has a way out was not started, above; what is left
+        // of it is a stop that was asked for (nothing to say).
         match v6 {
             Some((vpn::V6::Refused, _)) => say!("{}", vpn::up_line("IPv6", wire_str!("refused while it runs, so nothing leaves around the VPN"))),
             Some((vpn::V6::Absent, _)) => say!("{}", vpn::up_line("IPv6", wire_str!("this computer has no way out over IPv6, so nothing leaves around the VPN"))),
-            Some((vpn::V6::Around, why)) => say!("{}", vpn::up_line("IPv6", &wire!("could not be taken into the VPN ({why}): sites that support IPv6 may still see this computer's own address"))),
+            Some((vpn::V6::Around, _)) => {}
+            None if everything && !o.block_v6 => say!("{}", vpn::up_line("IPv6", wire_str!("stays on your own network (--keep-ipv6): sites that support IPv6 see this computer's own address"))),
             None => {}
         }
         say!("  Press Ctrl-C to stop.");

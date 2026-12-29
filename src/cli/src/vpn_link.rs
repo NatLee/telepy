@@ -155,6 +155,9 @@ pub fn serve(stream: TcpStream, run: impl FnOnce(Arc<AtomicBool>) -> Result<()>)
 pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel::<(bool, bool)>();
     let Ok(reader) = stream.try_clone() else { return 1 };
+    // 那一半是舊版的服務、把不該開的 VPN 開起來了：這一邊請它收工。/ The other half is an older service that brought up a VPN it should not have: this side asks it to stop.
+    let around = Arc::new(AtomicBool::new(false));
+    let went_around = around.clone();
     std::thread::spawn(move || {
         let (mut failed, mut down) = (false, false);
         for line in BufReader::new(reader).lines().map_while(std::result::Result::ok) {
@@ -162,6 +165,14 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
                 Some(err) => {
                     failed = true;
                     crate::ui::over_spinner(|| eoutln!("{}", crate::ui::stamped(&format!("telepy: {}", crate::lang::wire::said(err)))));
+                }
+                // 全部流量、IPv6 卻繞過 VPN：這一版不開這種 VPN，舊版的服務會。停下來，說為什麼、怎麼辦。
+                // Everything was asked for and IPv6 goes around the VPN: this version starts no such VPN, an older service
+                // does. Stopped, with why and what to do.
+                None if crate::vpn::v6_went_around(&line) && !went_around.swap(true, Ordering::SeqCst) => {
+                    failed = true;
+                    let why = ts!("The Telepy VPN service on this computer is an older one: it started the VPN although IPv6 could not be taken into it, so sites that support IPv6 would see this computer's own address. The VPN is being stopped. Bring the service to this version (telepy vpn-service install), or add --keep-ipv6 to start with IPv6 left on your own network.");
+                    crate::ui::over_spinner(|| eoutln!("{}", crate::ui::stamped(&format!("telepy: {why}"))));
                 }
                 // 服務可能是舊版：它說完這句還在收網卡。留到它關線才印，這樣它是最後一行。
                 // The service may be an older one that still takes its adapter down after saying this: kept until it closes the line, so it is the last one.
@@ -187,7 +198,7 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
         match asked {
-            None if stopping() => {
+            None if stopping() || around.load(Ordering::SeqCst) => {
                 closing = crate::vpn_closing();
                 let _ = stream.shutdown(Shutdown::Write);
                 asked = Some(std::time::Instant::now());
@@ -342,6 +353,29 @@ mod tests {
         let ran = std::thread::spawn(move || serve(helper, |_| Err(anyhow!("cannot create the network device"))));
         assert_eq!(drive(parent, || false), 1);
         ran.join().unwrap();
+
+        // 舊版的服務在 IPv6 繞過 VPN 時照樣開起來：這一邊請它收工，結束碼 1。/ An older service that comes up with IPv6 going around the VPN is asked to stop: exit code 1.
+        let (parent, helper) = pair();
+        let was_asked = Arc::new(AtomicBool::new(false));
+        let ran = std::thread::spawn({
+            let was_asked = was_asked.clone();
+            move || {
+                serve(helper, |stop| {
+                    crate::vpn_engine::say_line(crate::vpn::up_line("IPv6", "could not be taken into the VPN (x): sites that support IPv6 may still see this computer's own address"));
+                    // 沒有人請它收工的話，它自己幾秒後結束，而且沒有錯誤：那樣這一邊的結束碼會是 0。/ Asked by nobody it ends by itself after a few seconds, without an error: this side's exit code would then be 0.
+                    let began = std::time::Instant::now();
+                    while !stop.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    was_asked.store(stop.load(Ordering::SeqCst), Ordering::SeqCst);
+                    crate::vpn_engine::say_line("VPN down.".into());
+                    Ok(())
+                })
+            }
+        });
+        let code = drive(parent, || false);
+        ran.join().unwrap();
+        assert_eq!((code, was_asked.load(Ordering::SeqCst)), (1, true));
 
         // 這一邊整個不見了（被關掉）：那一半也收工。/ This side vanished (killed): the other half stops too.
         let (parent, helper) = pair();
