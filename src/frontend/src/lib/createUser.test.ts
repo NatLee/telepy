@@ -34,6 +34,7 @@ test("account names follow clean_username: letters of any script, digits, . @ + 
     assert.equal(usernameProblem("a\tb", none), "space");
     assert.equal(usernameProblem("a/b", none), "chars");
     assert.equal(usernameProblem("o'neil", none), "chars");
+    for (const blank of ["\u115F", "\u1160", "\u3164", "\uFFA0"]) assert.equal(usernameProblem(`ali${blank}ce`, none), "chars", blank);
     assert.equal(usernameProblem("CORP\\alice", none), "chars");
     assert.equal(usernameProblem("-alice", none), "dash");
     assert.equal(usernameProblem("alice-", none), "dash");
@@ -42,6 +43,7 @@ test("account names follow clean_username: letters of any script, digits, . @ + 
     // 字元數，不是 UTF-16 長度。/ Characters, not UTF-16 length.
     assert.equal(usernameProblem("𝒜".repeat(USERNAME_MAX), none), null);
     assert.deepEqual(badUsernameChars("a/b c/d#"), ["/", "#"]);
+    assert.deepEqual(badUsernameChars("ali\u3164ce\u3164"), ["U+3164"]);
 });
 
 test("a name another account has is taken, exactly (case matters, as on the server)", () => {

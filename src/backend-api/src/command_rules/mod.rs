@@ -317,9 +317,9 @@ pub fn reminder_text(rule: &Rule) -> String {
 
 fn rule_words(rule: &Rule) -> String {
     match (rule.scope(), rule.who) {
-        (Scope::Site, _) => format!("the site-wide rule `{}`", rule.pattern),
+        (Scope::Site, _) => format!("the site-wide rule {}", crate::util::in_code(&rule.pattern)),
         (Scope::Personal, Who::Me) => "their own rule".to_string(),
-        (Scope::Personal, _) => format!("{}'s rule `{}`", rule.owner_name.as_deref().unwrap_or("someone"), rule.pattern),
+        (Scope::Personal, _) => format!("{}'s rule {}", rule.owner_name.as_deref().unwrap_or("someone"), crate::util::in_code(&rule.pattern)),
     }
 }
 
@@ -350,7 +350,7 @@ fn new_event<'a>(r: &'a Requester, command: &'a str, rule: &'a Rule, approver_id
 /// 「在網頁終端機」/「經 MCP app X」。/ How the command arrived, for log lines.
 fn via_words(r: &Requester) -> String {
     match (r.source, r.client.as_deref()) {
-        (Source::Agent, Some(app)) => format!("MCP app \"{app}\" as {}", r.account),
+        (Source::Agent, Some(app)) => format!("MCP app {} as {}", crate::util::quoted(app), r.account),
         (Source::Agent, None) => format!("an MCP app as {}", r.account),
         (Source::Terminal, _) => match &r.lan_host {
             Some(h) => format!("web terminal to {h}"),
@@ -517,7 +517,7 @@ async fn finish(state: &AppState, row: &EventRow, outcome: Outcome, by: Option<(
     let words = match &outcome {
         Outcome::Approved { by } => format!("approved by {by}"),
         Outcome::Denied { by, reason } if reason.is_empty() => format!("denied by {by}"),
-        Outcome::Denied { by, reason } => format!("denied by {by}: {reason}"),
+        Outcome::Denied { by, reason } => format!("denied by {by}: {}", crate::util::quoted(reason)),
         Outcome::Cancelled { reason } => format!("cancelled ({reason})"),
         Outcome::Expired => "expired: nobody answered in time".into(),
         Outcome::Pending => "pending".into(),

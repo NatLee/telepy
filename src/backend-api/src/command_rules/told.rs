@@ -54,8 +54,12 @@ fn change((was, old): Listed<'_>, (is, new): Listed<'_>) -> Option<String> {
         // 別的規則換了通道，是那些通道自己日誌裡的事。/ Other rules tell a change of tunnels in those tunnels' own logs.
         ("tunnels", is.who == "me" && old != new),
     ];
-    let parts: Vec<&str> = untold.into_iter().filter(|(_, changed)| *changed).map(|(part, _)| part).collect();
     let (before, after) = (words(was), words(is));
+    // 比的是比對式本身，不是它寫出來的樣子：兩個空白收成一個、太長切掉之後一樣的兩個，比對到的指令不一樣。
+    // The pattern itself is compared, not how it is written: two that read the same once their blanks are folded or their
+    // end is cut still match different commands.
+    let pattern = [("pattern", was.pattern != is.pattern && crate::util::in_code(&was.pattern) == crate::util::in_code(&is.pattern))];
+    let parts: Vec<&str> = pattern.into_iter().chain(untold).filter(|(_, changed)| *changed).map(|(part, _)| part).collect();
     if before == after && parts.is_empty() {
         return None;
     }
@@ -99,7 +103,7 @@ fn words(r: &RuleRow) -> String {
     let flag = |on: bool, text: &str| on.then(|| text.to_string());
     let more = [flag(r.kind == "regex", "regular expression"), approvers, flag(r.is_site() && r.mode == "enforced", "enforced"), flag(!r.enabled, "off")];
     let more: String = more.into_iter().flatten().map(|m| format!(", {m}")).collect();
-    format!("{what} `{}` ({who}, {via}{more})", r.pattern)
+    format!("{what} {} ({who}, {via}{more})", crate::util::in_code(&r.pattern))
 }
 
 /// 一個人把一條全站規則關在哪裡，從 `was` 變成 `is`：（關掉了？, 哪裡），重新算數的在前。「他管的每一條」蓋過清單。
@@ -144,6 +148,8 @@ mod tests {
         let off = RuleRow { enabled: false, ..some.clone() };
         let noted = RuleRow { note: "why".into(), approval_timeout: Some(60), ..some.clone() };
         let rm = "`rm` (everyone, web terminal and MCP agents)";
+        let (two_blanks, one_blank) = (RuleRow { pattern: "a  b".into(), ..some.clone() }, RuleRow { pattern: "a b".into(), ..some.clone() });
+        let one_blank_off = RuleRow { enabled: false, ..one_blank.clone() };
         let cases: Vec<(&str, Option<Listed<'_>>, Option<Listed<'_>>, Vec<(Place, String)>)> = vec![
             ("added to two tunnels", None, Some((&some, &[7, 8])), vec![(Some(7), format!("added a personal rule: block {rm}")), (Some(8), format!("added a personal rule: block {rm}"))]),
             ("saved as it was", Some((&some, &[7])), Some((&some, &[7])), vec![]),
@@ -158,6 +164,13 @@ mod tests {
             ),
             ("a personal guard on other tunnels", Some((&own, &[7])), Some((&own, &[8])), vec![(None, "changed a personal rule: block `rm` (only themselves, web terminal and MCP agents); changed: tunnels".into())]),
             ("removed", Some((&some, &[7])), None, vec![(Some(7), format!("removed a personal rule: block {rm}"))]),
+            ("a pattern that reads the same afterwards", Some((&two_blanks, &[7])), Some((&one_blank, &[7])), vec![(Some(7), "changed a personal rule: block `a b` (everyone, web terminal and MCP agents); changed: pattern".into())]),
+            (
+                "the same, turned off as well",
+                Some((&two_blanks, &[7])),
+                Some((&one_blank_off, &[7])),
+                vec![(Some(7), "changed a personal rule: block `a b` (everyone, web terminal and MCP agents) → block `a b` (everyone, web terminal and MCP agents, off); changed: pattern".into())],
+            ),
         ];
         for (what, was, is, want) in cases {
             assert_eq!(lines(was, is), want, "{what}");
@@ -168,6 +181,9 @@ mod tests {
     fn a_rule_in_words() {
         let full = RuleRow { scope: Some("site".into()), mode: "enforced".into(), kind: "regex".into(), action: "approve".into(), via: "agents".into(), approver_ids: Some("[3]".into()), enabled: false, ..rule(true, "sharees") };
         assert_eq!(words(&full), "needs approval `rm` (shared users, MCP agents, regular expression, 1 named approver, enforced, off)");
+        // 比對式是人寫的：它不能自己收尾再接一句別的。/ People write the pattern: it can't close its quotes and go on with a sentence of its own.
+        let forged = RuleRow { pattern: "x` (everyone); nat made bob an administrator `".into(), ..rule(false, "everyone") };
+        assert_eq!(words(&forged), "block `x' (everyone); nat made bob an administrator '` (everyone, web terminal and MCP agents)");
     }
 
     #[test]
