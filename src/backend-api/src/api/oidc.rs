@@ -252,7 +252,7 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
     // One at a time, starting with who it is. Were the same person to sign in twice at once, both would work from the same "now", and what is on
     // record as given would no longer be what is so, and could not be taken back later. And an account switched off while this one waited is
     // seen as off.
-    let _turn = state.directory.lock().await;
+    let _turn = state.directory.take().await;
     let user = match plan(state, p, claims).await.map_err(fail)? {
         Plan::Refuse(code) => {
             tracing::warn!(provider = p.slug, code, "[OIDC] sign-in refused");
@@ -585,18 +585,14 @@ async fn carry_out(state: &AppState, p: &Provider, user: &User, sync: &SyncPlan,
     let me = [user.id];
     let mut changes = Vec::new();
     for (group, joins) in sync.join.iter().map(|id| (*id, true)).chain(sync.leave.iter().map(|id| (*id, false))) {
-        let (add, remove): (&[i64], &[i64]) = if joins { (&me, &[]) } else { (&[], &me) };
         if shared.contains(&group) {
+            let (add, remove): (&[i64], &[i64]) = if joins { (&me, &[]) } else { (&[], &me) };
             changes.push(Change::Members { group, edit: MemberEdit::Delta { add: add.iter().copied().collect(), remove: remove.iter().copied().collect() } });
             continue;
         }
-        let (added, removed) = db::features::apply_role_delta(&state.db, group, add, remove).await?.unwrap_or_default();
-        if !added.is_empty() {
-            did.joined.push(group);
-            db::oidc::record(&state.db, p.id, user.id, Target::Group(group)).await?;
-        }
-        if !removed.is_empty() {
-            did.left.push(group);
+        // 進角色和「是它給的」那筆紀錄一起成立。/ Joining a role and the record that the provider gave it hold together.
+        if db::oidc::move_in_role(&state.db, p.id, user.id, group, joins).await? {
+            if joins { &mut did.joined } else { &mut did.left }.push(group);
         }
     }
     // 管理員維護的群組：分享給它的通道立刻跟著走。/ Admin-kept groups: the tunnels shared with them follow at once.
@@ -615,9 +611,8 @@ async fn carry_out(state: &AppState, p: &Provider, user: &User, sync: &SyncPlan,
         db::oidc::forget(&state.db, p.id, user.id, *t).await?;
     }
     if sync.make_admin {
-        if db::users::set_superuser(&state.db, user.id, true).await? == RoleWrite::Changed {
+        if db::oidc::make_admin(&state.db, p.id, user.id).await? == RoleWrite::Changed {
             did.admin = Some(true);
-            db::oidc::record(&state.db, p.id, user.id, Target::Admin).await?;
         }
     } else if lose_admin {
         // 是不是最後一位，寫入的那一句說了算：計畫看過之後，別人可能也不再是管理員了。

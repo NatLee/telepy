@@ -76,10 +76,8 @@ pub struct Inner {
     pub oidc_flows: crate::oidc::flow::Flows,
     /// 公司目錄一再要求、Telepy 一再拒絕的，哪些已經說過了。/ What the company directory keeps asking for in vain: which of it was told.
     pub refusals: crate::oidc::directory::Refusals,
-    /// 公司目錄說的（推來的請求、經由它的登入）一次做一件，從看現在是什麼樣子到最後一個寫入（`scim::api::changing`、`api::oidc::sign_in`）。
-    /// What a company directory says (a request it sends, a sign-in through it) is carried out one at a time, from the first look at how things
-    /// are to the last write (`scim::api::changing`, `api::oidc::sign_in`).
-    pub directory: tokio::sync::Mutex<()>,
+    /// 公司目錄說的一次做一件（[`crate::oidc::directory::Turns`]）。/ What a company directory says is carried out one at a time.
+    pub directory: crate::oidc::directory::Turns,
     /// 區網掃描的進度 / 最近結果（每條隧道一筆）。/ LAN scan status per tunnel.
     pub lan_scans: LanScans,
     /// 區網主機的檔案 session（`lan::files`）。/ LAN host file sessions.

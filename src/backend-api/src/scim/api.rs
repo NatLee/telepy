@@ -82,7 +82,7 @@ async fn provider(state: &AppState, headers: &HeaderMap) -> Result<Provider, Sci
 /// done). When two overlap, the later one sees what the earlier one did.
 async fn changing<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<(Provider, MutexGuard<'a, ()>), ScimError> {
     let p = provider(state, headers).await?;
-    Ok((p, state.directory.lock().await))
+    Ok((p, state.directory.take().await))
 }
 
 fn body_json(body: &Bytes) -> Result<Value, ScimError> {
@@ -164,7 +164,7 @@ async fn store(state: &AppState, p: &Provider, user_id: i64, back: bool, to: imp
         note(state, p, "scim_user", format!("changed the account {}: {}", was.username, changed.join("; "))).await;
     }
     if let Some(on) = is.active {
-        switch(state, p, &was, on).await?;
+        switch(state, p, &was, on, false).await?;
     }
     Ok(true)
 }
@@ -193,12 +193,19 @@ fn changes(was: &ScimUserRow, is: &ScimUser) -> Vec<String> {
 /// 啟用或停用，跟管理員在網頁上做的同一條路。最後一位管理員不停用：目錄每隔幾分鐘會再要求一次，所以只說第一次。
 /// Switches the account on or off, the way an administrator does it on the web. The last administrator is never switched off: the
 /// directory asks again every few minutes, so only the first time is told.
-async fn switch(state: &AppState, p: &Provider, who: &ScimUserRow, on: bool) -> Result<(), ScimError> {
+///
+/// `who` 是先前讀的，管理員可能剛在網頁上改過。提供者同樣的話每隔幾分鐘就再說一次，所以平常照 `who` 說的省掉不必要的那一次（那一次要過存取的
+/// 閘門、掃一遍通道 token），錯過了下一次同步就補上。`last_word` = 它不會再說了（DELETE）：這時由寫入的那一句決定，本來就那樣的話寫入自己什麼也不做。
+/// `who` was read earlier, and an administrator may just have changed it on the web. A provider says the same thing again every few
+/// minutes, so as a rule what `who` says saves the call that is not needed (it goes through the access gate and sweeps the tunnel
+/// tokens), and one that was missed is made up for at the next sync. `last_word` = it won't say it again (DELETE): then the write
+/// itself decides, and does nothing by itself when the account is so already.
+async fn switch(state: &AppState, p: &Provider, who: &ScimUserRow, on: bool, last_word: bool) -> Result<(), ScimError> {
     let by = Actor::directory(&p.name);
     let mut refused = false;
-    if on && !who.is_active {
+    if on && (last_word || !who.is_active) {
         crate::access_recheck::enable(state, by, who.user_id).await.map_err(broken)?;
-    } else if !on && who.is_active {
+    } else if !on && (last_word || who.is_active) {
         match crate::access_recheck::disable(state, by, who.user_id).await {
             Err(Stopped::Unfit(Unfit::LastAdministrator)) => refused = true,
             done => drop(done.map_err(broken)?),
@@ -313,11 +320,10 @@ async fn create_user(State(state): State<AppState>, headers: HeaderMap, body: By
             let hash = crate::auth::password::unusable_password();
             let email = u.email.clone().unwrap_or_default();
             let on = u.active != Some(false);
-            let created = db::users::create_as(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: &u.given_name, last_name: &u.family_name }, on)
+            let created = db::scim::create_user(&state.db, p.id, NewUser { username: &username, password_hash: &hash, email: &email, first_name: &u.given_name, last_name: &u.family_name }, on, &u)
                 .await
                 .map_err(|e| if crate::error::is_unique_violation(&e) { ScimError::new(409, Some("uniqueness"), "That username was just taken.") } else { internal(e) })?;
             note(&state, &p, "scim_user", format!("created the account {username}{}", if on { "" } else { ", disabled" })).await;
-            db::scim::add_user(&state.db, p.id, created.id, &u).await.map_err(internal)?;
             state.webhooks.emit(
                 crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": username, "via": "scim", "provider": p.name })).link("/tunnels/admin/users"),
             );
@@ -345,7 +351,7 @@ async fn patch_user(State(state): State<AppState>, headers: HeaderMap, Path(id):
 async fn delete_user(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Res {
     let (p, _turn) = changing(&state, &headers).await?;
     let r = managed(&state, &p, id_of(&id)?).await?;
-    switch(&state, &p, &r, false).await?;
+    switch(&state, &p, &r, false, true).await?;
     if db::scim::stop_managing(&state.db, p.id, r.user_id).await.map_err(internal)? {
         note(&state, &p, "scim_user", format!("stopped managing the account {} (it stays)", r.username)).await;
         // 之後它再接回來、又要求停用，是新的一次。/ Should it take the account back and ask again, that is a new time.
@@ -497,15 +503,9 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, body: B
     }
     let description = format!("Managed by {} (SCIM)", p.name);
     let members: Vec<i64> = its_accounts(&state, &p).await?.intersection(&g.members).copied().collect();
-    let id = if role {
-        db::features::create_group(&state.db, &g.display_name, &description, &members).await
-    } else {
-        db::features::create_share_group(&state.db, &g.display_name, &description, &members).await
-    }
-    .map_err(internal)?;
+    let id = db::scim::create_group(&state.db, p.id, role, &g.display_name, &description, &members, g.external_id.as_deref()).await.map_err(internal)?;
     let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await) };
     written(&state, &p, role, Some(format!("created the {} {}{with}", noun(role), quoted(&g.display_name)))).await;
-    db::scim::insert_group(&state.db, p.id, id, g.external_id.as_deref()).await.map_err(internal)?;
     let row = managed_group(&state, &p, id).await?;
     let members = managed_members(&state, &p, id).await?;
     Ok(scim_response(StatusCode::CREATED, group_json(&base(&state, &headers), &row, Some(&members))))

@@ -43,7 +43,19 @@ pub async fn user(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<Optio
 }
 
 /// 提供者剛建好的帳號：從此歸它管。/ An account the provider just made: it manages it from now on.
-pub async fn add_user(db: &Db, provider_id: i64, user_id: i64, u: &ScimUser) -> sqlx::Result<()> {
+/// 建一個帳號，從第一刻起就歸這個提供者管：帳號和「它管的」那一列是同一個交易。帳號建了、那一列沒寫成的話，帳號在卻不歸它管，它之後每次
+/// 再送都是 409，永遠認不回來。
+/// Makes an account that is the provider's from its first moment: the account and the row that says so are one transaction. An account
+/// made without that row exists and is not the provider's, which then hears 409 every time it sends it again, for ever.
+pub async fn create_user(db: &Db, provider_id: i64, new: super::users::NewUser<'_>, active: bool, u: &ScimUser) -> sqlx::Result<super::users::User> {
+    let mut tx = db.begin_write().await?;
+    let (id, _) = super::users::insert(&mut tx, &new, active).await?;
+    add_user(&mut tx, provider_id, id, u).await?;
+    tx.commit().await?;
+    super::users::by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+async fn add_user(c: &mut sqlx::SqliteConnection, provider_id: i64, user_id: i64, u: &ScimUser) -> sqlx::Result<()> {
     let now = now_db();
     sqlx::query(&format!("INSERT INTO {USER} (provider_id, user_id, user_name, external_id, display_name, deleted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)"))
         .bind(provider_id)
@@ -53,7 +65,7 @@ pub async fn add_user(db: &Db, provider_id: i64, user_id: i64, u: &ScimUser) -> 
         .bind(&u.display_name)
         .bind(&now)
         .bind(&now)
-        .execute(&db.write)
+        .execute(c)
         .await?;
     Ok(())
 }
@@ -194,17 +206,23 @@ pub async fn group(db: &Db, provider_id: i64, group_id: i64) -> sqlx::Result<Opt
         .await
 }
 
-pub async fn insert_group(db: &Db, provider_id: i64, group_id: i64, external_id: Option<&str>) -> sqlx::Result<()> {
+/// 建一個角色（`role`）或管理員維護的群組，連同成員，從第一刻起就是這個提供者推來的：同一個交易，理由同 [`create_user`]。
+/// Makes a role (`role`) or an admin-kept group with its members, pushed by the provider from its first moment: one transaction, for
+/// the reason [`create_user`] gives.
+pub async fn create_group(db: &Db, provider_id: i64, role: bool, name: &str, description: &str, members: &[i64], external_id: Option<&str>) -> sqlx::Result<i64> {
+    let mut tx = db.begin_write().await?;
+    let id = if role { super::features::create_group_on(&mut tx, name, description, members).await? } else { super::features::create_share_group_on(&mut tx, name, description, members).await? };
     let now = now_db();
     sqlx::query(&format!("INSERT INTO {GROUP} (provider_id, group_id, external_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(provider_id)
-        .bind(group_id)
+        .bind(id)
         .bind(external_id)
         .bind(&now)
         .bind(&now)
-        .execute(&db.write)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await?;
+    Ok(id)
 }
 
 pub async fn touch_group(db: &Db, provider_id: i64, group_id: i64, external_id: Option<&str>) -> sqlx::Result<()> {
