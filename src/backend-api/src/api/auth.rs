@@ -625,11 +625,22 @@ async fn google_admitted(state: &AppState, claims: &GoogleClaims) -> ApiResult<S
     Ok(email)
 }
 
+/// Google 帳號在 Telepy 的帳號名稱：email 的 @ 前面，照帳號名稱唯一的那條規則（`clean_username`）。@ 前面可以有 `'`、`` ` ``、`|`
+/// 這些，照抄的話就進了名稱。一個字都留不下來的（幾乎不會有），拿整個 email 來做。
+/// A Google account's Telepy user name: the part of its email before the @, by the one rule user names have
+/// (`clean_username`). That part may hold `'`, `` ` ``, `|` and the like, which would otherwise end up in the name. One that
+/// leaves nothing (hardly ever) is made from the whole address.
+pub(crate) fn google_account_name(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or_default();
+    crate::oidc::clean_username(local).or_else(|| crate::oidc::clean_username(email)).unwrap_or_default()
+}
+
 /// id_token 驗過之後：網域白名單 → 找 / 建帳號 → 檢查 → 發 token 或 2FA 挑戰。拆出來以便直接測試各種錯誤。
 /// After the id_token is verified: domain allow-list, find or create the account, checks, tokens or a 2FA challenge.
 pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &ClientMeta) -> ApiResult<Value> {
     let email = google_admitted(state, &claims).await?;
-    let account = email.split('@').next().unwrap_or_default();
+    let account = google_account_name(&email);
+    let account = account.as_str();
     let first_name = claims.given_name.clone().unwrap_or_default();
     let last_name = claims.family_name.clone().unwrap_or_default();
 

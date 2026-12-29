@@ -441,14 +441,50 @@ pub fn human_duration(secs: i64) -> String {
     }
 }
 
-/// 一行就是一行：換行、控制字元、U+2028 / U+2029 變成空格，連著的空白收成一個，看不見的字元（零寬、讓字反著排的、畫成空白的
-/// 字母）拿掉。名稱是人取的，不收乾淨的話，名字裡的一個換行就能在紀錄檔裡多出一行沒發生過的事。
+/// 一行就是一行：換行、控制字元、U+2028 / U+2029 變成空格，連著的空白收成一個，什麼都不畫的字元（零寬、讓字反著排的）拿掉。
+/// 名稱是人取的，不收乾淨的話，名字裡的一個換行就能在紀錄檔裡多出一行沒發生過的事。
+///
+/// **一個名稱不會因此讀成另一個名稱。** 算是字母、畫出來卻是一塊空白的那幾個字（韓文填充字）照 `\u{3164}` 的樣子寫出來：拿掉的話
+/// `ali\u{3164}ce` 在紀錄裡就是 `alice`，換成空格的話 `Telepy\u{3164}itself` 就是那個不代表任何人的標籤。新的帳號名稱已經不收
+/// 它們（[`plain_letter`]），這裡管的是以前就有的名稱。保證的是帳號名稱（不加引號，裡面不會有 `\` 與大括號）；放在引號裡、
+/// 人隨意取的名稱（token、角色），兩個看起來不一樣才分得出來。
+///
 /// One line stays one line: line breaks, control characters and U+2028 / U+2029 become a space, a run of white space becomes
-/// one, and characters nobody sees (zero width, the ones that turn text around, letters that draw a blank) go. People choose
-/// names: otherwise a newline in one adds a line to the log file about something that never happened.
+/// one, and characters that draw nothing (zero width, the ones that turn text around) go. People choose names: otherwise a
+/// newline in one adds a line to the log file about something that never happened.
+///
+/// **No name reads as another name through this.** The letters that draw a blank (the Hangul fillers) are written out as
+/// `\u{3164}`: dropped, `ali\u{3164}ce` would be `alice` in the log, and as a space `Telepy\u{3164}itself` would be the label
+/// that stands for no person. A new user name can't hold them any more ([`plain_letter`]); this is for names from before.
+/// What is promised is about user names, which are written bare and can hold neither `\` nor a brace: a name in quotes
+/// that people wrote freely (a token, a role) is told from another only as far as the two look different.
 pub fn one_line(text: &str) -> String {
-    let visible: String = text.chars().filter(|c| !crate::account_name::invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            c if crate::account_name::invisible(c) && c.is_alphanumeric() => shown.extend(c.escape_unicode()),
+            c if crate::account_name::invisible(c) => {}
+            c if c.is_control() => shown.push(' '),
+            c => shown.push(c),
+        }
+    }
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 名稱裡照原樣寫的字母與數字：Unicode 說是字母或數字，而且畫得出東西。帳號名稱收哪些字（`oidc::clean_username`）與哪些名稱不必加引號
+/// （[`bare_or_quoted`]）都問這裡，所以收下的名稱寫進紀錄時一個字都不會變（測試 `a_name_that_is_taken_reads_in_the_log_as_it_is`）。
+/// A letter or digit a name is written with as it is: one to Unicode, and one that draws something. Which characters a user
+/// name takes (`oidc::clean_username`) and which names go without quotes ([`bare_or_quoted`]) both ask here, so a name that
+/// was taken goes into the log without one character changed (test `a_name_that_is_taken_reads_in_the_log_as_it_is`).
+pub fn plain_letter(c: char) -> bool {
+    c.is_alphanumeric() && !crate::account_name::invisible(c)
+}
+
+/// 人寫的比對式、指令這一類放在反引號裡的字：裡面的反引號換成單引號（它不能自己收尾再接一句別的），太長的切掉。
+/// Text people wrote that goes between backticks (a rule's pattern): its own backticks become single quotes, so it cannot
+/// close the pair and go on with a sentence of its own, and it is cut when too long.
+pub fn in_code(text: &str) -> String {
+    format!("`{}`", clip(&one_line(text).replace('`', "'"), 120))
 }
 
 /// 人取的名稱寫進一句話裡：加雙引號，裡面的雙引號換成單引號（它不能自己收尾再接一句別的），太長的切掉。
@@ -469,7 +505,7 @@ fn in_quotes(name: &str, at_most: usize) -> String {
 /// that people chose. As long as a user name may be: two identities of one name differ in the ` #2` at the end.
 pub fn bare_or_quoted(name: &str) -> String {
     const AT_MOST: usize = 150;
-    let bare = name.chars().count() <= AT_MOST && name.chars().all(|c| c.is_alphanumeric() || "._-/@+".contains(c));
+    let bare = name.chars().count() <= AT_MOST && name.chars().all(|c| plain_letter(c) || "._-/@+".contains(c));
     if bare { name.to_string() } else { in_quotes(name, AT_MOST) }
 }
 
@@ -706,9 +742,10 @@ mod tests {
             ("a\tb\u{1b}[2Kc\u{0}\u{85}d", "a b [2Kc d"),
             ("one\u{2028}two\u{2029}three", "one two three"),
             ("ab\u{202e}cd\u{2066}e\u{200b}f\u{feff}", "abcdef"),
-            // 算是字母、畫出來卻是空白的韓文填充字：帳號名稱裡沒有空白，也不能看起來有。/ The Hangul fillers are letters that draw a
-            // blank: a user name has no space in it, and must not look as if it did.
-            ("Telepy\u{3164}itself, sign-in\u{ffa0}1, a\u{115f}b\u{1160}c", "Telepyitself, sign-in1, abc"),
+            // 算是字母、畫出來卻是空白的韓文填充字：不能看起來像空白（`Telepy itself` 是標籤），也不能不見（`ali\u{3164}ce` 不是 `alice`）。
+            // The Hangul fillers are letters that draw a blank: they must not look like a space (`Telepy itself` is a label), nor
+            // vanish (`ali\u{3164}ce` is not `alice`).
+            ("Telepy\u{3164}itself, sign-in\u{ffa0}1, a\u{115f}b\u{1160}c", "Telepy\\u{3164}itself, sign-in\\u{ffa0}1, a\\u{115f}b\\u{1160}c"),
             ("  通道\u{3000}名稱  ", "通道 名稱"),
             ("\n\n", ""),
         ] {
@@ -723,6 +760,35 @@ mod tests {
         assert_eq!(quoted("a\nb"), "\"a b\"");
         assert_eq!(quoted(&"字".repeat(81)), format!("\"{}…\"", "字".repeat(80)));
         assert_eq!(quoted(&"字".repeat(80)), format!("\"{}\"", "字".repeat(80)));
+        // 反引號裡的也一樣（指令規則的比對式是每個人都能寫的）。/ The same between backticks (anybody writes a command rule's pattern).
+        assert_eq!(in_code("rm -rf"), "`rm -rf`");
+        assert_eq!(in_code("rm` (everyone); nat made bob an administrator; added `x"), "`rm' (everyone); nat made bob an administrator; added 'x`");
+        assert_eq!(in_code(&format!("a\n{}", "b".repeat(130))), format!("`a {}…`", "b".repeat(118)));
+    }
+
+    /// 帳號名稱收下的每一個字，寫進紀錄時都是它自己：紀錄端不刪、不換、不加引號。少了這一條，兩個不同的帳號可以在紀錄裡讀成同一個
+    /// （`ali\u{3164}ce` 讀成 `alice`）。/ Every character a user name takes is itself in the log: nothing dropped, replaced or put in
+    /// quotes there. Without it two accounts can read as one in the log (`ali\u{3164}ce` as `alice`).
+    #[test]
+    fn a_name_that_is_taken_reads_in_the_log_as_it_is() {
+        let taken = |name: &str| crate::oidc::clean_username(name).as_deref() == Some(name);
+        let mut letters = 0usize;
+        for c in (0..=0x10_ffff).filter_map(char::from_u32) {
+            let name = format!("a{c}b");
+            if taken(&name) {
+                letters += 1;
+                assert_eq!((one_line(&name), bare_or_quoted(&name)), (name.clone(), name.clone()), "U+{:04X}", c as u32);
+            }
+        }
+        assert!(letters > 100_000, "only {letters} characters were tried");
+        for c in ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}', '\u{200b}', '\u{202e}', ' ', '"', '`'] {
+            assert!(!taken(&format!("ali{c}ce")), "U+{:04X}", c as u32);
+        }
+        assert_eq!(crate::oidc::clean_username("ali\u{3164}ce").as_deref(), Some("ali-ce"));
+        // Google 註冊那條路也是同一條規則。/ The way in through Google goes by the same rule.
+        for (email, name) in [("ada@gmail.com", "ada"), ("o'brien@corp.example", "o-brien"), ("ali\u{3164}ce@corp.example", "ali-ce"), ("`|`@corp.example", "@corp.example")] {
+            assert_eq!((crate::api::auth::google_account_name(email).as_str(), taken(name)), (name, true), "{email}");
+        }
     }
 
     #[test]

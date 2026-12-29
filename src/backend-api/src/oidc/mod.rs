@@ -228,10 +228,13 @@ impl UsernameFrom {
     }
 }
 
-/// Telepy 使用者名稱只收 Django 那套字元（字母、數字、`.@+-_`），其他換成 `-`，最長 150。
-/// A Telepy username keeps Django's characters (letters, digits, `.@+-_`); others become `-`; at most 150.
+/// Telepy 使用者名稱只收 Django 那套字元（字母、數字、`.@+-_`），其他換成 `-`，最長 150。字母要畫得出東西（`util::plain_letter`）：
+/// 畫成空白的那幾個「字母」寫進紀錄會讓一個名稱讀成另一個。建立帳號的每條路（註冊、管理員、指令、SSO、SCIM）都只問這裡。
+/// A Telepy username keeps Django's characters (letters, digits, `.@+-_`); others become `-`; at most 150. A letter has to
+/// draw something (`util::plain_letter`): the few "letters" that draw a blank would make one name read as another in the
+/// log. Every way an account is made (sign-up, an administrator, the command, SSO, SCIM) asks only here.
 pub fn clean_username(raw: &str) -> Option<String> {
-    let s: String = raw.trim().chars().map(|c| if c.is_alphanumeric() || ".@+-_".contains(c) { c } else { '-' }).collect();
+    let s: String = raw.trim().chars().map(|c| if crate::util::plain_letter(c) || ".@+-_".contains(c) { c } else { '-' }).collect();
     let s = s.trim_matches('-').chars().take(150).collect::<String>();
     (!s.is_empty()).then_some(s)
 }
