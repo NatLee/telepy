@@ -25,14 +25,19 @@ export const USERNAME_MAX = 150;
 
 export type UsernameProblem = "empty" | "space" | "chars" | "dash" | "too_long" | "taken";
 
-const NAME_CHAR = /^[\p{Alphabetic}\p{N}.@+\-_]$/u;
+// 韓文填充字算是字母，畫出來卻是一塊空白：後端不收（`util::plain_letter`）。
+// The Hangul fillers are letters that draw a blank: the backend refuses them (`util::plain_letter`).
+const BLANK = /^[\u115F\u1160\u3164\uFFA0]$/u;
+const NAME_CHAR = /^(?![\u115F\u1160\u3164\uFFA0])[\p{Alphabetic}\p{N}.@+\-_]$/u;
 const SPACE = /\p{White_Space}/u;
 
 /** 名稱裡不能用的字（空白另外說；不重複，照出現順序）。/ Refused characters (whitespace aside), distinct, in order. */
 export function badUsernameChars(name: string): string[] {
     const out: string[] = [];
     for (const c of Array.from(trimLikeRust(name))) {
-        if (!NAME_CHAR.test(c) && !SPACE.test(c) && !out.includes(c)) out.push(c);
+        // 畫成空白的字寫成它的編號，不然訊息裡什麼都看不到。/ One that draws a blank is named by its number, or the message would show nothing.
+        const shown = BLANK.test(c) ? `U+${c.codePointAt(0)?.toString(16).toUpperCase()}` : c;
+        if (!NAME_CHAR.test(c) && !SPACE.test(c) && !out.includes(shown)) out.push(shown);
     }
     return out;
 }

@@ -671,7 +671,7 @@ async fn log_off(state: &AppState, me: &User, r: &RuleRow, reach: &Reach, was: &
             None => "every tunnel they own or administer",
             Some(id) => reach.names.get(&id).map_or("a tunnel", String::as_str),
         };
-        log_at(state, place, format!("{} turned {} the site-wide rule `{}` on {where_}", me.username, if off { "off" } else { "back on" }, r.pattern)).await;
+        log_at(state, place, format!("{} turned {} the site-wide rule {} on {where_}", me.username, if off { "off" } else { "back on" }, crate::util::in_code(&r.pattern))).await;
     }
 }
 
