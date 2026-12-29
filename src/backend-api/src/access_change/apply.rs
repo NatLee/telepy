@@ -102,6 +102,8 @@ pub enum Unfit {
     NameTaken,
     /// 申請已經有人決定了（寫的時候才看得到）。/ Somebody else decided the request (only seen when writing).
     NotWaiting,
+    /// 要停用的是最後一位啟用中的管理員（寫的時候才看得到）。/ The one to be switched off is the last administrator whose account is on (only seen when writing).
+    LastAdministrator,
 }
 
 /// 還沒寫進資料庫的群組分享從這裡編號：排在每一筆舊的後面，寫進去之後也是（給得一樣多時，算最早的那一筆給的）。

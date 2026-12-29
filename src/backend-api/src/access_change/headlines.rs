@@ -7,7 +7,7 @@ use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::words;
 use super::world::{Group, World};
-use crate::util::{quoted, utc_minutes};
+use crate::util::{listed_whole, quoted, utc_minutes};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Headline {
@@ -109,7 +109,7 @@ impl Say<'_> {
         let of = |w: &'_ World| w.groups.get(&group).map_or_else(|| none.clone(), |g| g.members.clone());
         let (was, is) = (of(self.before), of(self.after));
         let Some(g) = self.group(group) else { return Vec::new() };
-        let names = |of: Vec<&i64>| of.into_iter().map(|p| self.after.name(*p)).collect::<Vec<_>>().join(", ");
+        let names = |of: Vec<&i64>| listed_whole(&of.into_iter().map(|p| self.after.name(*p)).collect::<Vec<_>>());
         if let Some(maker) = g.maker {
             let me = self.by.person.as_ref().filter(|(me, _)| was.contains(me) && !is.contains(me));
             let shared = self.before.shares.values().filter(|s| s.group == group && me.is_some());

@@ -106,7 +106,7 @@ pub async fn insert_batch(db: &Db, calls: &[NewCall]) -> sqlx::Result<i64> {
     if calls.is_empty() {
         return Ok(0);
     }
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     // SQLite 一個語句最多 32766 個參數；一批 ≤ 500 列 × 14 欄沒問題。/ Well under SQLite's parameter limit.
     for chunk in calls.chunks(500) {
         let mut q: QueryBuilder<Sqlite> =

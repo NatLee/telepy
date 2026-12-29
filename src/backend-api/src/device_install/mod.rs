@@ -1218,7 +1218,7 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
     let base = |state: &'static str| CarrierResult { kind: probe.kind, file: Some(probe.file.clone()).filter(|f| !f.is_empty()), version: probe.version.clone(), ..CarrierResult::new(state) };
     let target = crate::carriers::target_for(&probe.os, &probe.machine);
     let cached = match (probe.kind, target) {
-        (Some(carrier::Kind::Binary), Some(t)) => state.carriers.get(t).await.ok(),
+        (Some(carrier::Kind::Binary), Some(t)) => crate::carriers::for_a_device(state, t, "to update the one on a device").await.ok(),
         _ => None,
     };
     let python_sha = crate::carriers::sha256_hex(crate::api::join::WS_CLIENT.as_bytes());

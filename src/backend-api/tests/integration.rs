@@ -36,6 +36,7 @@ mod desktop_api;
 mod device_install;
 mod device_keys;
 mod device_pool;
+mod directory_log;
 mod doctor;
 mod features;
 mod file_transfers;

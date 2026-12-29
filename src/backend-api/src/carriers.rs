@@ -37,8 +37,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::Digest;
 
+use crate::access_change::Actor;
 use crate::config::Config;
 use crate::state::AppState;
+use crate::util::{origins_only, replace_files};
 
 pub const RELEASES: &str = "https://github.com/NatLee/telepy/releases";
 /// 抓失敗後多久不再試。/ How long a failed fetch is remembered.
@@ -138,12 +140,13 @@ impl Run {
     pub fn ok(&self) -> bool {
         self.error.is_none() && self.failed.is_empty()
     }
-    /// 一句話的失敗原因。/ The failure in one line.
+    /// 一句話的失敗原因，網址只到主機：這一句會進稽核日誌、通知和 webhook。完整的在 `error` / `failed`，面板上看得到。
+    /// The failure in one line, its addresses up to their host: this one goes to the audit log, the notices and the webhooks. `error` / `failed` hold
+    /// the whole of it, for the panel.
     pub fn failure(&self) -> Option<String> {
-        if let Some(e) = &self.error {
-            return Some(e.clone());
-        }
-        (!self.failed.is_empty()).then(|| self.failed.iter().map(|(t, e)| format!("{t}: {e}")).collect::<Vec<_>>().join("; "))
+        let each = || self.failed.iter().map(|(t, e)| format!("{t}: {e}")).collect::<Vec<_>>().join("; ");
+        let whole = self.error.clone().or_else(|| (!self.failed.is_empty()).then(each));
+        whole.map(|text| origins_only(&text))
     }
 }
 
@@ -500,13 +503,13 @@ impl Carriers {
         TARGETS.iter().map(|t| t.name).filter(|t| self.cached(t).is_some()).collect()
     }
 
-    /// 快取裡的，不然就去抓。/ The cached binary, else fetched.
-    pub async fn get(&self, target: &str) -> Result<Cached> {
+    /// 快取裡的，不然就去抓；`true` = 是這一次抓來的。/ The cached binary, else fetched; `true` = fetched by this very call.
+    async fn get(&self, target: &str) -> Result<(Cached, bool)> {
         if !is_target(target) {
             bail!("no carrier is built for {target}");
         }
         if let Some(c) = self.cached(target) {
-            return Ok(c);
+            return Ok((c, false));
         }
         if let Some((at, why)) = self.failures.locked().get(target).cloned() {
             if at.elapsed() < RETRY_AFTER {
@@ -516,12 +519,12 @@ impl Carriers {
         let lock = self.locks.locked().entry(target.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
         let _held = lock.lock().await;
         if let Some(c) = self.cached(target) {
-            return Ok(c);
+            return Ok((c, false));
         }
         match self.fetch(target).await {
             Ok(c) => {
                 self.failures.locked().remove(target);
-                Ok(c)
+                Ok((c, true))
             }
             Err(e) => {
                 let why = format!("cannot fetch the carrier for {target} from {}: {e:#}", self.releases);
@@ -537,7 +540,8 @@ impl Carriers {
         let url = format!("{}/latest", self.releases);
         let r = self.no_redirect.get(&url).send().await.with_context(|| format!("GET {url}"))?;
         let loc = r.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).ok_or_else(|| anyhow::anyhow!("{url} did not redirect to a release"))?;
-        tag_from_location(loc).ok_or_else(|| anyhow::anyhow!("{url} redirected somewhere unexpected: {loc}"))
+        // 相對的轉址也寫成完整的網址，日誌才切得到主機。/ A relative one is written as a whole address too, or the log could not cut it at the host.
+        tag_from_location(loc).ok_or_else(|| anyhow::anyhow!("{url} redirected somewhere unexpected: {}", r.url().join(loc).map_or_else(|e| e.to_string(), String::from)))
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>> {
@@ -594,27 +598,35 @@ impl Carriers {
             bail!("the carrier in the archive is larger than {} MB", MAX_BINARY / 1024 / 1024);
         }
         let sha = sha256_hex(&bin);
-        let dir = self.dir.join(target);
-        std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-        let path = self.binary_path(target);
-        let tmp = dir.join(".telepy-carrier.tmp");
-        std::fs::write(&tmp, &bin).with_context(|| format!("cannot write {}", tmp.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-        }
-        std::fs::rename(&tmp, &path).with_context(|| format!("cannot move {} into place", tmp.display()))?;
-        std::fs::write(dir.join("sha256"), format!("{sha} {tag}\n")).with_context(|| "cannot write the checksum file")?;
+        replace_files(&self.dir.join(target), &[(binary_name(target), &bin, Some(0o755)), ("sha256", format!("{sha} {tag}\n").as_bytes(), None)])?;
         tracing::info!(target, tag, size = bin.len(), signer, "device carrier fetched");
-        Ok(Cached { path, sha256: sha, size: bin.len() as u64, version: Some(tag.to_string()), fetched_at: Some(Utc::now()) })
+        Ok(Cached { path: self.binary_path(target), sha256: sha, size: bin.len() as u64, version: Some(tag.to_string()), fetched_at: Some(Utc::now()) })
     }
 
     /// 全部平台更新到最新版（`telepy-server fetch-carriers`）：沒有的抓、舊的與手動放的換掉。/ Every platform to the latest release.
     pub async fn prefetch(&self) -> Run {
         self.failures.locked().clear();
-        self.update(None, Trigger::Manual, None).await
+        let run = self.update(None, Trigger::Manual, None).await;
+        Run { by: Some(Actor::console().to_string()), ..run }
     }
+}
+
+/// 裝置要這個平台的載體：快取裡的，不然現在去抓，稽核日誌說抓了哪一個、哪一版（`why` = 為了什麼）。在自己的 task 裡跑：裝置中途斷線（請求被取消）
+/// 時下載照樣做完、照樣記下。抓不到的原因會回給沒登入的裝置，所以網址只到主機。
+/// A device needs this platform's carrier: the cached one, else fetched now, and the audit log says which one and which version (`why` = what for).
+/// In a task of its own, so a device that hangs up (which cancels the request) still leaves a finished download and its line. Why it can't be had
+/// is answered to a device that never signed in, so its addresses stop at the host.
+pub async fn for_a_device(state: &AppState, target: &str, why: &'static str) -> Result<Cached> {
+    let (state, target) = (state.clone(), target.to_string());
+    let got = tokio::spawn(async move {
+        let (cached, fetched) = state.carriers.get(&target).await.map_err(|e| anyhow::anyhow!("{}", origins_only(&format!("{e:#}"))))?;
+        if fetched {
+            let what = format!("{} downloaded the device carrier for {target} ({}): {why}", Actor::time(), cached.version.as_deref().unwrap_or("?"));
+            state.gateway.event("carriers_updated", None, None, None, what).await;
+        }
+        Ok(cached)
+    });
+    got.await.context("the download stopped")?
 }
 
 /// 背景：啟動兩分鐘後第一次看，之後每小時醒一次，到期才真的去問。/ Background: first look after two minutes, then hourly.
@@ -672,24 +684,33 @@ pub async fn auto_update_once(state: &AppState) -> Option<Run> {
     Some(run)
 }
 
-/// 把一次更新的結果告訴大家：稽核事件、每個管理員的站內提示（按的人除外）、全站 webhook。手動更新的失敗只記事件
-/// （按的人在面板上就看得到）。/ Announce a run: an audit event, an in-app notice to every admin but the one who
-/// clicked, the site-wide webhooks. A manual run's failure is only an event (whoever clicked sees it on the panel).
-pub async fn announce(state: &AppState, run: &Run) {
-    let tag = run.tag.clone().unwrap_or_default();
+/// 一次更新在稽核日誌裡的那幾行（什麼都沒換、也沒失敗就沒有）。/ What an update leaves in the audit log (nothing replaced and nothing failed: no line).
+pub fn lines(run: &Run) -> Vec<(&'static str, String)> {
     let who = match &run.by {
         Some(b) => format!("by {b}"),
         None => "automatically".to_string(),
     };
-    let targets: Vec<String> = run.updated.iter().map(|u| u.target.clone()).collect();
+    let mut out = Vec::new();
     if !run.updated.is_empty() {
         let list = run.updated.iter().map(|u| format!("{} ({})", u.target, u.from.as_deref().unwrap_or(if u.was == "manual" { "hand-placed" } else { "new" }))).collect::<Vec<_>>().join(", ");
-        state.gateway.event("carriers_updated", None, None, None, format!("device carriers updated to {tag} {who}: {list}")).await;
+        out.push(("carriers_updated", format!("device carriers updated to {} {who}: {list}", run.tag.as_deref().unwrap_or_default())));
     }
+    if let Some(why) = run.failure() {
+        out.push(("carriers_update_failed", format!("device carrier update {who} failed: {why}")));
+    }
+    out
+}
+
+/// 把一次更新的結果告訴大家：稽核事件、每個管理員的站內提示（按的人除外）、全站 webhook。手動更新的失敗只記事件
+/// （按的人在面板上就看得到）。/ Announce a run: an audit event, an in-app notice to every admin but the one who
+/// clicked, the site-wide webhooks. A manual run's failure is only an event (whoever clicked sees it on the panel).
+pub async fn announce(state: &AppState, run: &Run) {
+    for (kind, what) in lines(run) {
+        state.gateway.event(kind, None, None, None, what).await;
+    }
+    let tag = run.tag.clone().unwrap_or_default();
+    let targets: Vec<String> = run.updated.iter().map(|u| u.target.clone()).collect();
     let failure = run.failure();
-    if let Some(why) = &failure {
-        state.gateway.event("carriers_update_failed", None, None, None, format!("device carrier update {who} failed: {why}")).await;
-    }
     let notify_failure = failure.is_some() && run.trigger == Trigger::Auto;
     if run.updated.is_empty() && !notify_failure {
         return;
@@ -867,7 +888,8 @@ mod tests {
         config.carrier_dir = dir.path().join("a");
         config.releases_url = fake_release(files(Some(sign(&key)))).await;
         let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted.clone()).unwrap();
-        let got = c.get(target).await.unwrap();
+        let (got, fetched) = c.get(target).await.unwrap();
+        assert!(fetched && !c.get(target).await.unwrap().1, "the first call fetched it, the next one had it");
         assert_eq!((got.size as usize, got.version.as_deref()), (bin.len(), Some("vtest")));
         assert_eq!(std::fs::read(&got.path).unwrap(), bin);
         assert_eq!(c.cached(target).map(|x| x.sha256), Some(sha256_hex(bin)));
@@ -966,6 +988,37 @@ mod tests {
         assert!(held.is_some() && off.begin().is_none(), "one update at a time");
     }
 
+    /// 載體和它的 `sha256` 一定對得上：裝置拿這個雜湊比對，對不上的它不收，而伺服器以為自己有的已經是新的。這裡的 `sha256` 是唯讀的。
+    /// A carrier always matches its `sha256`: a device compares the two and refuses what doesn't match, while the server believes it has the
+    /// new one. Here the `sha256` is read-only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_carrier_and_its_checksum_are_replaced_together() {
+        use crate::release_key::NAMESPACE;
+        use crate::ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
+        use std::os::unix::fs::PermissionsExt;
+        let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap();
+        let target = "x86_64-unknown-linux-musl";
+        let archive = targz(b"new");
+        let sums = format!("{}  {}\n", sha256_hex(&archive), archive_name(target));
+        let sig = key.sign(NAMESPACE, HashAlg::Sha512, sums.as_bytes()).unwrap().to_pem(LineEnding::LF).unwrap().into_bytes();
+        let files = HashMap::from([(archive_name(target), archive), ("SHA256SUMS.sig".to_string(), sig), ("SHA256SUMS".to_string(), sums.into_bytes())]);
+        let made = tempfile::tempdir().unwrap();
+        let mut config = Config::from_env();
+        config.carrier_dir = made.path().to_path_buf();
+        config.releases_url = fake_release_tag("v9.9.9", files).await;
+        let dir = made.path().join(target);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("telepy-carrier"), b"old").unwrap();
+        std::fs::write(dir.join("sha256"), format!("{} v0.0.1\n", sha256_hex(b"old"))).unwrap();
+        std::fs::set_permissions(dir.join("sha256"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        let c = Carriers::with_keys(&config, reqwest::Client::new(), vec![key.public_key().clone()]).unwrap();
+        let run = c.update(Some(&[target]), Trigger::Manual, None).await;
+        let now = c.cached(target).unwrap();
+        assert_eq!(now.sha256, sha256_hex(&std::fs::read(&now.path).unwrap()), "{run:?}");
+        assert_eq!((run.ok(), now.version.as_deref()), (true, Some("v9.9.9")), "{run:?}");
+    }
+
     #[tokio::test]
     async fn the_cache_serves_files_placed_by_hand_and_refuses_unknown_targets() {
         let dir = tempfile::tempdir().unwrap();
@@ -977,7 +1030,7 @@ mod tests {
         let t = "aarch64-unknown-linux-musl";
         std::fs::create_dir_all(config.carrier_dir.join(t)).unwrap();
         std::fs::write(config.carrier_dir.join(t).join("telepy-carrier"), b"bin").unwrap();
-        let got = c.get(t).await.unwrap();
+        let (got, _) = c.get(t).await.unwrap();
         assert_eq!((got.size, got.version.as_deref(), got.sha256.as_str()), (3, None, sha256_hex(b"bin").as_str()));
         assert_eq!(c.cached_targets(), vec![t]);
         assert!(c.get("mips-unknown-linux-musl").await.unwrap_err().to_string().contains("no carrier is built"));

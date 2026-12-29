@@ -430,6 +430,25 @@ pub async fn check(state: &AppState, user: &User, f: Feature) -> ApiResult<()> {
     }
 }
 
+/// 角色、角色能用什麼、或誰是管理員，寫過之後都這樣收尾：快取作廢，寫下那一行（`told` = 種類和句子；沒有改到什麼就沒有），失去某個功能的人
+/// 進行中的 session 結束（`by` = 告訴他們是誰結束的）。沒有改到也照做：別的程序可能先寫了，這裡還照著舊的在放行。
+/// How every write about roles, what roles may do, or who is an administrator ends: the cache goes, the line is written (`told` = its kind and
+/// its sentence; none when nothing changed), and the live sessions of whoever lost a feature end (`by` = who they are told ended them).
+/// Also done when this write changed nothing: another process may have written it before, and here people were still let in by the old one.
+pub async fn written(state: &AppState, by: &str, told: Option<(&str, String)>) {
+    state.features.invalidate();
+    if let Some((kind, what)) = told {
+        state.gateway.event(kind, None, None, None, what).await;
+    }
+    let (state, by) = (state.clone(), by.to_string());
+    tokio::spawn(async move {
+        let n = end_denied_sessions(&state, &by).await;
+        if n > 0 {
+            tracing::info!(sessions = n, "feature permissions: ended sessions of features that were turned off");
+        }
+    });
+}
+
 /// 設定改了之後：結束那些人現在不能再用的進行中 session（終端機、檔案、桌面、筆電 SSH、MCP agent…）。
 /// 跟「即時 session」頁的結束一樣：他們會看到誰結束的（這裡 = 管理員），重新連線時就被功能權限擋下。
 /// After a change: end the live sessions whose feature their user just lost, like ending them from the live sessions

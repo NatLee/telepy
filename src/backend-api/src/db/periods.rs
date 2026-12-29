@@ -60,7 +60,7 @@ pub struct IpChange {
 /// row becomes this period's, a history row opens (whatever is still open for the tunnel closes first; the newest
 /// [`super::tunnel_sessions::KEEP_PER_TUNNEL`] are kept), and a tunnel that does not know how it was added takes this way.
 pub async fn open(db: &Db, o: &Opening<'_>) -> sqlx::Result<Option<IpChange>> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!(
         "INSERT INTO {E} (tunnel_id, ip, connected_at, last_seen_at, transport, transport_tls) SELECT id, ?, ?, ?, ?, ? FROM {T} WHERE id = ? \
          ON CONFLICT(tunnel_id) DO UPDATE SET ip = excluded.ip, connected_at = excluded.connected_at, last_seen_at = excluded.last_seen_at, \
@@ -97,7 +97,7 @@ pub async fn open(db: &Db, o: &Opening<'_>) -> sqlx::Result<Option<IpChange>> {
 /// public IP goes on the history row too: behind an internal peer that is where the connection really came from. An answer
 /// also counts as having seen the device: after a killed process, the period left open is closed at that time.
 pub async fn probed(db: &Db, tunnel_id: i64, started: &str, probed: &Probed, at: &str) -> sqlx::Result<Option<IpChange>> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let written = sqlx::query(&format!(
         "UPDATE {E} SET last_seen_at = CASE WHEN ? IS NULL THEN ? ELSE last_seen_at END, hostname = COALESCE(?, hostname), lan = COALESCE(?, lan), \
          facts_at = CASE WHEN ? IS NOT NULL THEN ? ELSE facts_at END, facts = COALESCE(?, facts), \
@@ -132,7 +132,7 @@ pub async fn probed(db: &Db, tunnel_id: i64, started: &str, probed: &Probed, at:
 /// 一段結束：只收它自己的那一列，之後的一段不動，不管這裡晚了多少才跑。/ A period ends: only its own row closes; a later
 /// period stays as it is, however late this runs.
 pub async fn close(db: &Db, tunnel_id: i64, started: &str, at: &str) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("UPDATE {E} SET last_seen_at = ? WHERE tunnel_id = ? AND connected_at = ?")).bind(at).bind(tunnel_id).bind(started).execute(&mut *tx).await?;
     sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ? AND connected_at = ?")).bind(at).bind(tunnel_id).bind(started).execute(&mut *tx).await?;
     tx.commit().await

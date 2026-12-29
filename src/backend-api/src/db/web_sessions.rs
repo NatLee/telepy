@@ -48,14 +48,15 @@ impl SignInMethod<'_> {
     }
 }
 
-/// 開一個 session（登入）。/ Start a session (login).
-pub async fn create(db: &Db, user_id: i64, jti: &str, expires_at: &str, ip: Option<&str>, user_agent: Option<&str>, how: SignInMethod<'_>) -> sqlx::Result<i64> {
+/// 開一個 session（登入）。帳號停用著就不開（None），不管前面的檢查是什麼時候做的：停用會撤銷當時有的每一個，晚一步才開的那個不能漏掉。
+/// Start a session (login). None for an account that is off, whenever the checks before it were made: switching it off revokes every
+/// session there is, and one started a moment later must not slip through.
+pub async fn create(db: &Db, user_id: i64, jti: &str, expires_at: &str, ip: Option<&str>, user_agent: Option<&str>, how: SignInMethod<'_>) -> sqlx::Result<Option<i64>> {
     let now = now_db();
-    let id = sqlx::query(
+    let done = sqlx::query(
         "INSERT INTO telepy_web_session (user_id, jti, prev_jti, rotated_at, created_at, last_used_at, expires_at, revoked_at, revoked_reason, ip, user_agent, method, second_factor, confirmed_at) \
-         VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)",
+         SELECT id, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ? FROM auth_user WHERE id = ? AND is_active = 1",
     )
-    .bind(user_id)
     .bind(jti)
     .bind(&now)
     .bind(&now)
@@ -66,10 +67,10 @@ pub async fn create(db: &Db, user_id: i64, jti: &str, expires_at: &str, ip: Opti
     .bind(how.method)
     .bind(how.second_factor)
     .bind(how.by_a_provider().then_some(&now))
+    .bind(user_id)
     .execute(&db.write)
-    .await?
-    .last_insert_rowid();
-    Ok(id)
+    .await?;
+    Ok((done.rows_affected() > 0).then(|| done.last_insert_rowid()))
 }
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<WebSession>> {

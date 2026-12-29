@@ -142,7 +142,7 @@ pub struct HostPatch<'a> {
 }
 
 pub async fn update(db: &Db, id: i64, p: HostPatch<'_>) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     if let Some(v) = p.label {
         sqlx::query(&format!("UPDATE {T} SET label = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
     }
@@ -163,7 +163,7 @@ pub async fn update(db: &Db, id: i64, p: HostPatch<'_>) -> sqlx::Result<()> {
 }
 
 pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     // 存給這台主機的登入一起刪。/ Saved logins for this host go too.
     sqlx::query("DELETE FROM telepy_credential WHERE lan_host_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_lan_watch WHERE host_id = ?").bind(id).execute(&mut *tx).await?;
@@ -178,7 +178,7 @@ pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
 /// `now` = this scan's time; the same value goes into `telepy_lan_meta.scanned_at`, so "not seen in the last scan" is
 /// exactly `last_seen < scanned_at`.
 pub async fn upsert_scanned(db: &Db, tunnel_id: i64, hosts: &[Found], now: &str) -> sqlx::Result<(usize, usize)> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let (mut inserted, mut updated) = (0usize, 0usize);
     for h in hosts {
         let ports = serde_json::to_string(&h.open_ports).unwrap_or_else(|_| "[]".into());
@@ -248,7 +248,7 @@ pub async fn mark_checked(db: &Db, ids: &[i64], at: &str) -> sqlx::Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     for id in ids {
         sqlx::query(&format!("UPDATE {T} SET checked_at = ? WHERE id = ?")).bind(at).bind(id).execute(&mut *tx).await?;
     }

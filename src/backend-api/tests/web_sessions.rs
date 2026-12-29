@@ -7,7 +7,8 @@ use crate::common;
 use axum::http::StatusCode;
 use serde_json::json;
 use telepy_server::auth::jwt::Claims;
-use telepy_server::auth::TokenType;
+use telepy_server::auth::{sessions, TokenType};
+use telepy_server::client_ip::ClientMeta;
 
 /// 不驗簽、只讀 payload（測試只關心 claims）。/ Read the payload without verifying (the test only needs the claims).
 fn claims(token: &str) -> Claims {
@@ -75,6 +76,52 @@ async fn refresh_rotates_and_a_replaced_token_only_works_within_the_grace() {
     assert_eq!(reason.as_deref(), Some("reuse"));
     // access token 帶著 session id，撤銷後到期前也不能用了。/ Access tokens carry the session id, so they stop too.
     assert_eq!(app.get("/api/auth/user/profile", Some(&access1)).await.status, StatusCode::UNAUTHORIZED);
+}
+
+/// 換掉的 token 又被拿來用，Telepy 自己把那個瀏覽器登出：稽核日誌說是哪一個、為什麼、從哪裡來的。同時來兩次也只登出一次，一行。
+/// A replaced token is used again and Telepy itself signs that browser out: the audit log says which one, why, and where it came from. Two
+/// at the same moment sign it out once: one line.
+#[tokio::test]
+async fn a_replaced_token_used_again_is_told() {
+    let app = common::spawn().await;
+    for name in ["nat", "bob"] {
+        app.create_user(name, "pw").await;
+    }
+    let bob = telepy_server::db::users::by_username(&app.state.db, "bob").await.unwrap().unwrap().id;
+    let from = |ip: &str, agent: &str| ClientMeta { ip: Some(ip.into()), user_agent: Some(agent.into()) };
+    let theirs = from("198.51.100.4", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+    let other = from("203.0.113.7", "curl/8.7.1");
+    let first = sessions::issue(&app.state, bob, &theirs, "password", None).await.unwrap()["refresh_token"].as_str().unwrap().to_string();
+    sessions::refresh(&app.state, &first, &theirs).await.unwrap();
+    // 寬限內再來一次是網頁自己的重試，沒有事。/ Once more within the grace is the page's own retry, and nothing happened.
+    assert_eq!(common::lines_of(&app, async { sessions::refresh(&app.state, &first, &theirs).await.map(|_| ()).is_ok() }).await, (true, vec![]));
+    age_rotation(&app, claims(&first).sid.unwrap(), 120).await;
+    let again = async || sessions::refresh(&app.state, &first, &other).await.is_err();
+    let (refused, lines) = common::lines_of(&app, async { tokio::join!(again(), again()) }).await;
+    assert_eq!(refused, (true, true));
+    let what = "Telepy itself signed bob out of 1 browser (Chrome · macOS, last seen from 198.51.100.4): a sign-in token that had been replaced was used again from 203.0.113.7, so somebody may hold a copy";
+    assert_eq!(lines, common::line("sign_in_reused", what));
+}
+
+/// 停用著的帳號開不了新的登入，不管前面的檢查是什麼時候做的（密碼對了、還在等的時候才被停用的也一樣），所以等它再啟用，也不會有一個早就開好的。
+/// No sign-in starts for an account that is off, whenever the checks before it were made (also when it was switched off after the password was
+/// right): once the account is on again, there is none that had been started all along.
+#[tokio::test]
+async fn no_sign_in_starts_for_an_account_that_is_off() {
+    let app = common::spawn().await;
+    for name in ["nat", "bob"] {
+        app.create_user(name, "pw").await;
+    }
+    let bob = telepy_server::db::users::by_username(&app.state.db, "bob").await.unwrap().unwrap().id;
+    let on = async |on: bool| sqlx::query("UPDATE auth_user SET is_active = ? WHERE id = ?").bind(on).bind(bob).execute(&app.state.db.write).await.unwrap();
+    let meta = ClientMeta::default();
+    let start = || sessions::issue(&app.state, bob, &meta, "password", None);
+    on(false).await;
+    let refused = start().await.map_err(|e| (e.status, e.body["signed_out"].as_str().map(str::to_string)));
+    assert_eq!(refused, Err((StatusCode::UNAUTHORIZED, Some("disabled".to_string()))));
+    on(true).await;
+    assert_eq!(telepy_server::db::web_sessions::active_for_user(&app.state.db, bob).await.unwrap().len(), 0);
+    assert!(start().await.is_ok());
 }
 
 #[tokio::test]

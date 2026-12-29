@@ -14,7 +14,7 @@
 //! Every write answers the whole policy (it is small) and applies at once. Personal groups live in
 //! `api::personal_groups`; the routes here can't reach them (404).
 
-use crate::util::{quoted, JsonAt};
+use crate::util::{listed_whole, quoted, JsonAt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::extract::{Path, State};
@@ -28,7 +28,8 @@ use crate::access_change::{self, Acting, Ask, Asked, Change, MemberEdit};
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
-use crate::features::{Feature, Policy};
+use crate::features::{self, Feature, Policy};
+use crate::oidc::directory::went_with_it;
 use crate::state::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -145,24 +146,6 @@ async fn policy_json(state: &AppState) -> ApiResult<Value> {
     }))
 }
 
-/// 角色 / 功能的寫入之後：快取作廢、結束失去功能的 session，不管這一次有沒有改到（別的程式可能先寫了）；真的改了才有那一行（`changed`）。
-/// 角色不碰通道，所以不比對群組分享。
-/// After a role / grant write: invalidate and end lost sessions, whether or not this one changed anything (another program may
-/// have written it before); only a real change leaves its line (`changed`). Roles never touch tunnels, so no share reconcile.
-pub(crate) async fn after_write(state: &AppState, me: &User, kind: &str, changed: Option<String>) {
-    state.features.invalidate();
-    if let Some(what) = changed {
-        state.gateway.event(kind, None, None, None, what).await;
-    }
-    let (state, by) = (state.clone(), me.username.clone());
-    tokio::spawn(async move {
-        let n = crate::features::end_denied_sessions(&state, &by).await;
-        if n > 0 {
-            tracing::info!(sessions = n, "feature permissions: ended sessions of features that were turned off");
-        }
-    });
-}
-
 pub fn parse_name(body: &Value) -> ApiResult<Option<String>> {
     match body.get("name") {
         None => Ok(None),
@@ -247,9 +230,21 @@ fn refuse_shareable(body: &Value) -> ApiResult<()> {
     Ok(())
 }
 
-async fn usernames(state: &AppState, ids: &[i64]) -> ApiResult<String> {
-    let map = db::users::usernames_for(&state.db, ids).await?;
-    Ok(ids.iter().map(|id| map.get(id).cloned().unwrap_or_else(|| format!("#{id}"))).collect::<Vec<_>>().join(", "))
+/// 日誌裡的一串人；查不到名字的寫編號，不會因為這樣就少一行。/ A run of people for the log; one whose name can't be read is told by number, so the line is never lost over it.
+pub(crate) async fn usernames(state: &AppState, ids: &[i64]) -> String {
+    let map = db::users::usernames_for(&state.db, ids).await.unwrap_or_default();
+    listed_whole(&ids.iter().map(|id| map.get(id).cloned().unwrap_or_else(|| format!("#{id}"))).collect::<Vec<_>>())
+}
+
+/// 角色的進出，照日誌的寫法：「added ann」「removed bob」。/ Who came to a role and who went, as the log writes it: "added ann", "removed bob".
+pub(crate) async fn membership(state: &AppState, added: &[i64], removed: &[i64]) -> Vec<String> {
+    let mut said = Vec::new();
+    for (did, who) in [("added", added), ("removed", removed)] {
+        if !who.is_empty() {
+            said.push(format!("{did} {}", usernames(state, who).await));
+        }
+    }
+    said
 }
 
 #[utoipa::path(get, path = "/api/access", tag = "Access", security(("bearer" = [])), responses((status = 200, body = super::schemas::AccessPolicy), (status = 403, body = super::schemas::ErrorBody)))]
@@ -264,43 +259,36 @@ async fn create_group(State(state): State<AppState>, AuthUser(me): AuthUser, App
     refuse_shareable(&body)?;
     let name = parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = parse_description(&body)?.unwrap_or_default();
-    let members = parse_members(&state, &body).await?;
+    let members = parse_members(&state, &body).await?.unwrap_or_default();
     if db::features::groups(&state.db).await?.len() >= MAX_GROUPS {
         return Err(ApiError::bad_request(format!("At most {MAX_GROUPS} roles.")));
     }
     if db::features::name_taken(&state.db, &name, None).await? {
         return Err(ApiError::field("name", "A role with this name already exists."));
     }
-    let id = db::features::create_group(&state.db, &name, &description).await?;
-    let mut msg = format!("{} created the role {}", me.username, quoted(&name));
-    if let Some(m) = &members {
-        db::features::set_role_members(&state.db, id, m).await?;
-        if !m.is_empty() {
-            msg.push_str(&format!(" with {}", usernames(&state, m).await?));
-        }
-    }
-    after_write(&state, &me, "user_group", Some(msg)).await;
+    let id = db::features::create_group(&state.db, &name, &description, &members).await?;
+    let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await) };
+    features::written(&state, &me.username, Some(("user_group", format!("{} created the role {}{with}", me.username, quoted(&name))))).await;
     let mut out = policy_json(&state).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-/// 改了一個角色的什麼（都沒有就沒有那一行）。/ What changed about a role (no line when nothing did).
-async fn role_changed(state: &AppState, me: &User, role: &db::features::Group, changes: &[String]) {
-    let changed = (!changes.is_empty()).then(|| format!("{} changed the role {}: {}", me.username, quoted(&role.name), changes.join("; ")));
-    after_write(state, me, "user_group", changed).await;
+fn no_such_role() -> ApiError {
+    ApiError::not_found("Role not found.")
 }
 
-/// 成員名單換掉前後：(加進來的, 拿掉的)。/ Before / after a member list change: (added, removed).
-fn member_changes(before: &[i64], after: &[i64]) -> (Vec<i64>, Vec<i64>) {
-    (after.iter().filter(|u| !before.contains(u)).copied().collect(), before.iter().filter(|u| !after.contains(u)).copied().collect())
+/// 改了一個角色的什麼（都沒有就沒有那一行）。/ What changed about a role (no line when nothing did).
+async fn role_changed(state: &AppState, me: &User, role: &db::features::Group, changes: &[String]) {
+    let changed = (!changes.is_empty()).then(|| ("user_group", format!("{} changed the role {}: {}", me.username, quoted(&role.name), changes.join("; "))));
+    features::written(state, &me.username, changed).await;
 }
 
 #[utoipa::path(patch, path = "/api/access/groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Role id")), request_body = super::schemas::AccessGroupWrite, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     // 只有角色：管理員維護的群組、個人群組在這裡都是 404。/ Roles only: admin-kept and personal groups are a 404 here.
-    let group = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
+    let group = db::features::group(&state.db, id).await?.ok_or_else(no_such_role)?;
     refuse_shareable(&body)?;
     let name = parse_name(&body)?;
     let description = parse_description(&body)?;
@@ -310,38 +298,38 @@ async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             return Err(ApiError::field("name", "A role with this name already exists."));
         }
     }
-    db::features::update_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
+    let mut there = db::features::update_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
     let mut changes: Vec<String> = Vec::new();
-    if let Some(n) = name.as_deref().filter(|n| *n != group.name) {
+    if let Some(n) = name.as_deref().filter(|n| there && *n != group.name) {
         changes.push(format!("renamed it to {}", quoted(n)));
     }
-    if description.as_deref().is_some_and(|d| d != group.description) {
+    if description.as_deref().is_some_and(|d| there && d != group.description) {
         changes.push("changed its description".into());
     }
     if let Some(m) = &members {
-        let before = db::features::members_of(&state.db, id).await?;
-        db::features::set_role_members(&state.db, id, m).await?;
-        let (added, removed) = member_changes(&before, m);
-        if !added.is_empty() {
-            changes.push(format!("added {}", usernames(&state, &added).await?));
-        }
-        if !removed.is_empty() {
-            changes.push(format!("removed {}", usernames(&state, &removed).await?));
-        }
+        let moved = db::features::set_role_members(&state.db, id, m).await?;
+        there = moved.is_some();
+        let (added, removed) = moved.unwrap_or_default();
+        changes.extend(membership(&state, &added, &removed).await);
     }
     role_changed(&state, &me, &group, &changes).await;
+    if !there {
+        return Err(no_such_role());
+    }
     Ok(Json(policy_json(&state).await?))
 }
 
 #[utoipa::path(delete, path = "/api/access/groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Role id")), responses((status = 200, body = super::schemas::AccessPolicy), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn delete_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     admin(&me)?;
-    let group = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
+    let group = db::features::group(&state.db, id).await?.ok_or_else(no_such_role)?;
     let gone = db::features::delete_role(&state.db, id).await?;
-    // 單一登入規則、紀錄與 SCIM 對應指向它的一起走。/ Sign-in rules, grant records and the SCIM mapping pointing at it go too.
-    db::oidc::forget_user_group(&state.db, id).await?;
-    db::scim::forget_group(&state.db, id).await?;
-    after_write(&state, &me, "user_group", gone.then(|| format!("{} deleted the role {}", me.username, quoted(&group.name)))).await;
+    features::written(&state, &me.username, gone.then(|| ("user_group", format!("{} deleted the role {}", me.username, quoted(&group.name))))).await;
+    // 別人搶先刪掉的：跟著走的那些也是那個人的事。/ Somebody else was faster: what goes with it is theirs to tell as well.
+    if !gone {
+        return Err(no_such_role());
+    }
+    went_with_it(&state, "user_group", &me.username, "role", (id, &group.name)).await?;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -350,9 +338,13 @@ async fn delete_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 /// 一個管理員維護的群組最多幾個。/ Admin-kept groups at most.
 pub const MAX_SHARE_GROUPS: usize = 100;
 
+fn no_such_group() -> ApiError {
+    ApiError::not_found("Group not found.")
+}
+
 async fn share_group_or_404(state: &AppState, id: i64) -> ApiResult<db::features::Group> {
     // 只有管理員維護的群組：角色、個人群組在這裡都是 404。/ Admin-kept groups only: roles and personal groups are a 404.
-    db::features::share_group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Group not found."))
+    db::features::share_group(&state.db, id).await?.ok_or_else(no_such_group)
 }
 
 /// 紀錄裡關於群組本身的一行（不屬於哪一條通道）。誰進來、誰離開、刪掉，由 `access_change` 寫。
@@ -376,7 +368,7 @@ async fn create_share_group(State(state): State<AppState>, Acting(me, actor, ask
         return Err(ApiError::field("name", "A group with this name already exists."));
     }
     let id = db::features::create_share_group(&state.db, &name, &description, &members).await?;
-    let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await?) };
+    let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await) };
     note(&state, format!("{actor} created the group {}{with}", quoted(&name))).await;
     let mut out = policy_json(&state).await?;
     out.put("created_id", json!(id));
@@ -402,7 +394,9 @@ async fn update_share_group(State(state): State<AppState>, Acting(me, actor, ask
     } else {
         asked.nothing()?;
     }
-    db::features::update_share_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
+    if !db::features::update_share_group(&state.db, id, name.as_deref(), description.as_deref()).await? {
+        return Err(no_such_group());
+    }
     let mut changes: Vec<String> = Vec::new();
     if let Some(n) = name.as_deref().filter(|n| *n != group.label()) {
         changes.push(format!("renamed it to {}", quoted(n)));
@@ -439,11 +433,9 @@ pub fn previewed(group: i64, members: Option<Vec<i64>>, body: &Value) -> ApiResu
 #[utoipa::path(delete, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), responses((status = 200, body = super::schemas::AccessPolicy), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = super::schemas::SHARE_CHANGED, body = super::schemas::AccessChanges)))]
 async fn delete_share_group(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     admin(&me)?;
-    share_group_or_404(&state, id).await?;
-    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::DeleteGroup { group: id }]) }).await?;
-    // 單一登入規則、紀錄與 SCIM 對應指向它的一起走。/ Sign-in rules, grant records and the SCIM mapping pointing at it go too.
-    db::oidc::forget_user_group(&state.db, id).await?;
-    db::scim::forget_group(&state.db, id).await?;
+    let group = share_group_or_404(&state, id).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor.clone(), vec![Change::DeleteGroup { group: id }]) }).await?;
+    went_with_it(&state, "share_group", &actor, "group", (id, group.label())).await?;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -452,17 +444,10 @@ async fn delete_share_group(State(state): State<AppState>, Acting(me, actor, ask
 #[utoipa::path(post, path = "/api/access/groups/{id}/members", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Role id")), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
-    let group = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
+    let group = db::features::group(&state.db, id).await?.ok_or_else(no_such_role)?;
     let (add, remove) = parse_delta(&state, &body, false).await?;
-    let (added, removed) = db::features::apply_role_delta(&state.db, id, &add, &remove).await?;
-    let mut changes: Vec<String> = Vec::new();
-    if !added.is_empty() {
-        changes.push(format!("added {}", usernames(&state, &added).await?));
-    }
-    if !removed.is_empty() {
-        changes.push(format!("removed {}", usernames(&state, &removed).await?));
-    }
-    role_changed(&state, &me, &group, &changes).await;
+    let (added, removed) = db::features::apply_role_delta(&state.db, id, &add, &remove).await?.ok_or_else(no_such_role)?;
+    role_changed(&state, &me, &group, &membership(&state, &added, &removed).await).await;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -503,7 +488,7 @@ async fn set_grant(State(state): State<AppState>, AuthUser(me): AuthUser, AppJso
         "group" => {
             let id = body.get("id").and_then(Value::as_i64).ok_or_else(|| ApiError::field("id", "This field is required."))?;
             // 只有角色；群組（管理員維護的、個人的）永遠不決定功能 → 404。/ Roles only; groups never decide features → 404.
-            let g = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
+            let g = db::features::group(&state.db, id).await?.ok_or_else(no_such_role)?;
             ("group", id, format!("the role {}", quoted(&g.name)))
         }
         "user" => {
@@ -522,19 +507,13 @@ async fn set_grant(State(state): State<AppState>, AuthUser(me): AuthUser, AppJso
         None => "reset to inherit",
     };
     let changed = db::features::set_grant(&state.db, kind, sid, feature.id(), value).await?;
-    after_write(&state, &me, "feature_grant", changed.then(|| format!("{} {verb} {} for {who}", me.username, feature.label()))).await;
+    features::written(&state, &me.username, changed.then(|| ("feature_grant", format!("{} {verb} {} for {who}", me.username, feature.label())))).await;
     Ok(Json(policy_json(&state).await?))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{member_changes, parse_value};
-
-    #[test]
-    fn member_changes_say_who_was_added_and_removed() {
-        assert_eq!(member_changes(&[1, 2, 3], &[2, 3, 4]), (vec![4], vec![1]));
-        assert_eq!(member_changes(&[], &[]), (vec![], vec![]));
-    }
+    use super::parse_value;
     use serde_json::json;
 
     #[test]

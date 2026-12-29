@@ -111,6 +111,7 @@ export const settings: Record<keyof typeof source, string> = {
     "settings.disable.keysLineOffline": "Telepy が {devices} 台のデバイス（{accounts} アカウント）にインストールしたキーは削除されます。うち {offline} 台はオフラインで、再接続したときに削除されます。手動で追加したキーは残ります。",
     "settings.disable.doneKeys": "{devices} 台のデバイスからキーを削除しています。",
     "settings.userUpdateFailed": "ユーザーの更新に失敗しました",
+    "settings.lastAdmin": "最後の管理者のため、何も変更していません。先にほかの人を管理者にしてください。",
 
     "settings.groupCommands": "ターミナルとコマンド",
     "settings.commandsBanner": "切断された Web ターミナルの最大保持時間、ターミナル録画の保存日数、すべてのトンネルの Web ターミナルと MCP エージェントに適用されるサイト全体のコマンドルール、および承認申請の待ち時間です。",

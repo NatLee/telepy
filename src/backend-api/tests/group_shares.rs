@@ -683,7 +683,7 @@ async fn the_upgrade_keeps_everyones_tunnels_and_features() {
     // carol 是單一登入放進 leads 的；ops 也有一條單一登入規則（但沒有功能規則）。/ carol came into leads through sign-in; ops has a rule too.
     sqlx::query("INSERT INTO telepy_oidc_grant (provider_id, user_id, target, group_id, created_at) VALUES (1, ?, 'group', ?, '2026-11-01 00:00:00')").bind(carol.id).bind(leads).execute(&db.write).await.unwrap();
     sqlx::query("INSERT INTO telepy_oidc_group_rule (provider_id, idp_group, target, group_id) VALUES (1, 'ops', 'group', ?)").bind(ops).execute(&db.write).await.unwrap();
-    let closed = db::features::create_group(db, "closed", "").await.unwrap();
+    let closed = db::features::create_group(db, "closed", "", &[]).await.unwrap();
     db::features::set_role_members(db, closed, &[eve.id]).await.unwrap();
     let never = share_with_a_role(db, dev.tunnel_id, closed, alice.id).await;
     let leads_shares: Vec<i64> = db::group_shares::for_tunnel(db, dev.tunnel_id).await.unwrap().iter().filter(|s| s.group_id == leads).map(|s| s.id).collect();

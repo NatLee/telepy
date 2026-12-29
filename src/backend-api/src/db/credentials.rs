@@ -58,7 +58,7 @@ pub struct NewCredential<'a> {
 /// 插入一列並在同一個 transaction 裡寫入密文（AAD 要用到新列的 id）。/ Insert, then seal with the new id's AAD.
 pub async fn create(db: &Db, new: NewCredential<'_>, seal: impl FnOnce(i64) -> String) -> sqlx::Result<Credential> {
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let id = sqlx::query(
         "INSERT INTO telepy_credential (user_id, label, protocol, tunnel_id, lan_host_id, port, login, domain, secret, secret_kinds, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
@@ -94,7 +94,7 @@ pub struct CredentialPatch<'a> {
 }
 
 pub async fn update(db: &Db, id: i64, p: CredentialPatch<'_>) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     if let Some(v) = p.label {
         sqlx::query("UPDATE telepy_credential SET label = ? WHERE id = ?").bind(v).bind(id).execute(&mut *tx).await?;
     }

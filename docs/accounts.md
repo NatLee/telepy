@@ -276,7 +276,7 @@ Every change to an account, or to a way into one, appears in the admin **Audit l
 | Event | When |
 | --- | --- |
 | **Account created** | An administrator or `telepy-server create-user` made an account, with how it signs in first and its roles and groups; or someone signed up by themselves |
-| **Sign-up** | Someone asked for an account (with a password or Google) while sign-ups need approval, and an administrator approved it (with its roles and groups) or declined it (with the reason) |
+| **Sign-up** | Someone asked for an account (with a password or Google) while sign-ups need approval, and an administrator approved it (with its roles and groups) or declined it (with the reason); 7 days later Telepy deleted the declined account |
 | **Administrator role** | An administrator gave it to someone, or took it away |
 | **Account disabled**, **Account enabled** | By whom, and what disabling ended on the spot: browsers signed out, sessions closed |
 | **Password changed** | Someone changed their password or set a first one, with how many other browsers were signed out |
@@ -285,6 +285,7 @@ Every change to an account, or to a way into one, appears in the admin **Audit l
 | **Two-step verification** | Someone turned their authenticator app on or off, added, renamed or removed a passkey, or made new recovery codes |
 | **Two-step verification reset** | An administrator took someone's second step away, and which ones that were |
 | **Signed out by an admin** | An administrator signed someone out: which browser, or how many |
+| **Sign-in token used again** | A sign-in token was used again after the browser had been given a new one, so somebody may hold a copy (the browser itself repeating a request right away doesn't count). Telepy signed that browser out; the entry says which one it was and where the token was used |
 | **Personal SSH key** | Someone added or removed a key of their own, with its name and fingerprint, or changed one, with what changed |
 | **API token**, **Connected app**, **CLI sign-in** | A token was made, an app connected or `telepy login` used, with what it may do; and how that ended |
 | **Google linked** | An account made for Google signed in with Google for the first time |
@@ -292,3 +293,5 @@ Every change to an account, or to a way into one, appears in the admin **Audit l
 An entry says who did it and, when it wasn't the website, by what: `bob via API token "ci"`. Pressing Save without changing anything leaves no entry. When the server command did it, the entry names `telepy-server (command line)` instead of an administrator. Passwords, codes, links, keys and tokens are never written down, only that they changed. A temporary password for an account that was already there also leaves a warning in the backend's log.
 
 What is changed for the whole site is in the same place: **Site settings** (each setting, what it was and what it is; a web address only up to its host, because the rest may hold a key), roles and groups, feature access, sign-in providers, site-wide webhooks, command rules and commands. Signing in isn't: each account has its own sign-in history for that.
+
+Not every entry has a person behind it. What a sign-in provider changed starts with `company directory sync ("Corp")` or names the provider at the end ([examples](./sso.md#what-the-audit-log-says)). What Telepy did by itself starts with `Telepy itself`: it deleted a declined sign-up, say, or paused a site-wide webhook that kept failing.

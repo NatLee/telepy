@@ -5,7 +5,8 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Utc};
 use rand::distributions::Alphanumeric;
 use rand::Rng;
 use serde_json::Value;
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::path::Path;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// `Mutex::lock()` 不必 unwrap 的寫法。持鎖的 task panic 過，標準庫就把鎖標成「中毒」，之後每次 `lock().unwrap()`
 /// 都跟著 panic：一個請求出錯，之後碰到同一把鎖的請求全倒。這裡的鎖保護的都是幾行就放開的表（快取、計數、
@@ -309,6 +310,67 @@ pub fn listed(names: &[String], shown: usize) -> String {
     }
 }
 
+/// 日誌裡的一串名稱，每一個都要緊的那種（誰進了角色、誰離開）：全部說出來，真的太長才寫「and N more」。兩串加上前後的話，一行（最長 4000 字，
+/// `event_log`）放得下，所以排在後面的話不會被切掉。
+/// A run of names for the log when every one matters (who came to a role, who left it): all of them, and only a really long one ends in "and N more".
+/// Two such runs and the words around them fit into a line (4000 characters at most, `event_log`), so what comes after them is never cut off.
+pub fn listed_whole(names: &[String]) -> String {
+    const AT_MOST: usize = 1500;
+    const COMMA: usize = 2;
+    let mut left = AT_MOST.saturating_add(COMMA);
+    let fits = names.iter().take_while(|name| {
+        let after = left.checked_sub(name.chars().count().saturating_add(COMMA));
+        left = after.unwrap_or(0);
+        after.is_some()
+    });
+    let shown = fits.count().max(1);
+    listed(names, shown)
+}
+
+/// 一起換掉 `dir` 裡互相對得上的幾個檔（名稱, 內容, 要不要另外給權限）：每一個都先寫成暫存檔（`.<名稱>.tmp`），全寫成了才照順序改名。寫到一半失敗
+/// （磁碟滿了）時一個都沒換；讀的人也只會看到完整的檔。說「這是哪一版」的那個檔放最後：改名改到一半就斷電，它說的還是舊的，下一次更新會再換一遍。
+/// Replaces several files of `dir` that belong together (name, contents, a mode of its own or none): each is written to a temporary file first
+/// (`.<name>.tmp`), and only with all of them written are they renamed, in order. A failure on the way (a full disk) replaces none, and a reader
+/// never sees half a file. The one that says which version it is goes last: with the power cut between two renames it still says the old one, and
+/// the next update replaces them again.
+pub fn replace_files(dir: &Path, files: &[(&str, &[u8], Option<u32>)]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let beside = |name: &str| dir.join(format!(".{name}.tmp"));
+    let write = |(name, bytes, mode): &(&str, &[u8], Option<u32>)| {
+        let tmp = beside(name);
+        std::fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(*mode)); // 有的檔案系統沒有權限這回事。/ Some file systems have no modes.
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        Ok(())
+    };
+    let rename = |(name, ..): &(&str, &[u8], Option<u32>)| {
+        let tmp = beside(name);
+        std::fs::rename(&tmp, dir.join(name)).with_context(|| format!("cannot move {} into place", tmp.display()))
+    };
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let done: anyhow::Result<()> = files.iter().try_for_each(write).and_then(|()| files.iter().try_for_each(rename));
+    if done.is_err() {
+        for (name, ..) in files {
+            let _ = std::fs::remove_file(beside(name)); // 換不上的留著只佔空間。/ One that never got into place only takes up space.
+        }
+    }
+    done
+}
+
+/// 「a」「a and b」「a, b and c」；`and` 也可以是 or。/ "a", "a and b", "a, b and c"; `and` may be "or" as well.
+pub fn and_so_on(parts: &[String], and: &str) -> String {
+    match parts.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((last, rest)) => format!("{} {and} {last}", rest.join(", ")),
+    }
+}
+
 /// 日誌裡的「某樣東西 從 → 到」；沒變 = `None`。`shown` 決定一個值寫成什麼樣子：寫出來一樣的（網址只寫到主機、太長的切掉了）
 /// 只說它變了。
 /// "Something from → to" for the log; `None` when it stayed the same. `shown` says how a value is written: when both read the
@@ -411,10 +473,30 @@ pub fn bare_or_quoted(name: &str) -> String {
 /// An http(s) address goes into a log up to its host (and port), with "/…" for whatever else it holds: a path, a query or a
 /// user part may carry a key. Anything else comes back as it is.
 pub fn origin_only(text: &str) -> String {
-    let Some(u) = url::Url::parse(text.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host()) else { return text.to_string() };
+    origin(text).unwrap_or_else(|| text.to_string())
+}
+
+fn origin(text: &str) -> Option<String> {
+    let u = url::Url::parse(text.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())?;
     let origin = u.origin().ascii_serialization();
     let bare = u.path() == "/" && u.query().is_none() && u.fragment().is_none() && u.username().is_empty() && u.password().is_none();
-    if bare { origin } else { format!("{origin}/…") }
+    Some(if bare { origin } else { format!("{origin}/…") })
+}
+
+/// 一段文字裡的每個 http(s) 網址都只寫到主機（同 [`origin_only`]）。給失敗的訊息用：它會把問過的網址整個抄進來，鏡像的路徑、轉址時帶的簽名都在裡面。
+/// 看不懂的那種也不照抄。
+/// Every http(s) address in a text goes no further than its host, as in [`origin_only`]. For failures: they copy the whole address that was asked,
+/// with a mirror's path or the signature a redirect carried. One that can't be read isn't copied out either.
+pub fn origins_only(text: &str) -> String {
+    static ADDRESS: LazyLock<regex::Regex> = LazyLock::new(|| static_regex(r"(?i)\bhttps?://\S+"));
+    let shown = |found: &regex::Captures<'_>| {
+        let all = found.get(0).map_or("", |m| m.as_str());
+        // 句子自己的標點不算網址的。/ The sentence's own punctuation isn't part of the address.
+        let address = all.trim_end_matches([')', '>', ':', ',', ';', '.', '"', '\'']);
+        let after = all.strip_prefix(address).unwrap_or_default();
+        format!("{}{after}", origin(address).unwrap_or_else(|| "https://…".to_string()))
+    };
+    ADDRESS.replace_all(text, shown).into_owned()
 }
 
 /// uuid4().hex — 32 個小寫 hex 字元（simplejwt 的 jti、一次性 token 都用這個）。
@@ -584,6 +666,35 @@ mod tests {
     }
 
     #[test]
+    fn a_very_long_run_of_names_leaves_room_for_the_rest_of_the_line() {
+        // (幾個, 各多長, 說得出幾個)；再長的名稱也至少說一個。/ (how many, how long each, how many are named); however long, the first one always is.
+        for (n, length, shown) in [(2, 3, 2), (22, 64, 22), (23, 64, 22), (500, 3, 300), (3, 2000, 1)] {
+            let names: Vec<String> = (0..n).map(|i| format!("{i:03}{}", "字".repeat(length - 3))).collect();
+            let more = if shown < n { format!(" and {} more", n - shown) } else { String::new() };
+            assert_eq!(listed_whole(&names), format!("{}{more}", names[..shown].join(", ")), "{n} names of {length}");
+        }
+    }
+
+    #[test]
+    fn files_that_belong_together_are_replaced_together() {
+        let made = tempfile::tempdir().unwrap();
+        let dir = made.path().join("new");
+        let read = || ["a", "b"].map(|name| std::fs::read_to_string(dir.join(name)).unwrap());
+        replace_files(&dir, &[("a", b"1", Some(0o755)), ("b", b"1", None)]).unwrap();
+        assert_eq!(read(), ["1", "1"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("a")).unwrap().permissions().mode() & 0o777, 0o755);
+        }
+        // 第二個寫不出來：第一個也還是舊的，暫存檔也沒有留下來。/ The second can't be written: the first stays the old one too, and no temporary file is left behind.
+        std::fs::create_dir(dir.join(".b.tmp")).unwrap();
+        let e = replace_files(&dir, &[("a", b"2", Some(0o755)), ("b", b"2", None)]).unwrap_err();
+        assert!(format!("{e:#}").contains(".b.tmp"), "{e:#}");
+        assert_eq!((read(), dir.join(".a.tmp").exists()), (["1".to_string(), "1".to_string()], false));
+    }
+
+    #[test]
     fn a_line_stays_one_line() {
         for (text, line) in [
             ("nat added the key", "nat added the key"),
@@ -625,6 +736,21 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(origin_only(text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn addresses_in_a_text_go_no_further_than_their_host() {
+        for (text, shown) in [
+            ("GET https://m.example/private/latest: error for url (https://m.example/private/latest)", "GET https://m.example/…: error for url (https://m.example/…)"),
+            ("v3: https://u:s3cret@m.example/x?sig=1: HTTP 403 Forbidden; v2: HTTP://[::1]:9/a, \"https://m.example/b\".", "v3: https://m.example/…: HTTP 403 Forbidden; v2: http://[::1]:9/…, \"https://m.example/…\"."),
+            // 本來就只到主機的不動。/ One that stops at its host stays as it is.
+            ("cannot read http://[::1]:9: timed out", "cannot read http://[::1]:9: timed out"),
+            // 看不懂的也不照抄。/ One that can't be read isn't copied out either.
+            ("GET https://:9/s3cret failed", "GET https://… failed"),
+            ("no address in here", "no address in here"),
+        ] {
+            assert_eq!(origins_only(text), shown, "{text}");
         }
     }
 

@@ -322,7 +322,7 @@ pub struct NewInstalled<'a> {
 /// `file` = 這次開到的檔（已有的紀錄也改記這個檔）。/ `file` = the file this sync opened (existing records now name it too).
 pub async fn installed_insert_many(db: &Db, tunnel_id: i64, rows: &[NewInstalled<'_>], file: &str) -> sqlx::Result<()> {
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     for r in rows {
         sqlx::query(
             "INSERT INTO telepy_device_key_installed (tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
@@ -345,7 +345,7 @@ pub async fn installed_insert_many(db: &Db, tunnel_id: i64, rows: &[NewInstalled
 /// 這些紀錄的帳號不再讀它們寫進去的檔：紀錄搬成「留在檔裡」（一個 transaction）。/ These records' account no longer
 /// reads the file they were written to: they become stranded lines (one transaction).
 pub async fn strand(db: &Db, tunnel_id: i64, records: &[&Installed]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     for r in records {
         let Some(file) = &r.file else { continue };
         sqlx::query("INSERT OR IGNORE INTO telepy_device_key_stranded (tunnel_id, file, key_bare, fingerprint, username, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -417,7 +417,7 @@ pub async fn sync_set(db: &Db, tunnel_id: i64, username: &str, error: Option<&st
 /// gets one.
 pub async fn sync_unsettled(db: &Db, tunnel_id: i64, usernames: &[&str], unsettled: bool) -> sqlx::Result<()> {
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     for u in usernames {
         sqlx::query(
             "INSERT INTO telepy_device_key_sync (tunnel_id, username, ok, error, synced_at, unsettled) VALUES (?, ?, 1, NULL, ?, ?) \
@@ -503,7 +503,7 @@ pub async fn removals_purge(db: &Db) -> sqlx::Result<u64> {
 
 /// 隧道被刪除：四張表都清掉。/ Tunnel deleted: drop its rows from all four tables.
 pub async fn delete_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     for table in ["telepy_device_key", "telepy_device_key_installed", "telepy_device_key_sync", "telepy_device_key_removal", "telepy_device_key_stranded"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *tx).await?;
     }

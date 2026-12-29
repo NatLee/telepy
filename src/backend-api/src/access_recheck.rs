@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::json;
 
-use crate::access_change::{self, Actor, Ask, Change};
+use crate::access_change::{self, Actor, Ask, Change, Stopped};
 use crate::db;
 use crate::error::ApiResult;
 use crate::features::{Feature, Policy as FeaturePolicy};
@@ -454,14 +454,16 @@ pub async fn disable_preview(state: &AppState, user_id: i64) -> sqlx::Result<Dis
 /// 停用一個帳號：他建的群組跟著暫停、在別人通道上建的通道 token 撤銷（`access_change::run`），撤銷所有網頁登入（原因
 /// `disabled`：開著的頁面 4010、access token 立刻失效），結束他所有進行中的 session（原因 `account_disabled`）與 MCP agent
 /// session。個人 API token 與已連接的 app 不撤銷：解析時就因帳號停用而拒絕，重新啟用帳號就回來。網頁登入不會回來（要重新登入）。
-/// 本來就停用著的什麼都不做，回 None。稽核日誌的那一行在這裡寫，所以管理員做的和公司帳號同步做的是同一種寫法。
+/// 本來就停用著的什麼都不做，回 None；最後一位管理員不停用（`Unfit::LastAdministrator`）。稽核日誌的那一行在這裡寫，所以管理員做的和公司帳號同步
+/// 做的是同一種寫法。
 /// Switches an account off: the groups they made pause with it and the tunnel tokens they made on others' tunnels are
 /// revoked (`access_change::run`), every web sign-in is revoked (reason `disabled`: open pages get 4010, access tokens stop
 /// at once), and every live session (reason `account_disabled`) and MCP agent session ends. API tokens and connected apps
 /// are not revoked: they are refused while the account is disabled and come back when it is enabled again. Web sign-ins do
-/// not come back. For an account that is already off nothing is done, and it returns None. The audit log's line is written
-/// here, so it reads the same whether an administrator did it or the company directory.
-pub async fn disable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<Option<DisableImpact>> {
+/// not come back. For an account that is already off nothing is done, and it returns None; the last administrator is never
+/// switched off (`Unfit::LastAdministrator`). The audit log's line is written here, so it reads the same whether an
+/// administrator did it or the company directory.
+pub async fn disable(state: &AppState, by: Actor, user_id: i64) -> Result<Option<DisableImpact>, Stopped> {
     // 先數：停用之後的金鑰同步會把這些紀錄清掉。/ Counted first: the key sync that follows clears these rows.
     let device_keys = device_key_impact(state, user_id).await?;
     let done = access_change::run(state, Ask::new(by.clone(), vec![Change::Active { person: user_id, on: false }])).await?;

@@ -12,11 +12,11 @@ use super::AppJson;
 use crate::access_change::{self, Acting, Ask, Change, MemberEdit, NEWCOMER};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, users::{SettingsPatch, User, UserSettings}};
+use crate::db::{self, users::{RoleWrite, SettingsPatch, User, UserSettings}};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
-use crate::util::{db_to_iso, opt_db_to_iso, quoted};
+use crate::util::{db_to_iso, listed_whole, opt_db_to_iso, quoted};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -411,12 +411,12 @@ impl Memberships {
         Ok(Self { roles, groups, role_names, group_names })
     }
 
-    /// 事件文字的尾巴：`; roles "ops"; groups "sre"`。/ The event text's tail.
-    pub(crate) fn describe(&self) -> String {
-        let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| ids.iter().filter_map(|id| m.get(id).map(|n| quoted(n))).collect::<Vec<_>>().join(", ");
+    /// 事件文字的尾巴，說的是加入了哪些角色（`roles`）和群組：`; roles "ops"; groups "sre"`。/ The event text's tail: which roles (`roles`) and groups were joined.
+    fn describe(&self, roles: &[i64]) -> String {
+        let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| listed_whole(&ids.iter().filter_map(|id| m.get(id).map(|n| quoted(n))).collect::<Vec<_>>());
         let mut out = String::new();
-        if !self.roles.is_empty() {
-            out += &format!("; roles {}", names(&self.roles, &self.role_names));
+        if !roles.is_empty() {
+            out += &format!("; roles {}", names(roles, &self.role_names));
         }
         if !self.groups.is_empty() {
             out += &format!("; groups {}", names(&self.groups, &self.group_names));
@@ -429,17 +429,23 @@ impl Memberships {
         self.groups.iter().map(|group| Change::Members { group: *group, edit: MemberEdit::Delta { add: [person].into(), remove: BTreeSet::new() } }).collect()
     }
 
-    /// 放進角色、寫一筆 `kind` 事件，再做 `ask`（裡面有 [`Self::changes`]）；角色變了要重算功能權限。
+    /// 放進角色、寫一筆 `kind` 事件，再做 `ask`（裡面有 [`Self::changes`]）；角色變了要重算功能權限。`line` 拿到的是句尾（[`Self::describe`]），
+    /// 只說真的加入了的：角色可能剛好在這中間被刪掉。
     /// Puts them in the roles, writes the `kind` event, then makes the change `ask` (which holds [`Self::changes`]); feature
-    /// permissions are worked out again when there are roles.
-    pub(crate) async fn apply(&self, state: &AppState, me: &User, ask: Ask, user_id: i64, kind: &str, message: String) -> ApiResult<()> {
+    /// permissions are worked out again when there are roles. `line` is given the tail ([`Self::describe`]), which names what was
+    /// really joined: a role may have been deleted meanwhile.
+    pub(crate) async fn apply(&self, state: &AppState, me: &User, ask: Ask, user_id: i64, kind: &str, line: impl FnOnce(String) -> String) -> ApiResult<()> {
+        let mut joined = Vec::new();
         for role in &self.roles {
-            db::features::apply_role_delta(&state.db, *role, &[user_id], &[]).await?;
+            if db::features::apply_role_delta(&state.db, *role, &[user_id], &[]).await?.is_some() {
+                joined.push(*role);
+            }
         }
+        let message = line(self.describe(&joined));
         if self.roles.is_empty() {
             state.gateway.event(kind, None, None, None, message).await;
         } else {
-            super::access::after_write(state, me, kind, Some(message)).await;
+            crate::features::written(state, &me.username, Some((kind, message))).await;
         }
         if !ask.changes.is_empty() {
             access_change::run(state, ask).await?;
@@ -585,9 +591,9 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
         }
     };
     // 角色（功能權限）與群組（通道分享）。/ Roles (feature permissions) and groups (tunnel sharing).
-    let msg = format!("{actor} created {}{} (signs in with {how}{})", if is_superuser { "the administrator " } else { "" }, user.username, joins.describe());
+    let made = format!("{actor} created {}{} (signs in with {how}", if is_superuser { "the administrator " } else { "" }, user.username);
     // 上面檢查過了。/ Checked above.
-    joins.apply(&state, &me, Ask::new(actor.confirmed(), joins.changes(user.id)), user.id, "user_created", msg).await?;
+    joins.apply(&state, &me, Ask::new(actor.confirmed(), joins.changes(user.id)), user.id, "user_created", |joined| format!("{made}{joined})")).await?;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "admin", "by": me.username })).link("/tunnels/admin/users"),
     );
@@ -603,7 +609,7 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-#[utoipa::path(post, path = "/api/user/users/{id}", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::ManagedUserUpdate, responses((status = 200, body = super::schemas::ManagedUser), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/user/users/{id}", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::ManagedUserUpdate, responses((status = 200, body = super::schemas::ManagedUser), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, body = super::schemas::ErrorBody, description = "last_admin: this is the only administrator left")))]
 async fn update_user(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
@@ -630,23 +636,30 @@ async fn update_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
     };
     // 內容都看過了才動手：不會做了一半才說有一樣不對。/ All of it is read before anything is done, so it never stops halfway over one wrong value.
     let language = body.get("language").map(parse_language).transpose()?;
-    if let Some(on) = is_superuser {
-        if db::users::set_superuser(&state.db, id, on).await? {
-            let bob = &target.username;
-            let what = if on { format!("{actor} made {bob} an administrator") } else { format!("{actor} took the administrator role from {bob}") };
-            state.gateway.event("admin_role", None, None, None, what).await;
-        }
-    }
+    // 會被擋下來的先做：網站要留得住一位管理員，所以停用和拿掉身分都可能被擋。先停用（之後拿掉身分就擋不到他了），再動身分，最後才啟用：
+    // 被擋下來的一定是第一步，請求裡的別樣都還沒動。
+    // What may be refused comes first. The site keeps an administrator, so switching the account off and taking the role can both be
+    // refused. Off first (after that taking the role never is), then the role, and on last: whatever is refused is the first step, with
+    // nothing else of the request done yet.
+    //
     // 停用帳號：登出所有瀏覽器、結束所有進行中的 session（含斷線保留中的終端機）與 MCP agent，token / app 暫停。
     // Disabling: sign out every browser, end every live session (detached terminals too) and agent; tokens / apps pause.
-    let disabled = match is_active {
-        Some(false) => crate::access_recheck::disable(&state, actor, id).await?,
-        Some(true) => {
-            crate::access_recheck::enable(&state, actor, id).await?;
-            None
-        }
-        None => None,
-    };
+    let disabled = if is_active == Some(false) { crate::access_recheck::disable(&state, actor.clone(), id).await? } else { None };
+    if let Some(on) = is_superuser {
+        let bob = &target.username;
+        let told = match db::users::set_superuser(&state.db, id, on).await? {
+            RoleWrite::Changed if on => Some(format!("{actor} made {bob} an administrator")),
+            RoleWrite::Changed => Some(format!("{actor} took the administrator role from {bob}")),
+            RoleWrite::AsItWas => None,
+            // 兩位管理員同時拿掉對方的。/ Two administrators took it from each other at the same moment.
+            RoleWrite::LastAdministrator => return Err(access_change::last_admin()),
+        };
+        // 管理員什麼功能都能用，不是了就照角色的來。/ An administrator may use every feature; one no longer goes by their roles.
+        crate::features::written(&state, &me.username, told.map(|what| ("admin_role", what))).await;
+    }
+    if is_active == Some(true) {
+        crate::access_recheck::enable(&state, actor, id).await?;
+    }
     if let Some(language) = language {
         db::users::settings_update(&state.db, id, SettingsPatch { language: Some(language), ..SettingsPatch::default() }).await?;
     }
@@ -682,6 +695,19 @@ fn _status_unused() -> StatusCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 一個新帳號一開始就在很多角色、很多群組裡：兩邊都說得到。/ A new account that starts in very many roles and groups: both are told.
+    #[test]
+    fn what_an_account_starts_in_fits_into_a_line() {
+        let ids: Vec<i64> = (1..=60).collect();
+        let names = |what: &str| ids.iter().map(|id| (*id, format!("{what}-{id:02}-{}", "x".repeat(60)))).collect::<std::collections::HashMap<_, _>>();
+        let all = Memberships { roles: ids.clone(), groups: ids.clone(), role_names: names("role"), group_names: names("group") };
+        let said = all.describe(&ids);
+        assert!(said.starts_with("; roles \"role-01-") && said.contains(" more; groups \"group-01-") && said.ends_with(" more"), "{said}");
+        assert!(said.chars().count() < 3500, "{}", said.chars().count());
+        let few = Memberships { groups: vec![], ..all };
+        assert_eq!(few.describe(&[1]), format!("; roles \"role-01-{}\"", "x".repeat(60)));
+    }
 
     #[test]
     fn view_modes_are_normalised_and_checked() {

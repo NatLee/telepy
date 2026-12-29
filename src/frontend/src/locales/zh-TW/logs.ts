@@ -195,6 +195,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.user_disabled": "帳號停用",
     "logs.event.user_enabled": "帳號啟用",
     "logs.event.user_signed_out": "由管理員登出",
+    "logs.event.sign_in_reused": "登入 token 被重複使用",
     "logs.event.admin_role": "管理員角色",
     "logs.event.google_link": "Google 連結",
 

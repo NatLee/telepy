@@ -187,7 +187,7 @@ pub async fn rejected_by_fingerprint(db: &Db, tunnel_id: i64, fingerprint: &str)
 /// 呼叫前先用 [`claimants`] 確認那把金鑰不屬於別人的機器（`ssh::host_keys` 的規則）。
 /// Owner confirmation: the rejected key with this fingerprint becomes the only pinned key. Returns whether it existed.
 pub async fn accept(db: &Db, tunnel_id: i64, fingerprint: &str) -> sqlx::Result<Option<HostKeyRow>> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let row: Option<HostKeyRow> = sqlx::query_as(&format!("SELECT {COLS} FROM telepy_device_host_key WHERE tunnel_id = ? AND status = 'rejected' AND fingerprint = ?"))
         .bind(tunnel_id)
         .bind(fingerprint)

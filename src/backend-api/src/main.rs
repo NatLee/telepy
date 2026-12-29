@@ -218,7 +218,7 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
         }
     }
     tokio::spawn(telepy_server::oauth::run_cleanup(state.db.clone()));
-    tokio::spawn(telepy_server::db::retention::run(state.db.clone()));
+    tokio::spawn(telepy_server::db::retention::run(state.db.clone(), state.gateway.event_log().clone()));
     // 裝置自己的位址（hostname / 內網 / 公網 IP），每次連上問一次；開關每一輪讀。
     // Ask each device for its addresses once per connection; the switch is read every round.
     tokio::spawn(telepy_server::device_info::run(state.clone()));
@@ -296,6 +296,22 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received");
 }
 
+/// 下載這幾項離線資料並印出結果；全部成功才是 true。/ Download these offline datasets and print how it went; true when all of them did.
+async fn datasets(config: &Config, wanted: &[&'static str]) -> anyhow::Result<bool> {
+    use telepy_server::datasets::{command, Sources};
+    let mut ok = true;
+    for said in command(config, &Sources::default(), wanted, chrono::Utc::now()).await? {
+        match said {
+            Ok(line) => outln!("  {line}"),
+            Err(why) => {
+                eoutln!("download failed: {why}");
+                ok = false;
+            }
+        }
+    }
+    Ok(ok)
+}
+
 /// 維運指令的結尾：失敗 = 結束碼 1。/ How a maintenance command ends: a failure exits with 1.
 fn finish(ok: bool) -> anyhow::Result<()> {
     if !ok {
@@ -364,20 +380,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let config = Config::from_env();
             let ok = {
                 outln!("Downloading DB-IP Lite into {} ...", config.geoip_dir.display());
-                match telepy_server::datasets::fetch_geoip(&config.geoip_dir, chrono::Utc::now().date_naive()).await {
-                    Ok(lines) => {
-                        for l in lines {
-                            outln!("  {l}");
-                        }
-                        outln!("Done. The running backend loads them within an hour; to load them now: docker compose restart backend");
-                        outln!("{}", telepy_server::datasets::ATTRIBUTION);
-                        true
-                    }
-                    Err(e) => {
-                        eoutln!("download failed:\n{e:#}");
-                        false
-                    }
+                let ok = datasets(&config, &telepy_server::datasets::GEOIP_KINDS).await?;
+                if ok {
+                    outln!("Done. The running backend loads them within an hour; to load them now: docker compose restart backend");
+                    outln!("{}", telepy_server::datasets::ATTRIBUTION);
                 }
+                ok
             };
             finish(ok)
         }
@@ -405,6 +413,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 for (t, e) in &run.failed {
                     outln!("  {t}: FAILED: {e}");
                 }
+                telepy_server::gateway::event_log::from_a_command(&config, telepy_server::carriers::lines(&run)).await;
                 run.ok()
             };
             finish(ok)
@@ -413,17 +422,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let config = Config::from_env();
             let ok = {
                 outln!("Downloading the IEEE OUI registry into {} ...", config.oui_dir.display());
-                match telepy_server::datasets::fetch_oui(&config.oui_dir).await {
-                    Ok(line) => {
-                        outln!("  {line}");
-                        outln!("Done. The running backend loads it within an hour; to load it now: docker compose restart backend");
-                        true
-                    }
-                    Err(e) => {
-                        eoutln!("download failed: {e:#}");
-                        false
-                    }
+                let ok = datasets(&config, &["oui"]).await?;
+                if ok {
+                    outln!("Done. The running backend loads it within an hour; to load it now: docker compose restart backend");
                 }
+                ok
             };
             finish(ok)
         }

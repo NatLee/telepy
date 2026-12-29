@@ -33,6 +33,10 @@ impl RotatingLog {
         Self { path, max: max.max(1), open: None }
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     async fn open(&mut self) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;

@@ -149,13 +149,13 @@ What the provider can do:
 
 - **Create accounts.** The username is the part of `userName` before the `@`, tidied the same way as single sign-on usernames. An account that already exists with that username is never taken over: the provider gets a conflict and you decide what to do.
 - **Change accounts.** Name and email follow the provider.
-- **Switch accounts off.** `active: false` does what disabling the account here does: web sign-ins and live sessions end, MCP agent sessions close, and the keys Telepy installed leave the devices. Switching it back on restores access. The last active admin is never switched off.
-- **Delete accounts.** A delete switches the account off instead of removing it, so recordings, logs and tunnels stay. If the provider later creates the same person again, they get the same account back.
+- **Switch accounts off.** `active: false` does what disabling the account here does: web sign-ins and live sessions end, MCP agent sessions close, and the keys Telepy installed leave the devices. Switching it back on restores access. The last active admin is never switched off; the audit log then says the provider asked.
+- **Delete accounts.** A delete switches the account off instead of removing it, so recordings, logs and tunnels stay. The last active admin isn't switched off here either; the provider only stops managing that account. If the provider later creates the same person again, they get the same account back.
 - **Push groups.** The SCIM tab's **Groups the provider pushes become** decides what each pushed group turns into: a Telepy **role** (feature rules, the default) or a Telepy **group** (tunnel owners can share with it). Pick roles when the provider's groups stand for job functions and groups when they stand for teams. Changing the choice only affects groups pushed afterwards; ones SCIM already made stay what they are. Either way the members are the ones the provider sends, people the provider didn't create are never taken out, a name an existing Telepy role (or group) already has is refused, and a group the provider deletes is deleted here too.
 
 When someone the provider created signs in through single sign-on for the first time, Telepy links that sign-in to their account (the same email, or a `preferred_username` equal to the `userName` the provider sent over SCIM; whole values, so the same name at another domain is someone else), whether or not linking by verified email is on. The email only counts when the provider marks it verified; otherwise anyone at the same provider who changed their email to someone else's would get that account. Microsoft Entra ID never sends that mark, so with Entra take the username from `preferred_username` (the UPN), which still matches.
 
-Only an admin who confirmed it's them can make a token. **Replace token** stops the old one at once; **Turn off** stops provisioning but keeps every account and group it made. The token reaches `/api/scim/v2` and nothing else. The user list marks the accounts a provider manages; a change you make to one of them may be undone by the provider's next sync. Every account and group change appears in the admin **Audit log**.
+Only an admin who confirmed it's them can make a token. **Replace token** stops the old one at once; **Turn off** stops provisioning but keeps every account and group it made. The token reaches `/api/scim/v2` and nothing else. The user list marks the accounts a provider manages; a change you make to one of them may be undone by the provider's next sync. What the provider changes is [in the audit log](#what-the-audit-log-says).
 
 ## What Telepy checks
 
@@ -166,7 +166,19 @@ Only an admin who confirmed it's them can make a token. **Replace token** stops 
 - **A provider can also confirm that it's you** before [the first second step](./accounts.md#adding-two-step-sign-in), instead of the Telepy password. Telepy then asks it for a sign-in at most 15 minutes old (`max_age`), and only the account linked to yours counts. A provider that ignores `max_age` may confirm without asking anything.
 - The client secret is stored encrypted with `SECRET_KEY` and is never shown again after saving.
 
-Every change to a provider and every link or unlink appears in the admin **Audit log**. Sign-ins appear in each person's sign-in history as "Single sign-on".
+## What the audit log says
+
+Every change to a provider and every link or unlink appears in the admin **Audit log**. So does whatever the provider itself changed here, under the provider's name:
+
+| What happened | What the entry says |
+| --- | --- |
+| Someone signed in, and the groups the provider sent put them in a role or took them out of one | `grace joined the roles "Ops", "Dev" (groups from "Corp")` |
+| Those groups made someone an administrator, or ended that | `grace became an administrator (groups from "Corp")` |
+| SCIM made or changed an account | `company directory sync ("Corp") changed the account ann: email "ann@old.example" → "ann@corp.example"` |
+| SCIM switched an account off or back on | `company directory sync ("Corp") disabled ann: 2 browsers signed out` |
+| SCIM made, changed or deleted a role or a group | `company directory sync ("Corp") changed the role "Ops": added ann; removed bob` |
+
+Only what really changed is there: a provider that sends everything again every hour adds nothing. The one exception is a change Telepy didn't make because it would have left the site without an administrator: that is noted once, not at every sync. Sign-ins appear in each person's sign-in history as "Single sign-on".
 
 ## When it doesn't work
 

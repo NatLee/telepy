@@ -74,7 +74,7 @@ async fn free_name(db: &Db, base: &str, except: Option<i64>) -> sqlx::Result<Str
 pub async fn create(db: &Db, tunnel_id: i64, account: &str, created_by: i64, label: &str) -> sqlx::Result<Machine> {
     let now = now_db();
     let username = free_name(db, label, None).await?;
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let user_id = sqlx::query(
         "INSERT INTO auth_user (password, last_login, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) \
          VALUES (?, NULL, 0, ?, '', '', 0, 1, ?, '')",
@@ -129,7 +129,7 @@ pub async fn tidy_names(db: &Db) -> sqlx::Result<u64> {
 pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
     tidy_names(db).await?;
     let gone = "user_id NOT IN (SELECT user_id FROM telepy_api_token)";
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM auth_user WHERE id IN (SELECT user_id FROM {T} WHERE {gone})")).execute(&mut *tx).await?;
     let n = sqlx::query(&format!("DELETE FROM {T} WHERE {gone}")).execute(&mut *tx).await?.rows_affected();
     tx.commit().await?;

@@ -57,6 +57,29 @@ pub async fn only_view(state: &AppState, tunnel: i64, by: i64, person: i64) {
     change(state, by, Change::Edit { tunnel, person, level: Some(Permission::View), accounts: None, expires_at: None }).await;
 }
 
+/// 做一件事，回它的結果和稽核日誌多了哪幾行（種類, 那一句）。/ Does something; its result and the lines the audit log gained: (kind, sentence).
+pub async fn lines_of<T>(app: &TestApp, act: impl std::future::Future<Output = T>) -> (T, Vec<(String, String)>) {
+    let last: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM telepy_gateway_event").fetch_one(&app.state.db.read).await.unwrap();
+    let out = act.await;
+    let lines = sqlx::query_as("SELECT event, message FROM telepy_gateway_event WHERE id > ? ORDER BY id").bind(last).fetch_all(&app.state.db.read).await.unwrap();
+    (out, lines)
+}
+
+/// 日誌該多的就是這一行。/ The one line the log should gain.
+pub fn line(kind: &str, text: impl Into<String>) -> Vec<(String, String)> {
+    vec![(kind.to_string(), text.into())]
+}
+
+/// 公司帳號同步的請求：帶它的權杖、`application/scim+json`。/ A request of the company directory: with its token, as `application/scim+json`.
+pub async fn scim(app: &TestApp, method: Method, path: &str, token: &str, body: Option<Value>) -> Resp {
+    let req = Request::builder().method(method).uri(format!("/api/scim/v2{path}")).header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let req = match body {
+        Some(b) => req.header(header::CONTENT_TYPE, "application/scim+json").body(Body::from(b.to_string())),
+        None => req.header(header::ACCEPT, "application/scim+json").body(Body::empty()),
+    };
+    app.send(req.unwrap()).await
+}
+
 pub async fn spawn() -> TestApp {
     spawn_with(|_| {}).await
 }

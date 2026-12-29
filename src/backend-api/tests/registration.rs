@@ -92,9 +92,14 @@ async fn sign_ups_wait_for_approval_by_default_and_admins_approve_or_decline() {
         .execute(&app.state.db.write)
         .await
         .unwrap();
-    let gone = db::registrations::purge_declined(&app.state.db, &telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::days(7))).await.unwrap();
-    assert_eq!(gone, 1);
+    // 每小時的清理把帳號刪掉，並且說一聲；下一個小時沒有東西可刪，也就沒有那一行。
+    // The hourly clean-up deletes the account and says so; the next hour there is nothing to delete, and no line.
+    let hour = async || common::lines_of(&app, db::retention::round(&app.state.db, app.state.gateway.event_log())).await;
+    let (done, lines) = hour().await;
+    done.unwrap();
+    assert_eq!(lines, common::line("registration", "Telepy itself deleted the account bob: its sign-up was declined over 7 days ago"));
     assert!(db::users::by_username(&app.state.db, "bob").await.unwrap().is_none());
+    assert_eq!(hour().await.1, vec![]);
 
     // 開放：直接開通。/ Open: active at once.
     settings(&app, &admin, json!({"registration_approval": false})).await;
@@ -114,6 +119,7 @@ async fn sign_ups_wait_for_approval_by_default_and_admins_approve_or_decline() {
             ("registration", "root approved alice's sign-up; roles \"ops\"; groups \"sre\""),
             ("registration", "bob asked for an account (with a password)"),
             ("registration", "root declined bob's sign-up: Not on the team"),
+            ("registration", "Telepy itself deleted the account bob: its sign-up was declined over 7 days ago"),
             ("user_created", "carl signed up with a password"),
         ]
     );
@@ -256,7 +262,7 @@ async fn enabling_a_sign_up_from_the_user_list_ends_its_request() {
     // Declined, but the account has signed in before: the purge takes the request and leaves the account.
     sqlx::query("UPDATE auth_user SET last_login = ? WHERE id = ?").bind(telepy_server::util::now_db()).bind(ids["carl"]).execute(&app.state.db.write).await.unwrap();
     let later = telepy_server::util::db_time(chrono::Utc::now() + chrono::Duration::days(1));
-    assert_eq!(db::registrations::purge_declined(&app.state.db, &later).await.unwrap(), 0);
+    assert_eq!(db::registrations::purge_declined(&app.state.db, &later).await.unwrap(), Vec::<String>::new());
     for name in ["bob", "carl"] {
         assert!(db::users::by_username(&app.state.db, name).await.unwrap().is_some(), "{name} is kept");
         assert!(db::registrations::get(&app.state.db, ids[name]).await.unwrap().is_none());

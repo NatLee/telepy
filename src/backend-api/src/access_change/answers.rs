@@ -58,7 +58,7 @@ impl From<sqlx::Error> for Stopped {
 impl From<WriteError> for Stopped {
     fn from(e: WriteError) -> Self {
         match e {
-            WriteError::NotWaiting => Stopped::Unfit(Unfit::NotWaiting),
+            WriteError::Unfit(why) => why.into(),
             WriteError::Db(e) => e.into(),
         }
     }
@@ -92,8 +92,14 @@ impl From<Stopped> for ApiError {
             Unfit::Over => ApiError::field("expires_at", crate::expiry::NOT_AHEAD),
             Unfit::NameTaken => ApiError::validation_list("This tunnel already has a login account of that name."),
             Unfit::NotWaiting => coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first.", vec![]),
+            Unfit::LastAdministrator => last_admin(),
         }
     }
+}
+
+/// 最後一位管理員不能停用，也不能不當管理員：網站會沒有人管。/ The last administrator can't be switched off or lose the role: nobody would be left to run the site.
+pub fn last_admin() -> ApiError {
+    coded(StatusCode::CONFLICT, "last_admin", "This is the only administrator left, so nothing was changed. Make someone else an administrator first.", vec![])
 }
 
 pub(super) fn coded(status: StatusCode, code: &str, msg: impl Into<String>, more: Vec<(&str, Value)>) -> ApiError {
@@ -532,6 +538,7 @@ mod tests {
             (Unfit::Over, 400, json!({ "expires_at": ["Pick a time in the future."] })),
             (Unfit::NameTaken, 400, json!(["This tunnel already has a login account of that name."])),
             (Unfit::NotWaiting, 409, json!({ "error": "Someone else decided this request first.", "code": "already_decided" })),
+            (Unfit::LastAdministrator, 409, json!({ "error": "This is the only administrator left, so nothing was changed. Make someone else an administrator first.", "code": "last_admin" })),
         ];
         for (why, status, body) in cases {
             let e = ApiError::from(Stopped::Unfit(why));

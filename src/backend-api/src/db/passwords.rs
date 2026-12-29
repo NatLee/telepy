@@ -42,7 +42,7 @@ pub struct Pending {
 /// 發一條新連結（同一個帳號還能用的那一條一併撤銷），回傳有沒有撤銷到。
 /// Issue a new link (the account's live one is revoked in the same transaction); returns whether there was one.
 pub async fn create_link(db: &Db, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let replaced = revoke_links_on(&mut tx, user_id).await?;
     sqlx::query(&format!("INSERT INTO {LINK} (user_id, token_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(user_id)
@@ -106,7 +106,7 @@ async fn revoke_links_on(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Res
 /// first". None when the link is no longer usable (nothing written); otherwise whether a to-do ended.
 pub async fn redeem_link(db: &Db, link_id: i64, user_id: i64, password_hash: &str) -> sqlx::Result<Option<bool>> {
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let used = sqlx::query(&format!("UPDATE {LINK} SET used_at = ? WHERE id = ? AND user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
         .bind(&now)
         .bind(link_id)
@@ -138,7 +138,7 @@ pub struct Ended {
 /// 本人換密碼：寫新密碼、舊的重設連結作廢、結束「先換密碼」。
 /// The person changes their own password: write it, revoke older reset links, end "replace it first".
 pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx::Result<Ended> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     super::users::set_password_on(&mut tx, user_id, password_hash).await?;
     let link = revoke_links_on(&mut tx, user_id).await?;
     let to_do = clear_pending_on(&mut tx, user_id, true, false).await?;
@@ -152,7 +152,7 @@ pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx
 /// had a second factor sets one up again afterwards). The to-do's `set_at` is also where the 7 days count from, so it never
 /// exists without the password or the other way round.
 pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, set_by: Option<i64>) -> sqlx::Result<Ended> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     super::users::set_password_on(&mut tx, user_id, password_hash).await?;
     let factors = super::mfa::reset_on(&mut tx, user_id).await?.any();
     let link = revoke_links_on(&mut tx, user_id).await?;
@@ -165,7 +165,7 @@ pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, 
 /// An administrator creates an account that signs in with a temporary password: the account and its "replace it
 /// first" to-do appear together.
 pub async fn create_account_with_temporary(db: &Db, new: super::users::NewUser<'_>, set_by: Option<i64>) -> sqlx::Result<super::users::User> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let (id, _) = super::users::insert(&mut tx, &new, true).await?;
     set_pending_on(&mut tx, id, Pending { must_change_password: true, reenroll_factor: false }, set_by).await?;
     tx.commit().await?;
@@ -220,7 +220,7 @@ async fn set_pending_on(conn: &mut SqliteConnection, user_id: i64, pending: Pend
 
 /// 清掉一項待辦（另一項留著；兩項都沒了就刪列）。回傳是否真的改了。/ Clear one item; the row goes when both are clear.
 pub async fn clear_pending(db: &Db, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let changed = clear_pending_on(&mut tx, user_id, password, factor).await?;
     tx.commit().await?;
     Ok(changed)

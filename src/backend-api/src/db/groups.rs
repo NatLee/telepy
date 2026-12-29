@@ -272,7 +272,7 @@ pub async fn create_tunnel_group(db: &Db, user_id: i64, name: &str, meta: &Meta)
 /// untouched) in one transaction — a failure half way leaves neither. Returns the tunnels a member change involves
 /// (before ∪ after; empty when the members are untouched) and whether anything changed ([`tunnel_grouping`]).
 pub async fn save_tunnel_group(db: &Db, user_id: i64, id: i64, meta: MetaPatch<'_>, tunnels: Option<&[i64]>) -> sqlx::Result<(BTreeSet<i64>, bool)> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let was = tunnel_grouping(&mut tx, user_id).await?;
     // 「之前的成員」在同一個 transaction 裡讀：寫入只有一條連線，讀到的就是這次換掉的那些。
     // The former members are read inside the transaction: with one write connection they are exactly what this replaces.
@@ -305,7 +305,7 @@ pub async fn reorder_tunnel_groups(db: &Db, user_id: i64, ids: &[i64]) -> sqlx::
     let mut seen: BTreeSet<i64> = BTreeSet::new();
     order.retain(|id| seen.insert(*id));
     order.extend(current.iter().map(|g| g.id).filter(|id| !seen.contains(id)));
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let was = tunnel_grouping(&mut tx, user_id).await?;
     for (pos, id) in order.iter().enumerate() {
         sqlx::query("UPDATE telepy_tunnel_group SET position = ? WHERE id = ? AND user_id = ?").bind(pos as i64).bind(id).bind(user_id).execute(&mut *tx).await?;
@@ -319,7 +319,7 @@ pub async fn reorder_tunnel_groups(db: &Db, user_id: i64, ids: &[i64]) -> sqlx::
 /// Delete a tunnel group: its tunnels become ungrouped and grants to it go. Returns the former members.
 pub async fn delete_tunnel_group(db: &Db, user_id: i64, id: i64) -> sqlx::Result<Vec<i64>> {
     let members = tunnel_group_members(db, id).await?;
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query("DELETE FROM telepy_tunnel_group_member WHERE group_id = ? AND user_id = ?").bind(id).bind(user_id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_grant WHERE tunnel_group_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_tunnel_group WHERE id = ? AND user_id = ?").bind(id).bind(user_id).execute(&mut *tx).await?;
@@ -340,7 +340,7 @@ pub async fn tunnel_group_members(db: &Db, group_id: i64) -> sqlx::Result<Vec<i6
 /// 把一條通道放進某組（None = 拿出來）。回傳它原本在哪一組、有沒有變。/ Put a tunnel in a group (None = ungroup); returns
 /// the old group and whether it changed.
 pub async fn set_tunnel_group(db: &Db, user_id: i64, tunnel_id: i64, group_id: Option<i64>) -> sqlx::Result<(Option<i64>, bool)> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let old: Option<i64> = sqlx::query_scalar("SELECT group_id FROM telepy_tunnel_group_member WHERE user_id = ? AND tunnel_id = ?")
         .bind(user_id)
         .bind(tunnel_id)
@@ -424,7 +424,7 @@ pub async fn create_key_group(db: &Db, user_id: i64, name: &str, meta: &Meta) ->
 /// One write for a key group edit (as [`save_tunnel_group`]): name / description / labels (None = untouched) and the
 /// keys (replacing the set; None = untouched) in one transaction. Keys do not leave their other groups (many-to-many).
 pub async fn save_key_group(db: &Db, id: i64, meta: MetaPatch<'_>, keys: Option<&[i64]>) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let was = key_group_state(&mut tx, id).await?;
     if !meta.is_empty() {
         sqlx::query("UPDATE telepy_key_group SET name = COALESCE(?, name), description = COALESCE(?, description), labels = COALESCE(?, labels) WHERE id = ?")
@@ -482,7 +482,7 @@ async fn mirror_old_members(tx: &mut sqlx::SqliteConnection, keys: &[i64]) -> sq
 /// 刪掉金鑰群組：金鑰留著（還在別的群組裡的照舊），授予全部刪掉。呼叫前先用 [`key_group_reach`] 記下要同步的通道。
 /// Delete a key group: the keys stay (in their other groups, if any), its grants go. Take [`key_group_reach`] first to know what to sync.
 pub async fn delete_key_group(db: &Db, user_id: i64, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let members: Vec<i64> = sqlx::query_scalar("SELECT user_key_id FROM telepy_key_group_membership WHERE group_id = ?").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_membership WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_grant WHERE key_group_id = ?").bind(id).execute(&mut *tx).await?;
@@ -523,7 +523,7 @@ pub async fn key_group_members(db: &Db, group_id: i64) -> sqlx::Result<Vec<i64>>
 pub async fn set_key_groups(db: &Db, user_key_id: i64, groups: &[i64]) -> sqlx::Result<Vec<i64>> {
     let old = key_groups_of_key(db, user_key_id).await?;
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query("DELETE FROM telepy_key_group_membership WHERE user_key_id = ?").bind(user_key_id).execute(&mut *tx).await?;
     for g in groups {
         // 只寫還存在的群組（剛被刪掉的不留孤兒列）。/ Only groups that still exist (one deleted meanwhile leaves no orphan row).
@@ -547,7 +547,7 @@ pub async fn replace_key_group_members(db: &Db, group_id: i64, key_ids: &[i64]) 
 
 /// 金鑰被刪除：從每個群組拿掉。/ A deleted key leaves every group.
 pub async fn forget_key(db: &Db, user_key_id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query("DELETE FROM telepy_key_group_membership WHERE user_key_id = ?").bind(user_key_id).execute(&mut *tx).await?;
     mirror_old_members(&mut tx, &[user_key_id]).await?;
     tx.commit().await?;
@@ -585,7 +585,7 @@ pub async fn upsert_grant(db: &Db, key_group_id: i64, target: Target, accounts: 
 pub async fn upsert_grants(db: &Db, key_group_id: i64, targets: &[Target], accounts: Option<&[String]>) -> sqlx::Result<(Vec<i64>, bool)> {
     let names = names_json(accounts);
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let was = key_group_state(&mut tx, key_group_id).await?;
     let mut ids = Vec::with_capacity(targets.len());
     for target in targets {

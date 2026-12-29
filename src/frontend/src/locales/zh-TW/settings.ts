@@ -111,6 +111,7 @@ export const settings: Record<keyof typeof source, string> = {
     "settings.disable.keysLineOffline": "Telepy 裝在 {devices} 台裝置（{accounts} 個帳號）上的金鑰會被移除；其中 {offline} 台離線，連回來時才移除。手動加的金鑰會留著。",
     "settings.disable.doneKeys": "正從 {devices} 台裝置移除他的金鑰。",
     "settings.userUpdateFailed": "更新使用者失敗",
+    "settings.lastAdmin": "這是最後一位管理員，所以什麼都沒有改。請先讓別人也成為管理員。",
 
     "settings.groupCommands": "終端機與指令",
     "settings.commandsBanner": "斷線的網頁終端機最多保留多久、終端機錄影留幾天，以及套用到每條通道的網頁終端機與 MCP agent 的全站指令規則和核准申請要等多久。",

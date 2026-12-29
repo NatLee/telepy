@@ -107,8 +107,9 @@ export function useUserManagement(enabled: boolean) {
                 showSuccess(t("settings.userUpdated"));
                 return { ok: true, value: true };
             }
-            const err = await readJson(res);
-            showError(responseError(res, err, t("settings.userUpdateFailed")));
+            const err = await readJson<{ code?: string }>(res);
+            // 最後一位管理員：兩位管理員同時動手時才會遇到。/ The last administrator: met only when two of them act at the same moment.
+            showError(err?.code === "last_admin" ? t("settings.lastAdmin") : responseError(res, err, t("settings.userUpdateFailed")));
             return failed;
         } catch (e: unknown) {
             showError(e instanceof Error ? e.message : t("settings.userUpdateFailed"));

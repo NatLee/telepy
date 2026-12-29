@@ -42,11 +42,7 @@ pub(super) fn list<S: AsRef<str>>(names: &[S], and: &str) -> String {
     if more > 0 {
         each.push(format!("{more} more"));
     }
-    match each.split_last() {
-        None => String::new(),
-        Some((only, [])) => only.clone(),
-        Some((last, rest)) => format!("{} {and} {last}", rest.join(", ")),
-    }
+    crate::util::and_so_on(&each, and)
 }
 
 /// 不知道有沒有做成。/ When it isn't known whether it was done.
@@ -230,6 +226,7 @@ mod tests {
             (Stopped::Unfit(Unfit::NoAccount), again),
             (Stopped::Unfit(Unfit::NameTaken), again),
             (Stopped::Unfit(Unfit::NotWaiting), again),
+            (Stopped::Unfit(Unfit::LastAdministrator), again),
             // 說的是這件事在哪一頁做，不是那個錯誤自己帶的連結 / the page where this very thing is done, not the link the refusal came with
             (
                 refused(403, json!({ "error": "\"nas\" asks for bob@example.com", "code": "step_up_refused", "link": "https://telepy.example/tunnels/11?tab=access" })),

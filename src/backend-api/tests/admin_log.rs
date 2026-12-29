@@ -7,26 +7,17 @@ use crate::common;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
-use std::future::Future;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use common::{wait, Resp, TestApp};
+use common::{line, lines_of, wait, Resp, TestApp};
 use telepy_server::auth::sessions;
 use telepy_server::client_ip::ClientMeta;
 use telepy_server::device_keys::authorized_keys::parse_public_key;
 use telepy_server::gateway::kinds::KINDS;
 use telepy_server::{db, mfa};
-
-/// 做一件事，回它的結果和紀錄多了哪幾行（種類, 那一句）。/ Does something; its result and the lines the log gained: (kind, sentence).
-async fn lines_of<T>(app: &TestApp, act: impl Future<Output = T>) -> (T, Vec<(String, String)>) {
-    let last: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM telepy_gateway_event").fetch_one(&app.state.db.read).await.unwrap();
-    let out = act.await;
-    let lines = sqlx::query_as("SELECT event, message FROM telepy_gateway_event WHERE id > ? ORDER BY id").bind(last).fetch_all(&app.state.db.read).await.unwrap();
-    (out, lines)
-}
 
 /// 一次請求：要成功，回它寫下的那幾行。/ One request, which must succeed; the lines it wrote.
 async fn said(app: &TestApp, token: &str, method: Method, path: &str, body: Value) -> (Resp, Vec<(String, String)>) {
@@ -34,10 +25,6 @@ async fn said(app: &TestApp, token: &str, method: Method, path: &str, body: Valu
     let (r, lines) = lines_of(app, app.request(method, path, Some(token), Some(body))).await;
     assert!(r.status.is_success(), "{what}: {} {}", r.status, r.text);
     (r, lines)
-}
-
-fn line(kind: &str, text: impl Into<String>) -> Vec<(String, String)> {
-    vec![(kind.to_string(), text.into())]
 }
 
 async fn user_id(app: &TestApp, name: &str) -> i64 {
@@ -86,7 +73,7 @@ async fn what_an_administrator_changes_about_an_account() {
     }
 }
 
-/// 一個請求同時改兩樣：兩件事，兩行。/ One request that changes two things: two lines.
+/// 一個請求同時改兩樣：兩件事，兩行。可能被擋下來的那一步先做，所以停用在前。/ One request that changes two things: two lines. The step that may be refused comes first, so the account is disabled before.
 #[tokio::test]
 async fn one_request_that_changes_two_things_leaves_two_lines() {
     let app = common::spawn().await;
@@ -94,7 +81,30 @@ async fn one_request_that_changes_two_things_leaves_two_lines() {
     let bob = format!("/api/user/users/{}", user_id(&app, "bob").await);
     said(&app, &nat, Method::POST, &bob, json!({"is_superuser": true})).await;
     let (_, lines) = said(&app, &nat, Method::POST, &bob, json!({"is_superuser": false, "is_active": false})).await;
-    assert_eq!(lines, [line("admin_role", "nat took the administrator role from bob"), line("user_disabled", "nat disabled bob: 1 browser signed out")].concat());
+    assert_eq!(lines, [line("user_disabled", "nat disabled bob: 1 browser signed out"), line("admin_role", "nat took the administrator role from bob")].concat());
+}
+
+/// 一行裡的人太多，就說前面的和還有幾個：排在後面的話（拿掉了誰）不會被一行的長度切掉。角色和群組都一樣。
+/// With too many people for one line it names the first and says how many more, so what comes after them (who was taken out) is never cut off by
+/// how long a line may be. The same for roles and for groups.
+#[tokio::test]
+async fn a_line_about_very_many_people_is_told_to_its_end() {
+    let app = common::spawn().await;
+    let (nat, _) = app.admin_and_user("nat", "bob").await;
+    let people = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) \
+         INSERT INTO auth_user (username, password, email, first_name, last_name, is_active, is_staff, is_superuser, date_joined) \
+         SELECT printf('p%03d-%s', i, ?), '!', '', '', '', 1, 0, 0, '2026-12-28 00:00:00' FROM n RETURNING id";
+    let ids: Vec<i64> = sqlx::query_scalar(people).bind("x".repeat(60)).fetch_all(&app.state.db.write).await.unwrap();
+    let (before, after) = ids.split_at(100);
+    for groups in ["/api/access/groups", "/api/access/share-groups"] {
+        let (made, created) = said(&app, &nat, Method::POST, groups, json!({"name": "everyone", "members": before})).await;
+        let members = format!("{groups}/{}/members", made.json["created_id"]);
+        let (_, moved) = said(&app, &nat, Method::POST, &members, json!({"add": after, "remove": before})).await;
+        for (_, text) in created.iter().chain(&moved) {
+            assert!(text.ends_with(" more"), "{groups}: {text}");
+        }
+        assert!(moved.len() == 1 && moved[0].1.contains(": added p101-") && moved[0].1.contains(" more; removed p001-"), "{moved:?}");
+    }
 }
 
 /// 內容有一樣不對，整個請求什麼都不做：不會角色改了、帳號停了，才說語言不認得。
@@ -222,7 +232,7 @@ fn names_are_quoted_by_one_function() {
     let mut by_hand = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
-        let writes = |line: &str| [".event(", "note(", "after_write("].iter().any(|call| line.contains(call));
+        let writes = |line: &str| [".event(", "note(", "written("].iter().any(|call| line.contains(call));
         for (n, line) in text.split("#[cfg(test)]").next().unwrap().lines().enumerate() {
             if line.contains("\\\"{") && (sentences.contains(file) || writes(line)) {
                 by_hand.push(format!("{}:{}: {}", file.strip_prefix(&src).unwrap().display(), n + 1, line.trim()));
@@ -448,6 +458,24 @@ async fn features_and_notification_defaults() {
     ]).await;
 }
 
+/// 建帳號的途中，要加入的角色有一個被刪掉了：帳號建好了，那一行只說真的加入的。
+/// While an account is being made, one of the roles it was to join is deleted: the account is made, and its line names those it did join.
+#[tokio::test]
+async fn a_role_deleted_meanwhile_was_not_joined() {
+    let app = common::spawn().await;
+    let nat = app.login("nat", "pw").await;
+    let role = async |name: &str| app.post("/api/access/groups", Some(&nat), json!({"name": name})).await.json["created_id"].clone();
+    let dev = role("Dev").await;
+    sqlx::query("CREATE TRIGGER meanwhile AFTER INSERT ON auth_user BEGIN DELETE FROM telepy_user_group WHERE name = 'Ops'; END").execute(&app.state.db.write).await.unwrap();
+    for (who, others, joined) in [("lee", vec![&dev], "; roles \"Dev\""), ("kim", vec![], "")] {
+        let ops = role("Ops").await;
+        let roles: Vec<&Value> = [&ops].into_iter().chain(others).collect();
+        let (r, lines) = lines_of(&app, app.post("/api/user/users", Some(&nat), json!({"username": who, "roles": roles}))).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        assert_eq!(lines, line("user_created", format!("nat created {who} (signs in with a setup link, valid for 3 days{joined})")));
+    }
+}
+
 /// 角色的成員：同一個人又加又拿掉，留下的跟原來一樣，就沒有那一行。
 /// A role's members: the same person both added and taken out ends as it was, and leaves no line.
 #[tokio::test]
@@ -508,7 +536,8 @@ async fn sign_in_providers() {
         (Method::DELETE, &token, json!({}), &["nat removed the SCIM token of \"Corp SSO\""]),
         (Method::DELETE, &token, json!({}), &[]),
     ]).await;
-    steps(&app, &nat, "sso_provider", &[(Method::DELETE, &corp, json!({}), &["nat removed the sign-in provider \"Corp SSO\" and its account links"])]).await;
+    // 跟著它走的帳號連結、它管過的帳號和群組，在 `tests/directory_log.rs`。/ The account links that go with it and what it managed: `tests/directory_log.rs`.
+    steps(&app, &nat, "sso_provider", &[(Method::DELETE, &corp, json!({}), &["nat removed the sign-in provider \"Corp SSO\""])]).await;
 }
 
 /// 全站的 webhook：改了哪幾樣，一次一行。自己的 webhook 只有自己收得到，不在這裡說。

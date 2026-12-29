@@ -16,8 +16,9 @@ use sqlx::SqliteConnection;
 
 use super::features::{LABEL, SHARING};
 use super::machines::NOT_A_PERSON;
+use super::users::ANOTHER_ADMINISTRATOR;
 use super::Db;
-use crate::access_change::{Account, AccessTx, Change, Group, MemberEdit, Person, Raise, Row, Share, Tunnel, World};
+use crate::access_change::{Account, AccessTx, Change, Group, MemberEdit, Person, Raise, Row, Share, Tunnel, Unfit, World};
 use crate::permissions::Permission;
 use crate::util::now_db;
 
@@ -270,8 +271,9 @@ pub async fn next_end(db: &Db, since: &str) -> sqlx::Result<Option<String>> {
 
 #[derive(Debug)]
 pub enum WriteError {
-    /// 那個存取申請已經有人決定了。/ Somebody already decided that access request.
-    NotWaiting,
+    /// 寫的時候才看得到套不上去：申請已經有人決定了、要停用的是最後一位管理員。/ It turned out not to fit when it was written: somebody already decided the
+    /// request, or the one to be switched off is the last administrator.
+    Unfit(Unfit),
     Db(sqlx::Error),
 }
 
@@ -296,7 +298,7 @@ pub async fn write(tx: &mut AccessTx, before: &World, after: &World) -> Result<W
             .execute(&mut *c)
             .await?;
         if decided.rows_affected() == 0 {
-            return Err(WriteError::NotWaiting);
+            return Err(WriteError::Unfit(Unfit::NotWaiting));
         }
     }
     write_accounts(c, before, after).await?;
@@ -306,10 +308,20 @@ pub async fn write(tx: &mut AccessTx, before: &World, after: &World) -> Result<W
     write_groups(c, before, after).await?;
     for (id, person) in &after.people {
         if before.people.get(id).is_some_and(|p| p.active != person.active) {
-            sqlx::query("UPDATE auth_user SET is_active = ? WHERE id = ?").bind(person.active).bind(id).execute(&mut *c).await?;
+            switch(c, *id, person.active).await?;
         }
     }
     Ok(out)
+}
+
+/// 啟用、停用一個帳號；網站一定留著一位登入得了的管理員。/ Switches an account on or off; the site always keeps an administrator who can sign in.
+async fn switch(c: &mut SqliteConnection, person: i64, on: bool) -> Result<(), WriteError> {
+    let sql = format!("UPDATE auth_user SET is_active = ?1 WHERE id = ?2 AND (?1 OR NOT is_superuser OR {ANOTHER_ADMINISTRATOR})");
+    if sqlx::query(&sql).bind(on).bind(person).execute(&mut *c).await?.rows_affected() > 0 {
+        return Ok(());
+    }
+    let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth_user WHERE id = ?)").bind(person).fetch_one(&mut *c).await?;
+    Err(WriteError::Unfit(if there { Unfit::LastAdministrator } else { Unfit::NoPerson }))
 }
 
 /// 登入帳號改名、換人登記。/ Login accounts renamed, or registered to someone else now.
@@ -509,7 +521,7 @@ mod tests {
     use super::*;
     use crate::access_change::rule_tests::{busy, changes_that_give, changes_that_take};
     use crate::access_change::samples::*;
-    use crate::access_change::{lines, Unfit};
+    use crate::access_change::lines;
     use crate::permissions::Permission::{Admin, Edit, View};
 
     const BOX: i64 = 11;
@@ -689,8 +701,30 @@ mod tests {
         store(&db, &busy()).await;
         exec(&db, &format!("UPDATE {R} SET status = 'denied' WHERE id = 7")).await;
         let refused = change(&db, &before, &before.apply(&[grant]).unwrap()).await;
-        assert!(matches!(refused, Err(WriteError::NotWaiting)), "{refused:?}");
+        assert!(matches!(refused, Err(WriteError::Unfit(Unfit::NotWaiting))), "{refused:?}");
         assert_eq!(kept(&read(&db, &all()).await), kept(&before));
+    }
+
+    /// 最後一位登入得了的管理員停用不了：帳號停用著的那一位不算數。同一次的別的改動也不算。
+    /// The last administrator who can sign in can't be switched off (one whose account is off doesn't count), and nothing else of that change is done either.
+    #[tokio::test]
+    async fn the_last_administrator_is_never_switched_off() {
+        let db = db().await;
+        store(&db, &busy()).await;
+        exec(&db, &format!("UPDATE auth_user SET is_superuser = id IN ({ALICE}, {BOB})")).await;
+        let off = async |people: &[i64]| {
+            let changes: Vec<Change> = people.iter().map(|person| Change::Active { person: *person, on: false }).collect();
+            let before = read(&db, &Scope::of(&changes)).await;
+            change(&db, &before, &before.apply(&changes).unwrap()).await.map(drop)
+        };
+        off(&[ALICE]).await.unwrap();
+        for people in [vec![BOB], vec![CAROL, BOB]] {
+            let refused = off(&people).await;
+            assert!(matches!(refused, Err(WriteError::Unfit(Unfit::LastAdministrator))), "{people:?}: {refused:?}");
+        }
+        let on: Vec<i64> = sqlx::query_scalar(&format!("SELECT id FROM auth_user WHERE is_active = 1 AND id IN ({ALICE}, {BOB}, {CAROL}) ORDER BY id")).fetch_all(&db.read).await.unwrap();
+        assert_eq!(on, [BOB, CAROL]);
+        off(&[CAROL]).await.unwrap();
     }
 
     #[tokio::test]
@@ -853,8 +887,7 @@ mod tests {
             // 剛建好的群組，還沒有通道分享給它。/ A group just made: no tunnel is shared with it yet.
             ("db/features.rs", "first_members"),
             // 角色管的是功能，跟通道無關。/ Roles are about features, not tunnels.
-            ("db/features.rs", "set_role_members"),
-            ("db/features.rs", "apply_role_delta"),
+            ("db/features.rs", "role_delta"),
             ("db/features.rs", "join_role"),
             ("db/features.rs", "delete_role"),
             // 通道 token 的身分，不是人。/ Tunnel tokens' identities, not people.

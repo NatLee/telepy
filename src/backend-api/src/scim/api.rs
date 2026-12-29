@@ -6,7 +6,7 @@
 //! and changes the accounts and groups it created. Not in the OpenAPI document (that is for people and API tokens;
 //! a SCIM token opens nothing else).
 
-use crate::util::{quoted, JsonAt};
+use crate::util::{from_to, quoted, JsonAt};
 use std::collections::BTreeSet;
 
 use axum::body::Bytes;
@@ -17,12 +17,15 @@ use axum::routing::get;
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::MutexGuard;
 
 use super::{Filter, ScimError, ScimGroup, ScimUser, GROUP_SCHEMA, USER_SCHEMA};
-use crate::access_change::{self, Actor, Ask, Change, MemberEdit};
+use crate::access_change::{self, Actor, Ask, Change, MemberEdit, Stopped, Unfit};
+use crate::api::access::{membership, usernames};
 use crate::db::oidc::Provider;
 use crate::db::scim::{ScimGroupRow, ScimUserRow};
 use crate::db::{self, users::NewUser};
+use crate::oidc::directory::{went_with_it, Wish};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -74,6 +77,14 @@ async fn provider(state: &AppState, headers: &HeaderMap) -> Result<Provider, Sci
     Ok(p)
 }
 
+/// 要改東西的請求：認出是誰，再等到輪到它，之後才去看現在是什麼樣子（輪到的這一次要拿到做完）。兩個重疊的話，後一個看得到前一個做了什麼。
+/// A request that changes something: who it is from, then its turn, and only then is it looked at how things are (the turn is kept until it is
+/// done). When two overlap, the later one sees what the earlier one did.
+async fn changing<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<(Provider, MutexGuard<'a, ()>), ScimError> {
+    let p = provider(state, headers).await?;
+    Ok((p, state.directory.lock().await))
+}
+
 fn body_json(body: &Bytes) -> Result<Value, ScimError> {
     serde_json::from_slice(body).map_err(|e| ScimError::new(400, Some("invalidSyntax"), format!("The body is not JSON: {e}")))
 }
@@ -119,6 +130,7 @@ fn user_json(base: &str, r: &ScimUserRow) -> Value {
     v
 }
 
+/// PATCH 從這裡改起。啟用與否不帶過去：請求說了才算。/ What a PATCH starts from. Whether the account is on is left out: that counts only when the request says it.
 fn as_scim(r: &ScimUserRow) -> ScimUser {
     ScimUser {
         user_name: r.user_name.clone(),
@@ -127,33 +139,83 @@ fn as_scim(r: &ScimUserRow) -> ScimUser {
         family_name: r.last_name.clone(),
         display_name: r.display_name.clone(),
         email: (!r.email.is_empty()).then(|| r.email.clone()),
-        active: r.is_active,
+        active: None,
     }
 }
 
-/// 寫進 Telepy：資料、紀錄、啟用狀態（停用走跟管理員停用帳號同一條路）。
-/// Write it into Telepy: profile, record, active state (deactivating takes the admin's disable path).
-async fn store(state: &AppState, p: &Provider, user_id: i64, was_active: bool, u: &ScimUser) -> Result<(), ScimError> {
-    db::scim::set_profile(&state.db, user_id, &u.given_name, &u.family_name, u.email.as_deref().unwrap_or("")).await.map_err(internal)?;
-    db::scim::upsert_user(&state.db, p.id, user_id, &u.user_name, u.external_id.as_deref(), u.display_name.as_deref()).await.map_err(internal)?;
-    if was_active && !u.active {
-        // 最後一位管理員不停用（網站不能沒人管）。/ Never the last active administrator.
-        let admin = db::users::by_id(&state.db, user_id).await.map_err(internal)?.filter(|x| x.is_superuser);
-        if let Some(admin) = admin {
-            if db::oidc::other_admins(&state.db, user_id).await.map_err(internal)? == 0 {
-                state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) asked to deactivate {}, the last administrator; left active", p.name, admin.username)).await;
-                return Ok(());
-            }
+/// 稽核日誌的一行：是哪個目錄、做了什麼。/ A line in the audit log: which directory, and what it did.
+async fn note(state: &AppState, p: &Provider, kind: &str, what: String) {
+    state.gateway.event(kind, None, None, None, format!("{} {what}", Actor::directory(&p.name))).await;
+}
+
+/// 寫進 Telepy：先是資料（`back` = 連同把帳號接回來；`to` 見 [`db::scim::set_details`]），再來是啟用或停用，請求說到了才動。資料的那幾行
+/// 緊跟著寫入：後面那一步可能不照做。`false` = 帳號不歸它管（`back` 的話：不是它放掉過的），什麼都沒做。
+/// Writes it into Telepy: the details first (`back` = taking the account back along with them; `to`: see [`db::scim::set_details`]), then
+/// whether the account is on, only if the request says so. The lines about the details come right after they are written, for the next
+/// step may be refused. `false` = it doesn't manage the account (with `back`: it is not one it let go of), and nothing was done.
+async fn store(state: &AppState, p: &Provider, user_id: i64, back: bool, to: impl FnOnce(&ScimUserRow) -> Result<ScimUser, ScimError> + Send) -> Result<bool, ScimError> {
+    let Some(stored) = db::scim::set_details(&state.db, p.id, user_id, back, to).await.map_err(internal)? else { return Ok(false) };
+    let (was, is) = stored?;
+    if back {
+        note(state, p, "scim_user", format!("manages the account {} again", was.username)).await;
+    }
+    let changed = changes(&was, &is);
+    if !changed.is_empty() {
+        note(state, p, "scim_user", format!("changed the account {}: {}", was.username, changed.join("; "))).await;
+    }
+    if let Some(on) = is.active {
+        switch(state, p, &was, on).await?;
+    }
+    Ok(true)
+}
+
+/// PUT 和 PATCH：改完，回帳號現在的樣子。/ PUT and PATCH: changes the account and answers with how it is now.
+async fn stored(state: &AppState, headers: &HeaderMap, p: &Provider, user_id: i64, to: impl FnOnce(&ScimUserRow) -> Result<ScimUser, ScimError> + Send) -> Res {
+    if !store(state, p, user_id, false, to).await? {
+        return Err(no_such_user());
+    }
+    let r = managed(state, p, user_id).await?;
+    Ok(scim_response(StatusCode::OK, user_json(&base(state, headers), &r)))
+}
+
+/// 帳號的資料改了哪幾樣。`displayName` 和 `externalId` 只是替目錄記著，Telepy 自己不看，所以不說。
+/// What changed of an account's details. `displayName` and `externalId` are only kept for the directory and nothing in Telepy reads
+/// them, so they aren't told.
+fn changes(was: &ScimUserRow, is: &ScimUser) -> Vec<String> {
+    let shown = |text: &str| if text.is_empty() { "none".to_string() } else { quoted(text) };
+    let email = is.email.as_deref().unwrap_or_default();
+    [("email", was.email.as_str(), email), ("first name", &was.first_name, &is.given_name), ("last name", &was.last_name, &is.family_name), ("userName", &was.user_name, &is.user_name)]
+        .into_iter()
+        .filter_map(|(what, was, is)| from_to(what, was, is, shown))
+        .collect()
+}
+
+/// 啟用或停用，跟管理員在網頁上做的同一條路。最後一位管理員不停用：目錄每隔幾分鐘會再要求一次，所以只說第一次。
+/// Switches the account on or off, the way an administrator does it on the web. The last administrator is never switched off: the
+/// directory asks again every few minutes, so only the first time is told.
+async fn switch(state: &AppState, p: &Provider, who: &ScimUserRow, on: bool) -> Result<(), ScimError> {
+    let by = Actor::directory(&p.name);
+    let mut refused = false;
+    if on && !who.is_active {
+        crate::access_recheck::enable(state, by, who.user_id).await.map_err(broken)?;
+    } else if !on && who.is_active {
+        match crate::access_recheck::disable(state, by, who.user_id).await {
+            Err(Stopped::Unfit(Unfit::LastAdministrator)) => refused = true,
+            done => drop(done.map_err(broken)?),
         }
-        crate::access_recheck::disable(state, Actor::directory(&p.name), user_id).await.map_err(broken)?;
-    } else if !was_active && u.active {
-        crate::access_recheck::enable(state, Actor::directory(&p.name), user_id).await.map_err(broken)?;
+    }
+    if state.refusals.first(Wish::SwitchOff, p.id, who.user_id, refused) {
+        note(state, p, "scim_user", format!("asked to disable {}, the last administrator: the account stays on", who.username)).await;
     }
     Ok(())
 }
 
+fn no_such_user() -> ScimError {
+    ScimError::new(404, None, "No such user.")
+}
+
 async fn managed(state: &AppState, p: &Provider, user_id: i64) -> Result<ScimUserRow, ScimError> {
-    db::scim::user(&state.db, p.id, user_id).await.map_err(internal)?.ok_or_else(|| ScimError::new(404, None, "No such user."))
+    db::scim::user(&state.db, p.id, user_id).await.map_err(internal)?.ok_or_else(no_such_user)
 }
 
 // ---------------------------------------------------------------- discovery
@@ -234,15 +296,12 @@ async fn get_user(State(state): State<AppState>, headers: HeaderMap, Path(id): P
 }
 
 async fn create_user(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Res {
-    let p = provider(&state, &headers).await?;
+    let (p, _turn) = changing(&state, &headers).await?;
     let u = super::user_from_resource(&body_json(&body)?)?;
     let username = telepy_username(&u.user_name).ok_or_else(|| ScimError::bad("userName gives no usable Telepy username."))?;
     let user_id = match db::users::by_username(&state.db, &username).await.map_err(internal)? {
         // 這個提供者以前建過、後來刪掉的：接回來。/ Provisioned here before and deleted since: bring it back.
-        Some(existing) if db::scim::was_deleted(&state.db, p.id, existing.id).await.map_err(internal)? => {
-            store(&state, &p, existing.id, existing.is_active, &u).await?;
-            existing.id
-        }
+        Some(existing) if store(&state, &p, existing.id, true, |_| Ok(u.clone())).await? => existing.id,
         Some(existing) if db::scim::user(&state.db, p.id, existing.id).await.map_err(internal)?.is_some() => {
             return Err(ScimError::new(409, Some("uniqueness"), format!("{} is already provisioned.", u.user_name)));
         }
@@ -253,11 +312,12 @@ async fn create_user(State(state): State<AppState>, headers: HeaderMap, body: By
         None => {
             let hash = crate::auth::password::unusable_password();
             let email = u.email.clone().unwrap_or_default();
-            let created = db::users::create_as(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: &u.given_name, last_name: &u.family_name }, u.active)
+            let on = u.active != Some(false);
+            let created = db::users::create_as(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: &u.given_name, last_name: &u.family_name }, on)
                 .await
                 .map_err(|e| if crate::error::is_unique_violation(&e) { ScimError::new(409, Some("uniqueness"), "That username was just taken.") } else { internal(e) })?;
-            db::scim::upsert_user(&state.db, p.id, created.id, &u.user_name, u.external_id.as_deref(), u.display_name.as_deref()).await.map_err(internal)?;
-            state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) created {username}", p.name)).await;
+            note(&state, &p, "scim_user", format!("created the account {username}{}", if on { "" } else { ", disabled" })).await;
+            db::scim::add_user(&state.db, p.id, created.id, &u).await.map_err(internal)?;
             state.webhooks.emit(
                 crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": username, "via": "scim", "provider": p.name })).link("/tunnels/admin/users"),
             );
@@ -269,33 +329,28 @@ async fn create_user(State(state): State<AppState>, headers: HeaderMap, body: By
 }
 
 async fn replace_user(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Res {
-    let p = provider(&state, &headers).await?;
-    let r = managed(&state, &p, id_of(&id)?).await?;
-    let u = super::user_from_resource(&body_json(&body)?)?;
-    store(&state, &p, r.user_id, r.is_active, &u).await?;
-    let r = managed(&state, &p, r.user_id).await?;
-    Ok(scim_response(StatusCode::OK, user_json(&base(&state, &headers), &r)))
+    let (p, _turn) = changing(&state, &headers).await?;
+    let (id, u) = (id_of(&id)?, super::user_from_resource(&body_json(&body)?)?);
+    stored(&state, &headers, &p, id, |_| Ok(u)).await
 }
 
 async fn patch_user(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Res {
-    let p = provider(&state, &headers).await?;
-    let r = managed(&state, &p, id_of(&id)?).await?;
-    let u = super::apply_user_patch(&as_scim(&r), &body_json(&body)?)?;
-    store(&state, &p, r.user_id, r.is_active, &u).await?;
-    let r = managed(&state, &p, r.user_id).await?;
-    Ok(scim_response(StatusCode::OK, user_json(&base(&state, &headers), &r)))
+    let (p, _turn) = changing(&state, &headers).await?;
+    let (id, body) = (id_of(&id)?, body_json(&body)?);
+    stored(&state, &headers, &p, id, |now| super::apply_user_patch(&as_scim(now), &body)).await
 }
 
 /// DELETE = 停用並不再由這個提供者管理（之後 GET 是 404）；帳號本身留著，紀錄與歸屬都在。
 /// DELETE = deactivate and stop managing (GET answers 404 afterwards); the account itself stays.
 async fn delete_user(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Res {
-    let p = provider(&state, &headers).await?;
+    let (p, _turn) = changing(&state, &headers).await?;
     let r = managed(&state, &p, id_of(&id)?).await?;
-    let mut u = as_scim(&r);
-    u.active = false;
-    store(&state, &p, r.user_id, r.is_active, &u).await?;
-    db::scim::mark_deleted(&state.db, p.id, r.user_id).await.map_err(internal)?;
-    state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) removed {} (account kept, deactivated)", p.name, r.username)).await;
+    switch(&state, &p, &r, false).await?;
+    if db::scim::stop_managing(&state.db, p.id, r.user_id).await.map_err(internal)? {
+        note(&state, &p, "scim_user", format!("stopped managing the account {} (it stays)", r.username)).await;
+        // 之後它再接回來、又要求停用，是新的一次。/ Should it take the account back and ask again, that is a new time.
+        state.refusals.first(Wish::SwitchOff, p.id, r.user_id, false);
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -322,44 +377,52 @@ fn group_json(base: &str, g: &ScimGroupRow, members: Option<&[(i64, String)]>) -
     v
 }
 
+/// 這個提供者管理的帳號。/ The accounts this provider manages.
+async fn its_accounts(state: &AppState, p: &Provider) -> Result<BTreeSet<i64>, ScimError> {
+    Ok(db::scim::users(&state.db, p.id).await.map_err(internal)?.iter().map(|r| r.user_id).collect())
+}
+
 /// 群組裡這個提供者管理的成員（回給身分提供者的只有這些）。/ The group's members this provider manages (all it is shown).
 async fn managed_members(state: &AppState, p: &Provider, group_id: i64) -> Result<Vec<(i64, String)>, ScimError> {
-    let mine: BTreeSet<i64> = db::scim::users(&state.db, p.id).await.map_err(internal)?.iter().map(|r| r.user_id).collect();
+    let mine = its_accounts(state, p).await?;
     Ok(db::scim::members(&state.db, group_id).await.map_err(internal)?.into_iter().filter(|(id, _)| mine.contains(id)).collect())
 }
 
-/// 換掉這個提供者管理的成員：管理員手動加的（不是它管理的帳號）留著。
-/// Replace the members this provider manages; members it doesn't manage (added by hand) stay.
-async fn set_members(state: &AppState, p: &Provider, group_id: i64, role: bool, wanted: &BTreeSet<i64>) -> Result<(), ScimError> {
-    let mine: BTreeSet<i64> = db::scim::users(&state.db, p.id).await.map_err(internal)?.iter().map(|r| r.user_id).collect();
-    let current: BTreeSet<i64> = db::scim::members(&state.db, group_id).await.map_err(internal)?.into_iter().map(|(id, _)| id).collect();
-    let add: BTreeSet<i64> = wanted.iter().filter(|id| mine.contains(id) && !current.contains(id)).copied().collect();
-    let remove: BTreeSet<i64> = current.iter().filter(|id| mine.contains(id) && !wanted.contains(id)).copied().collect();
-    if add.is_empty() && remove.is_empty() {
-        return Ok(());
-    }
-    if !role {
-        return change(state, p, Change::Members { group: group_id, edit: MemberEdit::Delta { add, remove } }).await;
-    }
-    db::features::apply_role_delta(&state.db, group_id, &Vec::from_iter(add), &Vec::from_iter(remove)).await.map_err(internal)?;
-    after_role_change(state, p);
-    Ok(())
+/// 這個提供者看到的這個群組（成員只有它管理的帳號）。/ The group as this provider sees it (of its members, only the accounts it manages).
+async fn as_seen(state: &AppState, p: &Provider, g: &ScimGroupRow) -> Result<ScimGroup, ScimError> {
+    let members = managed_members(state, p, g.group_id).await?.into_iter().map(|(id, _)| id).collect();
+    Ok(ScimGroup { display_name: g.name.clone(), external_id: g.external_id.clone(), members })
 }
 
 /// 群組的成員變了、或群組沒了：分享給它的通道跟著走。沒有人可以問，所以不會因為要確認是本人而停下來。
 /// A group's members change, or the group goes: the tunnels shared with it follow. There is nobody to ask, so it never stops for a
 /// confirmation.
 async fn change(state: &AppState, p: &Provider, change: Change) -> Result<(), ScimError> {
-    access_change::run(state, Ask::new(Actor::directory(&p.name), vec![change])).await.map(|_| ()).map_err(broken)
+    match access_change::run(state, Ask::new(Actor::directory(&p.name), vec![change])).await {
+        Ok(_) => Ok(()),
+        // 輪到它的時候，群組已經被刪掉了。/ By its turn the group had been deleted.
+        Err(Stopped::Unfit(Unfit::NoGroup)) => Err(no_such_group()),
+        Err(e) => Err(broken(e)),
+    }
 }
 
-/// 角色變了：功能權限跟著變（快取作廢、結束失去功能的 session）。/ A role changed: feature access follows (invalidate, end sessions that lost a feature).
-fn after_role_change(state: &AppState, p: &Provider) {
-    state.features.invalidate();
-    let (state, by) = (state.clone(), format!("{} (SCIM)", p.name));
-    tokio::spawn(async move {
-        crate::features::end_denied_sessions(&state, &by).await;
-    });
+/// 角色或群組寫過了，說一聲（`what` = 改到了什麼）；角色的話，大家能用的功能跟著變（[`crate::features::written`]）。
+/// A role or a group was written: it is told (`what` = what was changed), and with a role people's features follow ([`crate::features::written`]).
+async fn written(state: &AppState, p: &Provider, role: bool, what: Option<String>) {
+    let by = Actor::directory(&p.name).to_string();
+    match what.map(|what| (kind(role), format!("{by} {what}"))) {
+        told if role => crate::features::written(state, &by, told).await,
+        Some((kind, what)) => state.gateway.event(kind, None, None, None, what).await,
+        None => {}
+    }
+}
+
+fn noun(role: bool) -> &'static str {
+    if role { "role" } else { "group" }
+}
+
+fn no_such_group() -> ScimError {
+    ScimError::new(404, None, "No such group.")
 }
 
 /// 這個提供者推來的群組要變成角色還是群組。/ Whether this provider's pushed groups become roles or groups.
@@ -368,7 +431,7 @@ fn pushes_roles(p: &Provider) -> bool {
 }
 
 async fn managed_group(state: &AppState, p: &Provider, id: i64) -> Result<ScimGroupRow, ScimError> {
-    db::scim::group(&state.db, p.id, id).await.map_err(internal)?.ok_or_else(|| ScimError::new(404, None, "No such group."))
+    db::scim::group(&state.db, p.id, id).await.map_err(internal)?.ok_or_else(no_such_group)
 }
 
 async fn list_groups(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Res {
@@ -407,27 +470,24 @@ async fn get_group(State(state): State<AppState>, headers: HeaderMap, Path(id): 
     Ok(scim_response(StatusCode::OK, group_json(&base(&state, &headers), &g, members.as_deref())))
 }
 
-fn check_group_name(name: &str) -> Result<(), ScimError> {
+/// 這個名稱能不能用：長度，以及還沒有別的角色（或群組）叫這個。/ Whether the name can be used: its length, and no other role (or group) having it.
+async fn check_free(state: &AppState, role: bool, name: &str, but: Option<i64>) -> Result<(), ScimError> {
     if name.chars().count() > 64 {
         return Err(ScimError::bad("displayName is at most 64 characters in Telepy."));
+    }
+    let taken = if role { db::features::name_taken(&state.db, name, but).await } else { db::features::share_group_name_taken(&state.db, name, but).await };
+    if taken.map_err(internal)? {
+        return Err(ScimError::new(409, Some("uniqueness"), format!("Telepy already has a {} named {name}.", noun(role))));
     }
     Ok(())
 }
 
 async fn create_group(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Res {
-    let p = provider(&state, &headers).await?;
+    let (p, _turn) = changing(&state, &headers).await?;
     let g = super::group_from_resource(&body_json(&body)?)?;
-    check_group_name(&g.display_name)?;
     // 角色跟角色比名稱，群組跟管理員維護的群組比。/ Roles are named among roles, groups among admin-kept groups.
     let role = pushes_roles(&p);
-    let (taken, noun) = if role {
-        (db::features::name_taken(&state.db, &g.display_name, None).await.map_err(internal)?, "role")
-    } else {
-        (db::features::share_group_name_taken(&state.db, &g.display_name, None).await.map_err(internal)?, "group")
-    };
-    if taken {
-        return Err(ScimError::new(409, Some("uniqueness"), format!("Telepy already has a {noun} named {}.", g.display_name)));
-    }
+    check_free(&state, role, &g.display_name, None).await?;
     // 同一個身分提供者不會有兩個同名的對應（中途改了「推送成角色 / 群組」也一樣），不然 displayName 篩選會找到兩個。
     // One provider never maps two groups of the same name (also after switching roles / groups), or a displayName filter
     // would find two.
@@ -436,81 +496,106 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, body: B
         return Err(ScimError::new(409, Some("uniqueness"), format!("This provider already pushed a group named {}.", g.display_name)));
     }
     let description = format!("Managed by {} (SCIM)", p.name);
+    let members: Vec<i64> = its_accounts(&state, &p).await?.intersection(&g.members).copied().collect();
     let id = if role {
-        db::features::create_group(&state.db, &g.display_name, &description).await
+        db::features::create_group(&state.db, &g.display_name, &description, &members).await
     } else {
-        db::features::create_share_group(&state.db, &g.display_name, &description, &[]).await
+        db::features::create_share_group(&state.db, &g.display_name, &description, &members).await
     }
     .map_err(internal)?;
+    let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await) };
+    written(&state, &p, role, Some(format!("created the {} {}{with}", noun(role), quoted(&g.display_name)))).await;
     db::scim::insert_group(&state.db, p.id, id, g.external_id.as_deref()).await.map_err(internal)?;
-    set_members(&state, &p, id, role, &g.members).await?;
-    state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) created the {noun} {}", p.name, quoted(&g.display_name))).await;
     let row = managed_group(&state, &p, id).await?;
     let members = managed_members(&state, &p, id).await?;
     Ok(scim_response(StatusCode::CREATED, group_json(&base(&state, &headers), &row, Some(&members))))
 }
 
-/// PUT / PATCH 之後：改名、externalId、成員。/ After PUT / PATCH: rename, externalId, members.
-async fn store_group(state: &AppState, p: &Provider, row: &ScimGroupRow, g: &ScimGroup) -> Result<(), ScimError> {
-    let role = row.is_role();
-    let noun = if role { "role" } else { "group" };
-    if g.display_name != row.name {
-        check_group_name(&g.display_name)?;
-        let taken = if role {
-            db::features::name_taken(&state.db, &g.display_name, Some(row.group_id)).await
-        } else {
-            db::features::share_group_name_taken(&state.db, &g.display_name, Some(row.group_id)).await
-        }
-        .map_err(internal)?;
-        if taken {
-            return Err(ScimError::new(409, Some("uniqueness"), format!("Telepy already has a {noun} named {}.", g.display_name)));
-        }
-        if role {
-            db::features::update_group(&state.db, row.group_id, Some(&g.display_name), None).await
-        } else {
-            db::features::update_share_group(&state.db, row.group_id, Some(&g.display_name), None).await
-        }
-        .map_err(internal)?;
-        state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) renamed the {noun} {} to {}", p.name, quoted(&row.name), quoted(&g.display_name))).await;
+/// 日誌裡的種類：群組跟管理員在網頁上改的一樣；角色是同步自己的。/ The kind of line: a group's is that of a change made on the web, a role's is the sync's own.
+fn kind(role: bool) -> &'static str {
+    if role { "scim_group" } else { "share_group" }
+}
+
+/// PUT / PATCH 之後，從 `was`（改之前它看到的）變成 `g`：改名、externalId、成員。角色的改名和進出是同一行；群組的進出走 [`change`]，自己
+/// 有一行。
+/// After PUT / PATCH, from `was` (as it saw the group before) to `g`: the name, externalId and members. A role's new name and its comings
+/// and goings are one line; a group's members go through [`change`], which writes a line of its own.
+async fn store_group(state: &AppState, p: &Provider, row: &ScimGroupRow, was: &ScimGroup, g: &ScimGroup) -> Result<(), ScimError> {
+    let (id, role) = (row.group_id, row.is_role());
+    let renamed = g.display_name != was.display_name;
+    if renamed {
+        check_free(state, role, &g.display_name, Some(id)).await?;
     }
-    db::scim::touch_group(&state.db, p.id, row.group_id, g.external_id.as_deref()).await.map_err(internal)?;
-    set_members(state, p, row.group_id, role, &g.members).await
+    // 進來的只收它管理的帳號；它沒管的成員不在 `was` 裡，所以管理員手動加的人留著。/ Only accounts it manages come in; members it doesn't manage aren't in `was`, so whoever was added by hand stays.
+    let mine = its_accounts(state, p).await?;
+    let add: BTreeSet<i64> = g.members.difference(&was.members).filter(|id| mine.contains(id)).copied().collect();
+    let remove: BTreeSet<i64> = was.members.difference(&g.members).copied().collect();
+    let moved = !(add.is_empty() && remove.is_empty());
+    let mut changed = Vec::new();
+    let done: sqlx::Result<()> = async {
+        if renamed {
+            let (name, db) = (Some(g.display_name.as_str()), &state.db);
+            let there = if role { db::features::update_group(db, id, name, None).await? } else { db::features::update_share_group(db, id, name, None).await? };
+            if there {
+                changed.push(format!("renamed it to {}", quoted(&g.display_name)));
+            }
+        }
+        db::scim::touch_group(&state.db, p.id, id, g.external_id.as_deref()).await?;
+        if role && moved {
+            let (added, removed) = db::features::apply_role_delta(&state.db, id, &Vec::from_iter(add.clone()), &Vec::from_iter(remove.clone())).await?.unwrap_or_default();
+            changed.extend(membership(state, &added, &removed).await);
+        }
+        Ok(())
+    }
+    .await;
+    // 後面有一步沒做成，前面改了的也要說。/ What was changed is told even when a later step failed.
+    if renamed || moved {
+        let what = (!changed.is_empty()).then(|| format!("changed the {} {}: {}", noun(role), quoted(&row.name), changed.join("; ")));
+        written(state, p, role, what).await;
+    }
+    done.map_err(internal)?;
+    if moved && !role {
+        change(state, p, Change::Members { group: id, edit: MemberEdit::Delta { add, remove } }).await?;
+    }
+    Ok(())
 }
 
 async fn replace_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Res {
-    let p = provider(&state, &headers).await?;
+    let (p, _turn) = changing(&state, &headers).await?;
     let row = managed_group(&state, &p, id_of(&id)?).await?;
     let g = super::group_from_resource(&body_json(&body)?)?;
-    store_group(&state, &p, &row, &g).await?;
+    store_group(&state, &p, &row, &as_seen(&state, &p, &row).await?, &g).await?;
     let row = managed_group(&state, &p, row.group_id).await?;
     let members = managed_members(&state, &p, row.group_id).await?;
     Ok(scim_response(StatusCode::OK, group_json(&base(&state, &headers), &row, Some(&members))))
 }
 
 async fn patch_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Res {
-    let p = provider(&state, &headers).await?;
+    let (p, _turn) = changing(&state, &headers).await?;
     let row = managed_group(&state, &p, id_of(&id)?).await?;
-    let now = ScimGroup { display_name: row.name.clone(), external_id: row.external_id.clone(), members: managed_members(&state, &p, row.group_id).await?.into_iter().map(|(id, _)| id).collect() };
-    let g = super::apply_group_patch(&now, &body_json(&body)?)?;
-    store_group(&state, &p, &row, &g).await?;
+    let was = as_seen(&state, &p, &row).await?;
+    let g = super::apply_group_patch(&was, &body_json(&body)?)?;
+    store_group(&state, &p, &row, &was, &g).await?;
     let row = managed_group(&state, &p, row.group_id).await?;
     let members = managed_members(&state, &p, row.group_id).await?;
     Ok(scim_response(StatusCode::OK, group_json(&base(&state, &headers), &row, Some(&members))))
 }
 
 async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Res {
-    let p = provider(&state, &headers).await?;
+    let (p, _turn) = changing(&state, &headers).await?;
     let row = managed_group(&state, &p, id_of(&id)?).await?;
-    if row.is_role() {
-        db::features::delete_role(&state.db, row.group_id).await.map_err(internal)?;
-        after_role_change(&state, &p);
+    let role = row.is_role();
+    if role {
+        let gone = db::features::delete_role(&state.db, row.group_id).await.map_err(internal)?;
+        written(&state, &p, role, gone.then(|| format!("deleted the role {}", quoted(&row.name)))).await;
+        // 別人搶先刪掉的：跟著走的那些也是那個人的事。/ Somebody else was faster: what goes with it is theirs to tell as well.
+        if !gone {
+            return Err(no_such_group());
+        }
     } else {
         change(&state, &p, Change::DeleteGroup { group: row.group_id }).await?;
     }
-    db::oidc::forget_user_group(&state.db, row.group_id).await.map_err(internal)?;
-    db::scim::forget_group(&state.db, row.group_id).await.map_err(internal)?;
-    let noun = if row.is_role() { "role" } else { "group" };
-    state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) deleted the {noun} {}", p.name, quoted(&row.name))).await;
+    went_with_it(&state, kind(role), Actor::directory(&p.name), noun(role), (row.group_id, &row.name)).await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
