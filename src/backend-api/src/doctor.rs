@@ -268,7 +268,11 @@ async fn database_checks(config: &Config, db: Result<&Db, &String>) -> Vec<Check
     if missing.is_empty() {
         let users: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM auth_user WHERE {}", crate::db::users::PEOPLE)).fetch_one(&db.read).await.unwrap_or(0);
         let tunnels: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authorized_keys_reverseserverauthorizedkeys").fetch_one(&db.read).await.unwrap_or(0);
-        out.push(check("database", "database", Status::Ok, format!("{} ({users} users, {tunnels} tunnels)", config.db_path.display())).fp(&[]));
+        match rows_kept_waiting(db.audit.waiting()) {
+            // 指紋是這一次等待從什麼時候開始：確認過的是這一次，下一次是另一回事。/ The fingerprint is when this wait began: what was acknowledged is this one, and the next is another matter.
+            Some((busy, since)) => out.push(check("database", "database", Status::Warn, format!("{}: {busy}", config.db_path.display())).fp(&["busy", &since.to_string()])),
+            None => out.push(check("database", "database", Status::Ok, format!("{} ({users} users, {tunnels} tunnels)", config.db_path.display())).fp(&[])),
+        }
         if users == 0 {
             out.push(check("accounts", "accounts", Status::Info, "no account yet: the first sign-up becomes the administrator (or run telepy-server create-superuser in the backend container)"));
         }
@@ -277,6 +281,20 @@ async fn database_checks(config: &Config, db: Result<&Db, &String>) -> Vec<Check
         out.push(check("database", "database", Status::Warn, format!("tables missing: {list}. Restart the backend or run telepy-server migrate")).fp(&[&list]));
     }
     out
+}
+
+/// 稽核日誌的新行等資料庫等了一分鐘以上：那一行等多久都不放棄（`audit_chain::writing`），所以要有人看得到它在等，不然只有後端自己的 log
+/// 裡一句警告。`None` = 沒有在等，或才剛開始等。
+/// New lines of the audit log have waited a minute or more for the database: a line never gives up (`audit_chain::writing`), so
+/// somebody has to be able to see it waiting, where there was one warning in the backend's own log. `None` = none waits, or only just.
+fn rows_kept_waiting(waiting: Option<db::audit_chain::KeptWaiting>) -> Option<(String, i64)> {
+    let kept = waiting.filter(|kept| kept.long >= Duration::from_secs(60))?;
+    let minutes = crate::util::human_duration(i64::try_from((kept.long.as_secs() / 60).saturating_mul(60)).unwrap_or(i64::MAX));
+    let lines = if kept.rows == 1 { "1 new line of the audit log waits to be written, and has for".to_string() } else { format!("{} new lines of the audit log wait to be written, the first of them for", kept.rows) };
+    let said = format!(
+        "busy. {lines} {minutes}: something else holds the database (a telepy-server command that is still running beside the server, or a copy of the file being made). They are written once it is free, and are lost if the backend stops first."
+    );
+    Some((said, kept.since))
 }
 
 /// 每條隧道的服務金鑰、共用的服務金鑰、gateway 主機金鑰。/ Per-tunnel service keys, the shared service key, gateway host keys.
@@ -638,6 +656,20 @@ pub fn render(checks: &[Check]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_lines_kept_waiting_are_told_after_a_minute() {
+        let kept = |rows, secs| Some(db::audit_chain::KeptWaiting { rows, long: Duration::from_secs(secs), since: 1_800_000_000 });
+        for (waiting, want) in [
+            (None, None),
+            (kept(1, 59), None),
+            (kept(1, 60), Some("busy. 1 new line of the audit log waits to be written, and has for 1 minute")),
+            (kept(3, 7_300), Some("busy. 3 new lines of the audit log wait to be written, the first of them for 121 minutes")),
+        ] {
+            let said = rows_kept_waiting(waiting);
+            assert_eq!(said.as_ref().map(|(said, since)| (said.split(':').next().unwrap_or_default(), *since)), want.map(|want| (want, 1_800_000_000)), "{waiting:?}");
+        }
+    }
 
     #[test]
     fn client_addresses_warn_when_every_sign_in_is_internal() {
