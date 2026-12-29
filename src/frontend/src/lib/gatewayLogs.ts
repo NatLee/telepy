@@ -121,6 +121,8 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     user_disabled: { key: "logs.event.user_disabled", tone: "warning", category: "change" },
     user_enabled: { key: "logs.event.user_enabled", tone: "outline", category: "change" },
     user_signed_out: { key: "logs.event.user_signed_out", tone: "outline", category: "change" },
+    // 換掉的登入 token 又被拿來用：可能有人拿到了副本。/ A replaced sign-in token was used again: somebody may hold a copy.
+    sign_in_reused: { key: "logs.event.sign_in_reused", tone: "warning", category: "problem" },
     // 管理員（或 telepy-server create-user）建了帳號；Google 邀請在第一次登入時連上。/ An account was created; a Google invite was linked.
     user_created: { key: "logs.event.user_created", tone: "outline", category: "change" },
     // 有人自己註冊（要核准時）、管理員核准或拒絕。/ A sign-up (when approval is on), approved or declined.

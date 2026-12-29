@@ -18,7 +18,8 @@ use crate::db::{self, users::User, webhooks::{DeliveryRow, Fields, OptOut, Webho
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::util::{came_and_went, db_to_iso_utc_z, from_to, listed, opt_db_to_iso_utc_z, origin_only, quoted, switched};
-use crate::webhooks::{catalog, format::Format, target, text::Lang, validate_headers, Event, Header, Hook, How, Kind};
+use crate::webhooks::target::{self, host_of};
+use crate::webhooks::{catalog, format::Format, site_wide, text::Lang, validate_headers, Event, Header, Hook, How, Kind};
 
 const NAME_MAX: usize = 80;
 /// 狀態告警的延遲上限（一天）。/ The longest status alert delay (a day).
@@ -58,10 +59,6 @@ async fn manageable(state: &AppState, me: &User, id: i64) -> ApiResult<WebhookRo
     } else {
         Err(not_found())
     }
-}
-
-fn host_of(url: &str) -> String {
-    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
 }
 
 /// 全站 webhook 的退出清單（給管理員）：哪條隧道、誰退的、那個人現在還管不管那條隧道（不管了 = 不算數）。
@@ -370,7 +367,7 @@ async fn parse_form(state: &AppState, me: &User, site: bool, body: &Value, curre
 /// Site webhook changes go to the Logs (admins see them); `what` follows its name.
 async fn log_site(state: &AppState, me: &User, verb: &str, row: &WebhookRow, what: &str) {
     if row.is_site() {
-        state.gateway.event("webhook", None, None, None, format!("{} {verb} the site-wide webhook {} ({}){what}", me.username, quoted(&row.name), host_of(&row.url))).await;
+        state.gateway.event("webhook", None, None, None, format!("{} {verb} {}{what}", me.username, site_wide(row))).await;
     }
 }
 

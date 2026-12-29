@@ -302,16 +302,18 @@ pub async fn record_result(db: &Db, id: i64, ok: bool, code: Option<i64>, error:
     Ok(failures.unwrap_or(0))
 }
 
-/// 一直失敗：暫停（關掉並記原因）。回傳是不是這次才關的。/ Pause after repeated failures; true when this call paused it.
-pub async fn pause(db: &Db, id: i64, reason: &str) -> sqlx::Result<bool> {
-    let n = sqlx::query("UPDATE telepy_webhook SET enabled = 0, paused_reason = ?, updated_at = ? WHERE id = ? AND enabled = 1")
+/// 連續失敗了 `after` 次：暫停（關掉並記原因）。這次才關的就回傳它現在的樣子（送的這段時間裡可能改過名字）；這中間有一次送成了、或有人
+/// 重新開啟了，就不關，回 None。
+/// Pause after `after` failures in a row. When this call paused it, returns it as it is now (it may have been renamed while the deliveries
+/// ran); None when one got through, or somebody turned it on again, in between.
+pub async fn pause(db: &Db, id: i64, after: i64, reason: &str) -> sqlx::Result<Option<WebhookRow>> {
+    sqlx::query_as(&format!("UPDATE telepy_webhook SET enabled = 0, paused_reason = ?, updated_at = ? WHERE id = ? AND enabled = 1 AND failures >= ? RETURNING {COLS}"))
         .bind(reason)
         .bind(now_db())
         .bind(id)
-        .execute(&db.write)
-        .await?
-        .rows_affected();
-    Ok(n > 0)
+        .bind(after)
+        .fetch_optional(&db.write)
+        .await
 }
 
 #[derive(Debug, Clone, FromRow)]

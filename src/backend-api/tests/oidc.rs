@@ -8,6 +8,7 @@ use crate::common;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::State;
@@ -19,7 +20,9 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use common::{Resp, TestApp};
+use common::{line, lines_of, scim, wait, Resp, TestApp};
+use telepy_server::db;
+use telepy_server::presence::{Entry, Kind};
 
 const TEST_EC_PEM: &str = "-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoOS0b1VN1vPoF+hx
@@ -858,6 +861,240 @@ async fn provider_groups_become_admin_rights_and_user_groups() {
     assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == "sso_role" && e["message"].as_str().unwrap_or("").contains("became an administrator")), "{}", r.text);
 }
 
+/// 一次登入帶來的群組改了什麼，稽核日誌就有一行：進了、離開了哪些角色，是不是管理員。分享用的群組是它自己的那一行。同樣的登入
+/// 再來一次沒有改變什麼，就沒有。
+/// What the groups of a sign-in change leaves a line in the audit log: which roles they joined and left, and whether they are an
+/// administrator. The groups tunnels are shared with have their own line. The same sign-in again changes nothing, and leaves none.
+#[tokio::test]
+async fn what_the_groups_of_a_sign_in_change_is_told() {
+    let app = common::spawn().await;
+    let idp = start_idp(Some("s3cret")).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let admin = app.login("admin", "pw").await;
+    let made = async |path: &str, name: &str| app.post(path, Some(&admin), json!({"name": name})).await.json["created_id"].as_i64().unwrap();
+    let (ops, dev, crew) = (made("/api/access/groups", "Ops").await, made("/api/access/groups", "Dev").await, made("/api/access/share-groups", "Crew").await);
+    let to = |from: &str, id: i64| json!({"idp_group": from, "target": "group", "group_id": id});
+    let rules = json!([to("ops", ops), to("dev", dev), to("crew", crew), {"idp_group": "admins", "target": "admin"}]);
+    let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "client_secret": "s3cret", "group_rules": rules})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let come = async |groups: &[&str]| sign_in(&app, &idp, "corp", json!({"sub": "g-1", "email": "grace@corp.example", "groups": groups})).await.unwrap();
+    let role = |what: &str| ("sso_role", format!("grace {what} (groups from \"Corp\")"));
+    let stays = || ("sso_role", "grace stays an administrator although the groups from \"Corp\" no longer say so: they are the last one".to_string());
+    let steps = async |steps: Vec<(&[&str], Vec<(&str, String)>)>| {
+        for (n, (groups, want)) in steps.into_iter().enumerate() {
+            let want: Vec<(String, String)> = want.into_iter().map(|(kind, text)| (kind.to_string(), text)).collect();
+            assert_eq!(lines_of(&app, come(groups)).await.1, want, "step {}: {groups:?}", n + 1);
+        }
+    };
+    let others = async |on: bool| sqlx::query("UPDATE auth_user SET is_superuser = ? WHERE username = 'admin'").bind(on).execute(&app.state.db.write).await.unwrap();
+    let crew_line = |what: &str| ("share_group", format!("company directory sync (\"Corp\") changed the group \"Crew\": {what} grace"));
+    steps(vec![
+        (&[], vec![("user_created", "grace signed up with \"Corp\"".to_string())]),
+        (&["ops", "dev", "crew"], vec![crew_line("added"), role("joined the roles \"Ops\", \"Dev\"")]),
+        (&["ops", "dev", "crew"], vec![]),
+        (&["dev", "crew"], vec![role("left the role \"Ops\"")]),
+        (&["admins", "crew"], vec![role("left the role \"Dev\", became an administrator")]),
+        (&["admins"], vec![crew_line("removed")]),
+    ])
+    .await;
+    // 最後一位管理員拿不掉：每次登入都會再問一次，所以只說第一次；有過別的結果，下一次又是第一次。
+    // The last administrator keeps it. Every sign-in asks again, so only the first time is told; once it went another way, the next time is a first one again.
+    others(false).await;
+    steps(vec![(&[], vec![stays()]), (&[], vec![]), (&["ops"], vec![role("joined the role \"Ops\"")]), (&["ops", "admins"], vec![]), (&["ops"], vec![stays()])]).await;
+    others(true).await;
+    steps(vec![(&["ops"], vec![role("is no longer an administrator")]), (&["ops"], vec![]), (&[], vec![role("left the role \"Ops\"")])]).await;
+    // 同時登入兩次：進去了一次、離開了一次，也各只說一次。/ Signed in twice at once: joined once and left once, and told once each.
+    for round in 1..=5 {
+        for (groups, what) in [(&["ops", "admins"][..], "joined the role \"Ops\", became an administrator"), (&[], "left the role \"Ops\", is no longer an administrator")] {
+            let (_, lines) = lines_of(&app, async { tokio::join!(come(groups), come(groups)) }).await;
+            let told: Vec<String> = lines.iter().map(|(_, text)| text.trim_start_matches("grace ").trim_end_matches(" (groups from \"Corp\")").to_string()).collect();
+            // 兩次各做了一半的話是兩行，合起來還是那些事，一件也沒有說兩次。/ Where each did a part there are two lines; together they tell those very things, none of them twice.
+            let mut parts: Vec<&str> = told.iter().flat_map(|t| t.split(", ")).collect();
+            parts.sort();
+            let mut want: Vec<&str> = what.split(", ").collect();
+            want.sort();
+            assert_eq!(parts, want, "round {round}: {lines:?}");
+        }
+    }
+}
+
+/// 提供者「Corp」和它的規則：ops → 角色 Ops、crew → 群組 Crew、admins → 管理員；grace 登入過一次。
+/// A provider, "Corp", with its rules: ops → the role Ops, crew → the group Crew, admins → administrator; grace has signed in once.
+struct Rules {
+    app: TestApp,
+    idp: Shared,
+    /// 管理員 admin 的登入。/ The sign-in of admin, the administrator.
+    admin: String,
+    ops: i64,
+    crew: i64,
+    grace: i64,
+}
+
+impl Rules {
+    async fn start() -> Rules {
+        let app = common::spawn().await;
+        let idp = start_idp(None).await;
+        let issuer = idp.lock().unwrap().issuer.clone();
+        let admin = app.login("admin", "pw").await;
+        let made = async |path: &str, name: &str| app.post(path, Some(&admin), json!({"name": name})).await.json["created_id"].as_i64().unwrap();
+        let (ops, crew) = (made("/api/access/groups", "Ops").await, made("/api/access/share-groups", "Crew").await);
+        let rules = json!([{"idp_group": "ops", "target": "group", "group_id": ops}, {"idp_group": "crew", "target": "group", "group_id": crew}, {"idp_group": "admins", "target": "admin"}]);
+        let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "group_rules": rules})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let mut rules = Rules { app, idp, admin, ops, crew, grace: 0 };
+        rules.come(&[]).await;
+        rules.grace = db::users::by_username(&rules.app.state.db, "grace").await.unwrap().unwrap().id;
+        rules
+    }
+
+    /// grace 帶著這些群組登入。/ grace signs in with these groups.
+    async fn come(&self, groups: &[&str]) {
+        sign_in(&self.app, &self.idp, "corp", json!({"sub": "g-1", "email": "grace@corp.example", "groups": groups})).await.unwrap();
+    }
+
+    /// grace 現在在哪些角色和群組。/ The roles and groups grace is in now.
+    async fn is_in(&self) -> Vec<i64> {
+        sqlx::query_scalar("SELECT group_id FROM telepy_user_group_member WHERE user_id = ? ORDER BY group_id").bind(self.grace).fetch_all(&self.app.state.db.read).await.unwrap()
+    }
+
+    /// 記著是 Corp 給她的。/ What is on record as given to her by Corp.
+    async fn given(&self) -> Vec<i64> {
+        sqlx::query_scalar("SELECT group_id FROM telepy_oidc_grant WHERE user_id = ? AND target = 'group' ORDER BY group_id").bind(self.grace).fetch_all(&self.app.state.db.read).await.unwrap()
+    }
+
+    /// 給或拿掉 grace 的管理員身分，像管理員在網頁上親手做的。/ Gives or takes grace's administrator role, as an administrator does by hand on the web.
+    async fn by_hand(&self, admin: bool) {
+        let r = self.app.post(&format!("/api/user/users/{}", self.grace), Some(&self.admin), json!({"is_superuser": admin})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+
+    async fn grace_is_admin(&self) -> bool {
+        db::users::by_id(&self.app.state.db, self.grace).await.unwrap().unwrap().is_superuser
+    }
+}
+
+/// 同一個人帶著不同的群組同時登入兩次：一次對完才輪到下一次，記著的「是它給的」跟她實際在哪裡永遠對得上，之後都收得回來。擠在一起的話，
+/// 一次剛把她移出角色，另一次又把她加回去，前一次再把「是它給的」擦掉：那個角色從此沒有哪一次登入收得走。
+/// The same person signs in twice at once, with different groups: one is carried out before the other is looked at, so what is on record as
+/// given always is where she really is, and can be taken back later. Mixed up, one has just taken her out of a role when the other puts her
+/// back in, and then the first wipes the record of it: no later sign-in would ever take that role away.
+#[tokio::test]
+async fn two_sign_ins_at_once_keep_track_of_what_they_gave() {
+    let s = Rules::start().await;
+    s.come(&["ops"]).await;
+    assert_eq!((s.is_in().await, s.given().await), (vec![s.ops], vec![s.ops]));
+    // 第一次離開了角色，要進群組，在那裡排隊。/ The first one has left the role and waits its turn to join the group.
+    let turn = s.app.state.access.hold().await;
+    let second = async {
+        wait::until_async("the first sign-in to leave the role", wait::LIMIT, async || s.is_in().await.is_empty()).await;
+        let in_a_while = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(turn);
+        };
+        tokio::join!(s.come(&["ops"]), in_a_while);
+    };
+    tokio::join!(s.come(&["crew"]), second);
+    assert_eq!((s.is_in().await, s.given().await), (vec![s.ops], vec![s.ops]), "the last sign-in is how it stays (Crew is {})", s.crew);
+    s.come(&[]).await;
+    assert_eq!((s.is_in().await, s.given().await), (vec![], vec![]));
+}
+
+/// 等著輪到她的時候，帳號被停用了：這次登入不算，也沒有留下一個等帳號再啟用就能用的登入。
+/// The account is switched off while the sign-in waits its turn: it isn't let in, and leaves no browser signed in that would work once the
+/// account is on again.
+#[tokio::test]
+async fn a_sign_in_that_waited_is_not_let_into_an_account_switched_off_meanwhile() {
+    let s = Rules::start().await;
+    let turn = s.app.state.directory.lock().await;
+    let meanwhile = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let r = s.app.post(&format!("/api/user/users/{}", s.grace), Some(&s.admin), json!({"is_active": false})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        drop(turn);
+    };
+    let grace = json!({"sub": "g-1", "email": "grace@corp.example", "groups": ["ops"]});
+    let (r, ()) = tokio::join!(sign_in(&s.app, &s.idp, "corp", grace), meanwhile);
+    let live = db::web_sessions::active_for_user(&s.app.state.db, s.grace).await.unwrap().len();
+    assert_eq!((r.err().as_deref(), live, s.is_in().await), (Some("account_disabled"), 0, vec![]));
+}
+
+/// 停用著的帳號不會被接上誰的單一登入：接上了的話，等帳號再啟用，那個身分就進得來。依 email 找到的、同步建好的都一樣；啟用著的照常接上。
+/// An account that is off isn't linked to anybody's sign-in: were it, that identity would get in once the account is on again. The same whether
+/// it was found by its email or provisioned; one that is on is linked as ever.
+#[tokio::test]
+async fn an_account_that_is_off_is_not_linked() {
+    let app = common::spawn().await;
+    let idp = start_idp(None).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let admin = app.login("admin", "pw").await;
+    let corp = json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "create_users": false, "link_by_email": true});
+    let id = app.post("/api/site/oidc", Some(&admin), corp).await.json["created_id"].as_i64().unwrap();
+    let token = app.post(&format!("/api/site/oidc/{id}/scim-token"), Some(&admin), json!({})).await.json["token"].as_str().unwrap().to_string();
+    let sql = async |sql: String| sqlx::query(&sql).execute(&app.state.db.write).await.unwrap();
+    app.create_user("bob", "pw").await;
+    sql("UPDATE auth_user SET email = 'bob@corp.example' WHERE username = 'bob'".into()).await;
+    assert_eq!(scim(&app, Method::POST, "/Users", &token, Some(json!({"userName": "ann@corp.example"}))).await.status, StatusCode::CREATED);
+    for (name, how) in [("bob", " by their verified email"), ("ann", ": the account it provisioned over SCIM")] {
+        let come = || sign_in(&app, &idp, "corp", json!({"sub": format!("u-{name}"), "email": format!("{name}@corp.example"), "email_verified": true}));
+        sql(format!("UPDATE auth_user SET is_active = 0 WHERE username = '{name}'")).await;
+        let (r, lines) = lines_of(&app, come()).await;
+        assert_eq!((r.err().as_deref(), lines), (Some("account_disabled"), vec![]), "{name} is off");
+        sql(format!("UPDATE auth_user SET is_active = 1 WHERE username = '{name}'")).await;
+        let (r, lines) = lines_of(&app, come()).await;
+        assert_eq!((r.err(), lines), (None, line("sso_link", format!("{name} was linked to \"Corp\" sign-in{how}"))), "{name} is on");
+    }
+}
+
+/// 提供者給過的管理員身分早就被人手動拿掉了，只剩紀錄。登入做到一半，管理員又親手給了她：那不是提供者給的，這次登入不能把它拿走。
+/// The administrator role the provider once gave was taken by hand long ago; only the record is left. Halfway through a sign-in an
+/// administrator gives it back by hand: that one isn't the provider's, and the sign-in must not take it.
+#[tokio::test]
+async fn a_sign_in_never_takes_what_was_given_by_hand_meanwhile() {
+    let s = Rules::start().await;
+    s.come(&["admins"]).await;
+    s.by_hand(false).await;
+    let turn = s.app.state.access.hold().await;
+    let meanwhile = async {
+        // 進了角色 = 已經看過她是誰，正在群組那裡排隊。/ In the role = the sign-in has looked at who she is, and waits its turn for the group.
+        wait::until_async("the sign-in to join the role", wait::LIMIT, async || s.is_in().await == [s.ops]).await;
+        s.by_hand(true).await;
+        drop(turn);
+    };
+    tokio::join!(s.come(&["ops", "crew"]), meanwhile);
+    assert!(s.grace_is_admin().await, "given by hand, so it stays");
+    s.come(&["ops", "crew"]).await;
+    assert!(s.grace_is_admin().await, "and the next sign-in leaves it alone too");
+}
+
+/// 登入帶來的角色不准用終端機：她開著的那一個馬上結束，不是等到下一輪檢查。拿掉管理員身分也一樣（管理員什麼都能用）。
+/// A sign-in brings a role that may not use the terminal: the one she has open ends at once, not at the next round of checks. The same when
+/// the administrator role goes (administrators may use everything).
+#[tokio::test]
+async fn what_a_role_forbids_ends_at_once() {
+    let s = Rules::start().await;
+    let db = &s.app.state.db;
+    let denied = json!({"subject": "group", "id": s.ops, "feature": "terminal", "value": "deny"});
+    assert_eq!(s.app.put("/api/access/grants", Some(&s.admin), denied).await.status, StatusCode::OK);
+    let hers = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: s.grace, host_friendly_name: "hers", key: "ssh-ed25519 AAAA hers", reverse_port: 31078, description: None }).await.unwrap().id;
+    let terminal = || s.app.state.presence.join(Entry::new(hers, s.grace, "grace", Kind::Terminal, None));
+    let ended = async |what: &str, open: &telepy_server::presence::PresenceGuard| {
+        wait::until(what, Duration::from_secs(5), || open.why().is_some()).await;
+        open.why().unwrap()
+    };
+    let open = terminal();
+    s.come(&["ops"]).await;
+    let why = ended("the terminal to end once the role is hers", &open).await;
+    assert!(why.contains("turned off"), "{why}");
+    // 管理員不受角色限制；一不是管理員，角色又算數了：網頁上拿掉的，和登入拿掉的。/ The role doesn't bind an administrator; it does the moment she is none: taken on the web, or by a sign-in.
+    for by_sign_in in [false, true] {
+        s.come(&["ops", "admins"]).await;
+        assert!(s.grace_is_admin().await);
+        let open = terminal();
+        if by_sign_in { s.come(&["ops"]).await } else { s.by_hand(false).await }
+        ended(&format!("the terminal to end with the administrator role, by a sign-in: {by_sign_in}"), &open).await;
+    }
+}
+
 fn code_at(secret_b32: &str, unix: i64) -> String {
     let secret = telepy_server::mfa::base32_decode(secret_b32).unwrap();
     format!("{:06}", telepy_server::mfa::hotp(&secret, telepy_server::mfa::totp_step(unix as u64)))
@@ -917,19 +1154,6 @@ async fn signing_out_also_signs_out_at_the_provider_when_asked() {
     let r = app.post("/api/auth/mfa/verify", None, json!({"mfa_token": ch["mfa_token"], "method": "totp", "code": code_at(&secret, now)})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(logout_url(&app, &r.json).await.as_str().is_some_and(|u| u.contains("id_token_hint=")));
-}
-
-/// 帶 SCIM 權杖、`application/scim+json` 的請求。/ A request with the SCIM token and `application/scim+json`.
-async fn scim(app: &TestApp, method: Method, path: &str, token: &str, body: Option<Value>) -> Resp {
-    let mut req = Request::builder().method(method).uri(format!("/api/scim/v2{path}")).header(header::AUTHORIZATION, format!("Bearer {token}"));
-    let req = match body {
-        Some(b) => req.header(header::CONTENT_TYPE, "application/scim+json").body(Body::from(b.to_string())).unwrap(),
-        None => {
-            req = req.header(header::ACCEPT, "application/scim+json");
-            req.body(Body::empty()).unwrap()
-        }
-    };
-    app.send(req).await
 }
 
 #[tokio::test]
@@ -1302,6 +1526,7 @@ async fn the_company_directory_is_logged_and_never_stopped() {
     assert_eq!(
         messages("event = 'share_group' AND message LIKE 'company directory sync%'").await,
         [
+            "company directory sync (\"Corp\") created the group \"Ops\"",
             "company directory sync (\"Corp\") changed the group \"Ops\": added erin",
             "company directory sync (\"Corp\") changed the group \"Ops\": removed erin",
             "company directory sync (\"Corp\") changed the group \"Oncall\": added grace",

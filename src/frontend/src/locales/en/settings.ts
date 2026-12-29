@@ -114,6 +114,7 @@ export const settings = {
     "settings.disable.keysLineOffline": "Keys Telepy installed on {devices} devices ({accounts} accounts) will be removed; {offline} of them are offline and lose the keys when they reconnect. Keys added by hand stay.",
     "settings.disable.doneKeys": "Their keys are being removed from {devices} devices.",
     "settings.userUpdateFailed": "Failed to update user",
+    "settings.lastAdmin": "This is the only administrator left, so nothing was changed. Make someone else an administrator first.",
 
     "settings.groupCommands": "Terminal & commands",
     "settings.commandsBanner": "How long a dropped web terminal is kept at most, how long terminal recordings are kept, and the site-wide command rules that apply to every tunnel's web terminal and MCP agents with how long an approval request waits.",

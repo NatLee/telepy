@@ -54,6 +54,11 @@ pub fn parse(s: &str) -> Result<url::Url, Problem> {
     Ok(u)
 }
 
+/// 網址的主機（給人看的；看不懂的網址是空字串）。/ A URL's host, for people to read (empty when the URL can't be read).
+pub fn host_of(url: &str) -> String {
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+}
+
 /// 公網位址嗎（在 GeoIP 的範圍判斷之外，再擋掉 IPv6 裡包著 IPv4 的寫法、基準測試與保留段）。
 /// A public address (GeoIP's scope plus IPv6 forms that embed an IPv4 address, benchmark and reserved ranges).
 pub fn is_public(ip: IpAddr) -> bool {

@@ -38,7 +38,7 @@ use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
 pub use actor::{Acting, Actor, Doer, Via};
-pub use answers::{fallback, outlook, without_own, Outlook, Stopped};
+pub use answers::{fallback, last_admin, outlook, without_own, Outlook, Stopped};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use asked::Asked;
 pub use lines::{lines, overdue, Line, Shift};

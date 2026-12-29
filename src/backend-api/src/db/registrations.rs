@@ -120,26 +120,26 @@ pub async fn forget_addresses(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
     Ok(sqlx::query(&format!("UPDATE {T} SET ip = NULL WHERE ip IS NOT NULL AND requested_at < ?")).bind(cutoff).execute(&db.write).await?.rows_affected())
 }
 
-/// 刪掉拒絕超過 7 天的帳號（還停用著的才刪；被管理員另外啟用的只刪申請列）。回傳刪了幾個帳號。
+/// 刪掉拒絕超過 7 天的帳號（還停用著的才刪；被管理員另外啟用的只刪申請列）。回傳刪了哪幾個帳號。
 /// Delete accounts declined more than 7 days ago (only while still disabled; an account an admin enabled anyway just
-/// loses the request row). Returns how many accounts went.
-pub async fn purge_declined(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
+/// loses the request row). Returns the names of the accounts that went.
+pub async fn purge_declined(db: &Db, cutoff: &str) -> sqlx::Result<Vec<String>> {
     let mut tx = db.begin_write().await?;
     // 在同一個交易裡挑、刪：只刪還停用著、而且從來沒登入過的帳號；帳號真的刪掉了才清它的其他列。
     // Picked and deleted in one transaction: only accounts still disabled that never signed in, and an account's other
     // rows go only once the account itself did.
-    let ids: Vec<i64> = sqlx::query_scalar(&format!(
-        "SELECT r.user_id FROM {T} r JOIN auth_user u ON u.id = r.user_id WHERE r.status = 'declined' AND r.decided_at < ? AND u.is_active = 0 AND u.last_login IS NULL"
+    let declined: Vec<(i64, String)> = sqlx::query_as(&format!(
+        "SELECT r.user_id, u.username FROM {T} r JOIN auth_user u ON u.id = r.user_id WHERE r.status = 'declined' AND r.decided_at < ? AND u.is_active = 0 AND u.last_login IS NULL"
     ))
     .bind(cutoff)
     .fetch_all(&mut *tx)
     .await?;
-    let mut gone: u64 = 0;
-    for id in &ids {
+    let mut gone = Vec::new();
+    for (id, name) in declined {
         if sqlx::query("DELETE FROM auth_user WHERE id = ? AND is_active = 0 AND last_login IS NULL").bind(id).execute(&mut *tx).await?.rows_affected() == 0 {
             continue;
         }
-        gone = gone.saturating_add(1);
+        gone.push(name);
         for table in ["social_account", "user_management_usersettings", "telepy_google_invite", "telepy_password_link", "telepy_account_pending"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE user_id = ?")).bind(id).execute(&mut *tx).await?;
         }

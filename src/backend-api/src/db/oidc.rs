@@ -145,17 +145,45 @@ pub async fn set_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// 刪掉身分提供者，連結、群組規則與它給過什麼的紀錄一起刪（成員資格與管理員身分留著，變成一般的）。
-/// Delete a provider with its links, group rules and grant records (the memberships themselves stay, as ordinary ones).
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<u64> {
-    sqlx::query("DELETE FROM social_account WHERE provider = ?").bind(link_key(id)).execute(&db.write).await?;
-    sqlx::query(&format!("DELETE FROM {RULE} WHERE provider_id = ?")).bind(id).execute(&db.write).await?;
-    sqlx::query(&format!("DELETE FROM {GRANT} WHERE provider_id = ?")).bind(id).execute(&db.write).await?;
-    sqlx::query(&format!("DELETE FROM {SESSION} WHERE provider_id = ?")).bind(id).execute(&db.write).await?;
-    // SCIM 的紀錄一起走；帳號與群組留著，變成一般的。/ SCIM records go too; the accounts and groups stay, as ordinary ones.
-    sqlx::query("DELETE FROM telepy_scim_user WHERE provider_id = ?").bind(id).execute(&db.write).await?;
-    sqlx::query("DELETE FROM telepy_scim_group WHERE provider_id = ?").bind(id).execute(&db.write).await?;
-    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&db.write).await?.rows_affected())
+/// 跟著提供者刪掉的帳號連結有幾個，和它管過、留了下來的帳號、角色和群組各有幾個。
+/// How many account links went with a provider, and how many accounts, roles and groups it managed, which stay.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Deleted {
+    pub links: usize,
+    pub accounts: usize,
+    pub roles: usize,
+    pub groups: usize,
+}
+
+/// 刪掉身分提供者，連結、群組規則、它給過什麼與管理誰的紀錄一起刪（帳號、成員資格與管理員身分留著，變成一般的）。沒有這個提供者 = None。
+/// Deletes a provider with its links, group rules and the records of what it gave and whom it manages (the accounts, memberships
+/// and admin rights themselves stay, as ordinary ones). No such provider = None.
+pub async fn delete(db: &Db, id: i64) -> sqlx::Result<Option<Deleted>> {
+    let count = |n: i64| usize::try_from(n).unwrap_or_default();
+    let mut tx = db.begin_write().await?;
+    let links = sqlx::query("DELETE FROM social_account WHERE provider = ?").bind(link_key(id)).execute(&mut *tx).await?.rows_affected();
+    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_scim_user WHERE provider_id = ? AND deleted = 0").bind(id).fetch_one(&mut *tx).await?;
+    let (roles, groups): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(g.purpose = 'role'), 0), COALESCE(SUM(g.purpose = 'group'), 0) FROM telepy_scim_group s JOIN telepy_user_group g ON g.id = s.group_id WHERE s.provider_id = ?",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let its_own = [
+        format!("DELETE FROM {RULE} WHERE provider_id = ?"),
+        format!("DELETE FROM {GRANT} WHERE provider_id = ?"),
+        format!("DELETE FROM {SESSION} WHERE provider_id = ?"),
+        "DELETE FROM telepy_scim_user WHERE provider_id = ?".to_string(),
+        "DELETE FROM telepy_scim_group WHERE provider_id = ?".to_string(),
+    ];
+    for rows in &its_own {
+        sqlx::query(rows).bind(id).execute(&mut *tx).await?;
+    }
+    if sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&mut *tx).await?.rows_affected() == 0 {
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some(Deleted { links: usize::try_from(links).unwrap_or(usize::MAX), accounts: count(accounts), roles: count(roles), groups: count(groups) }))
 }
 
 /// 這個身分提供者的 sub 連到誰。/ Who this provider's sub is linked to.
@@ -168,9 +196,11 @@ pub async fn sub_for(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<Op
     sqlx::query_scalar("SELECT unique_id FROM social_account WHERE provider = ? AND user_id = ? ORDER BY id LIMIT 1").bind(link_key(provider_id)).bind(user_id).fetch_optional(&db.read).await
 }
 
-pub async fn link(db: &Db, provider_id: i64, user_id: i64, sub: &str) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO social_account (provider, unique_id, user_id) VALUES (?, ?, ?)").bind(link_key(provider_id)).bind(sub).bind(user_id).execute(&db.write).await?;
-    Ok(())
+/// 把這個身分接到帳號上。停用著的不接（回 false）：趁它停用時接上的話，等它再啟用，那個身分就進得來。
+/// Links the identity to the account, unless that is off (returns false): one linked while it is would get in once the account is on again.
+pub async fn link(db: &Db, provider_id: i64, user_id: i64, sub: &str) -> sqlx::Result<bool> {
+    let sql = "INSERT INTO social_account (provider, unique_id, user_id) SELECT ?, ?, id FROM auth_user WHERE id = ? AND is_active = 1";
+    Ok(sqlx::query(sql).bind(link_key(provider_id)).bind(sub).bind(user_id).execute(&db.write).await?.rows_affected() > 0)
 }
 
 pub async fn unlink(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<u64> {
@@ -272,11 +302,16 @@ pub async fn forget(db: &Db, provider_id: i64, user_id: i64, target: Target) -> 
     Ok(())
 }
 
-/// 角色或管理員維護的群組刪掉了：指向它的規則與紀錄一起走。/ A role or an admin-kept group was deleted: its rules and grant records go too.
-pub async fn forget_user_group(db: &Db, group_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("DELETE FROM {RULE} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&db.write).await?;
-    sqlx::query(&format!("DELETE FROM {GRANT} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&db.write).await?;
-    Ok(())
+/// 角色或管理員維護的群組刪掉了：指向它的規則、給過誰的紀錄和 SCIM 的對應一起走。回傳少了幾條規則。
+/// A role or an admin-kept group was deleted: the rules pointing at it, the record of whom they gave it to and its SCIM mapping go
+/// too. Returns how many rules went.
+pub async fn forget_group(db: &Db, group_id: i64) -> sqlx::Result<usize> {
+    let mut tx = db.begin_write().await?;
+    let rules = sqlx::query(&format!("DELETE FROM {RULE} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&mut *tx).await?.rows_affected();
+    sqlx::query(&format!("DELETE FROM {GRANT} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM telepy_scim_group WHERE group_id = ?").bind(group_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(usize::try_from(rules).unwrap_or(usize::MAX))
 }
 
 /// 單一登入給的成員資格：(group_id, user_id, 提供者名字)。/ Memberships a provider granted: (group, user, provider name).

@@ -195,6 +195,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.user_disabled": "アカウント無効化",
     "logs.event.user_enabled": "アカウント有効化",
     "logs.event.user_signed_out": "管理者によるサインアウト",
+    "logs.event.sign_in_reused": "サインイントークンの再使用",
     "logs.event.admin_role": "管理者ロール",
     "logs.event.google_link": "Google 連携",
 

@@ -116,8 +116,8 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     if admin {
         db::users::set_superuser(&state.db, id, true).await?;
     }
-    let msg = format!("{actor} approved {}{}'s sign-up{}", if admin { "the administrator " } else { "" }, user.username, joins.describe());
-    joins.apply(&state, &me, Ask::new(actor.confirmed(), changes), id, "registration", msg).await?;
+    let approved = format!("{actor} approved {}{}'s sign-up", if admin { "the administrator " } else { "" }, user.username);
+    joins.apply(&state, &me, Ask::new(actor.confirmed(), changes), id, "registration", |joined| approved + &joined).await?;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
     );

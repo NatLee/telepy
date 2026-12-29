@@ -113,6 +113,7 @@ pub const KINDS: &[&str] = &[
     "mfa_changed",
     "mfa_reset",
     "user_signed_out",
+    "sign_in_reused",
     "user_key",
     "user_key_import",
     "google_link",

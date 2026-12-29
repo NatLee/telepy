@@ -220,13 +220,37 @@ pub async fn inactive_ids(db: &Db) -> sqlx::Result<std::collections::HashSet<i64
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
+/// 別人裡面還有啟用中的管理員：拿掉一位管理員的身分、或停用他的那個 UPDATE 自己要看這一條。先查再寫的話，兩個請求同時來，各自都看到對方還在，
+/// 網站就一位都不剩了。
+/// Somebody else is an administrator whose account is on: the very UPDATE that takes an administrator's role or switches one off asks for it.
+/// Looked up first and written after, two requests at the same moment would each see the other one still there, and the site would be left with none.
+pub(crate) const ANOTHER_ADMINISTRATOR: &str = "EXISTS (SELECT 1 FROM auth_user AS other WHERE other.is_superuser = 1 AND other.is_active = 1 AND other.id <> auth_user.id)";
+
+/// 給或拿掉管理員身分之後怎麼樣了。/ What came of giving or taking the administrator role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleWrite {
+    Changed,
+    AsItWas,
+    /// 沒有拿掉：啟用中的管理員只剩這一位。/ Not taken: this is the only administrator left whose account is on.
+    LastAdministrator,
+}
+
 /// 是不是管理員；跟第一位使用者一樣，superuser 同時是 staff。啟用、停用帳號不在這裡：那會牽動他建的群組，走
-/// `access_recheck::{enable, disable}`。回這一次有沒有改變。
+/// `access_recheck::{enable, disable}`。
 /// Administrator or not; like the first user, a superuser is staff too. Switching an account on or off is not here: the groups
-/// they made follow it, so that goes through `access_recheck::{enable, disable}`. Returns whether this changed anything.
-pub async fn set_superuser(db: &Db, id: i64, on: bool) -> sqlx::Result<bool> {
-    let done = sqlx::query("UPDATE auth_user SET is_superuser = ?, is_staff = ? WHERE id = ? AND is_superuser <> ?").bind(on).bind(on).bind(id).bind(on).execute(&db.write).await?;
-    Ok(done.rows_affected() > 0)
+/// they made follow it, so that goes through `access_recheck::{enable, disable}`.
+pub async fn set_superuser(db: &Db, id: i64, on: bool) -> sqlx::Result<RoleWrite> {
+    let mut tx = db.begin_write().await?;
+    let sql = format!("UPDATE auth_user SET is_superuser = ?1, is_staff = ?1 WHERE id = ?2 AND is_superuser <> ?1 AND (?1 OR NOT is_active OR {ANOTHER_ADMINISTRATOR})");
+    let changed = sqlx::query(&sql).bind(on).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    // 沒改到：是本來就那樣，還是不能拿掉。/ Nothing changed: it was so already, or it can't be taken.
+    let is: Option<bool> = sqlx::query_scalar("SELECT is_superuser FROM auth_user WHERE id = ?").bind(id).fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(match is {
+        _ if changed => RoleWrite::Changed,
+        Some(true) if !on => RoleWrite::LastAdministrator,
+        _ => RoleWrite::AsItWas,
+    })
 }
 
 // ---------------------------------------------------------------- settings
@@ -440,4 +464,30 @@ pub async fn social_create(db: &Db, user_id: i64, provider: &str, unique_id: &st
         .execute(&db.write)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 給了、拿掉了、本來就那樣，還是最後一位所以沒有拿掉：寫入自己說得出來。停用中的管理員不算數，也隨時可以拿掉。
+    /// Given, taken, as it was already, or not taken because they are the last one: the write itself says which. An administrator
+    /// whose account is off doesn't count, and can always lose the role.
+    #[tokio::test]
+    async fn the_administrator_role_never_goes_from_the_last_one() {
+        use RoleWrite::{AsItWas, Changed, LastAdministrator};
+        let db = Db::open_memory().await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let mut ids = Vec::new();
+        for username in ["ann", "bob", "eve"] {
+            ids.push(create_as(&db, NewUser { username, password_hash: "", email: "", first_name: "", last_name: "" }, username != "eve").await.unwrap().id);
+        }
+        // 第一個帳號一建好就是管理員。/ The first account is an administrator from the start.
+        let [ann, bob, eve] = ids[..] else { unreachable!() };
+        let steps = [(ann, true, AsItWas), (eve, true, Changed), (ann, false, LastAdministrator), (bob, true, Changed), (ann, false, Changed), (ann, false, AsItWas), (bob, false, LastAdministrator), (eve, false, Changed), (99, false, AsItWas)];
+        for (n, (who, on, want)) in steps.into_iter().enumerate() {
+            assert_eq!(set_superuser(&db, who, on).await.unwrap(), want, "step {}: {who} {on}", n + 1);
+        }
+        assert_eq!(superuser_ids(&db).await.unwrap(), [bob]);
+    }
 }

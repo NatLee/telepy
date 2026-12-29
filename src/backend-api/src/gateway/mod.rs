@@ -15,6 +15,7 @@
 //! 日誌：sshd 風格的 `Accepted publickey … / Disconnected …` 行寫到 ssh-gateway.log，Logs 頁沿用。
 //! In-process SSH gateway terminating the devices' reverse tunnels (pubkey + tcpip-forward only).
 
+pub mod event_log;
 pub mod greeting;
 pub mod kinds;
 pub mod leave;
@@ -40,7 +41,6 @@ use russh::server::{self, Auth, Config as ServerConfig, Handle, Handler, Msg, Se
 use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelStream, Disconnect, MethodKind, MethodSet};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use crate::config::Config;
 use crate::db::{self, tunnels::key_pattern, Db};
@@ -348,8 +348,7 @@ pub struct Gateway {
     /// 認證前事件的節流：每個來源每分鐘只記前幾筆。/ The throttle on pre-authentication events.
     noise: preauth::NoiseGate,
     next_id: AtomicU64,
-    log: Mutex<logfile::RotatingLog>,
-    event_counter: AtomicU64,
+    event_log: Arc<event_log::EventLog>,
     server_config: Arc<ServerConfig>,
     pub host_keys_loaded: usize,
     /// 連進來的位址與 PROXY header（啟動以來，記憶體）；「PROXY protocol 來源」的選項從這裡來。
@@ -359,10 +358,6 @@ pub struct Gateway {
 }
 
 const HOST_KEY_FILES: [&str; 3] = ["ssh_host_ed25519_key", "ssh_host_rsa_key", "ssh_host_ecdsa_key"];
-/// `telepy_gateway_event` 最多保留的列數。/ Row cap for the event table.
-const EVENT_RETENTION_ROWS: i64 = 100_000;
-/// 一筆紀錄的訊息最長幾個字（一長串名稱也有個限度）。/ The longest message of one event, in characters (even a long run of names ends).
-const MESSAGE_MAX_CHARS: usize = 4000;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// 告訴一條被關掉的連線為什麼，最多等這麼久（[`Gateway::close`]）。/ How long the word to a connection that is being
 /// closed may take ([`Gateway::close`]).
@@ -427,7 +422,8 @@ impl Gateway {
     pub fn new(config: Config, db: Db, status: Arc<StatusState>, presence: Arc<Presence>, hub: Arc<Hub>) -> anyhow::Result<Self> {
         let keys = config.gateway_host_keys_dir.as_deref().map(load_host_keys).unwrap_or_default();
         let host_keys_loaded = keys.len();
-        let webhooks = Arc::new(crate::webhooks::Webhooks::new(&config, db.clone(), hub.clone())?);
+        let event_log = Arc::new(event_log::EventLog::new(&config, db.clone()));
+        let webhooks = Arc::new(crate::webhooks::Webhooks::new(&config, db.clone(), hub.clone(), event_log.clone())?);
         let features = Arc::new(crate::features::Features::new(db.clone()));
         let (records, records_queue) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
@@ -435,7 +431,7 @@ impl Gateway {
             geoip: Arc::new(crate::geoip::GeoIp::load(&config.geoip_dir)),
             preauth: preauth::Preauth::new(config.gateway_preauth_per_source, config.gateway_preauth_max),
             noise: preauth::NoiseGate::default(),
-            log: Mutex::new(logfile::RotatingLog::new(config.ssh_logs_path.clone())),
+            event_log,
             config,
             db,
             status,
@@ -457,7 +453,6 @@ impl Gateway {
             refused: tokio::sync::broadcast::channel(256).0,
             live: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
-            event_counter: AtomicU64::new(0),
             host_keys_loaded,
             peers: peers::PeerStats::default(),
             started_at: chrono::Utc::now(),
@@ -491,57 +486,14 @@ impl Gateway {
         self.preauth.counts()
     }
 
-    /// 結構化事件：寫進 `telepy_gateway_event`（Logs 頁 / API 的來源），同時以 sshd 風格附加到
-    /// ssh-gateway.log（運維用）。`kind` 是機器可讀的類別，全部列在 [`kinds::KINDS`]。訊息收成一行、有長度上限：裡面有人
-    /// 自己取的名稱。寫不進去不會讓叫這裡的事失敗。
-    /// A structured event: a row of `telepy_gateway_event` (what the Logs pages and the API read) and an sshd-style line in
-    /// ssh-gateway.log (for operators). `kind` is for programs, and every one is listed in [`kinds::KINDS`]. The message is
-    /// made one line and kept to a length: names people chose are in it. One that can't be written fails nothing.
+    /// 稽核日誌的一筆（[`event_log::EventLog::event`]）。/ One event of the audit log ([`event_log::EventLog::event`]).
     pub async fn event(&self, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) {
-        use crate::db::audit_chain::{self, Field, Table};
-        debug_assert!(kinds::KINDS.contains(&kind), "{kind} is not listed in gateway/kinds.rs");
-        let message = crate::util::clip(&crate::util::one_line(&message), MESSAGE_MAX_CHARS);
-        let row = [
-            ("at", Field::text(crate::util::now_db())),
-            ("event", Field::text(kind)),
-            ("peer", Field::Text(peer.map(|p| p.to_string()))),
-            ("port", Field::Int(port.map(i64::from))),
-            ("tunnel_id", Field::Int(tunnel_id)),
-            ("message", Field::text(message.as_str())),
-        ];
-        // 保留：最多 EVENT_RETENTION_ROWS 列（每 128 筆順手清一次；先寫 prune 錨點，雜湊鏈照樣驗得過）。
-        // Retention: cap the table size (every 128 events, behind a prune anchor so the chain still verifies).
-        let prune = self.event_counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(128);
-        let db = self.db.clone();
-        // 寫進資料庫的這幾步自己跑到完：叫這裡的可能是一條正要被關掉的連線的 handler（[`Self::close`] 會把它整個丟掉），
-        // 而一條被關掉的連線最後做了什麼，正是紀錄裡要有的那一筆。
-        // The steps that write to the database run to their end by themselves: the caller may be the handler of a
-        // connection that is being closed ([`Self::close`] drops it whole), and what a connection did last before it
-        // was closed is the very line the log must hold.
-        let written = tokio::spawn(async move {
-            let written = audit_chain::append(&db, Table::Gateway, &row).await.inspect_err(|e| tracing::warn!(error = %e, "gateway: cannot record event"));
-            if let (true, Ok(id)) = (prune, written) {
-                if let Err(e) = audit_chain::keep_newest(&db, Table::Gateway, id, EVENT_RETENTION_ROWS).await {
-                    tracing::warn!(error = %e, "gateway: cannot prune events");
-                }
-            }
-        });
-        if let Err(e) = written.await {
-            tracing::warn!(error = %e, "gateway: the event's write stopped by itself");
-        }
-        self.log(&message).await;
+        self.event_log.event(kind, peer, port, tunnel_id, message).await;
     }
 
-    /// sshd 風格日誌行：`YYYY-MM-DD HH:MM:SS.fffffffff  message`。
-    pub async fn log(&self, message: &str) {
-        let offset = crate::util::tz_offset(self.config.tz_offset_minutes);
-        let ts = chrono::Utc::now().with_timezone(&offset).format("%Y-%m-%d %H:%M:%S%.9f");
-        let line = format!("{ts}  {message}\n");
-        tracing::info!(target: "gateway", "{message}");
-        // 檔案有上限：寫滿就輪替成 `.1`（`gateway/logfile.rs`）。/ The file is capped and rotates to `.1` when full.
-        if let Err(e) = self.log.lock().await.write(&line).await {
-            tracing::warn!(path = ?self.config.ssh_logs_path, error = %e, "gateway: cannot write the log file");
-        }
+    /// 稽核日誌（沒有 gateway 在手上的，拿這個寫）。/ The audit log, for what has no gateway in hand.
+    pub fn event_log(&self) -> &Arc<event_log::EventLog> {
+        &self.event_log
     }
 
     /// gateway 用的通知 hub（AppState 共用同一個）。/ The notification hub, shared with AppState.

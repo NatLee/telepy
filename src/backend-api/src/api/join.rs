@@ -378,6 +378,8 @@ async fn ws_client() -> Response {
     text(StatusCode::OK, WS_CLIENT.to_string())
 }
 
+const DEVICE_ASKED: &str = "a device asked for it";
+
 /// 裝置端載體的雜湊（裝置先問這個：知道有沒有這個平台的、拿到要比對的 sha256）。`?soft=1` 同其他裝置端點。
 /// The carrier's checksum: the device asks this first (is there one for its platform, and what to verify against).
 #[utoipa::path(get, path = "/api/join/carrier/{target}/sha256", tag = "Device join", params(("target" = String, Path, description = "Rust target triple, e.g. x86_64-unknown-linux-musl"), ("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "KEY=value lines: SHA256 (of the binary), SIZE (bytes), FILE (telepy-carrier | telepy-carrier.exe), VERSION (the release it came from, when known)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=… (no carrier is built for this target)", content_type = "text/plain", body = String), (status = 503, description = "ERROR=… (the server could not fetch it from the release page)", content_type = "text/plain", body = String)))]
@@ -386,7 +388,7 @@ async fn carrier_sha(State(state): State<AppState>, Path(target): Path<String>, 
     if !crate::carriers::is_target(&target) {
         return device_error(StatusCode::NOT_FOUND, &format!("no carrier is built for {target}"), soft);
     }
-    match state.carriers.get(&target).await {
+    match crate::carriers::for_a_device(&state, &target, DEVICE_ASKED).await {
         Ok(c) => {
             let mut lines = vec![("SHA256", c.sha256), ("SIZE", c.size.to_string()), ("FILE", crate::carriers::binary_name(&target).to_string())];
             if let Some(v) = c.version {
@@ -404,7 +406,7 @@ async fn carrier_binary(State(state): State<AppState>, Path(target): Path<String
     if !crate::carriers::is_target(&target) {
         return device_error(StatusCode::NOT_FOUND, &format!("no carrier is built for {target}"), false);
     }
-    let c = match state.carriers.get(&target).await {
+    let c = match crate::carriers::for_a_device(&state, &target, DEVICE_ASKED).await {
         Ok(c) => c,
         Err(e) => return device_error(StatusCode::SERVICE_UNAVAILABLE, &format!("{e:#}"), false),
     };

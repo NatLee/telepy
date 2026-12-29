@@ -61,8 +61,8 @@ fn gz(bytes: &[u8]) -> Vec<u8> {
     e.finish().unwrap()
 }
 
-/// 假的 DB-IP（`/free/` 任何月份都有、`/none/` 都 404）與 IEEE（`/oui.csv`、壞掉的 `/bad.csv`）；回網址與下載次數。
-/// Fake DB-IP (`/free/` has every month, `/none/` 404s) and IEEE (`/oui.csv`, a broken `/bad.csv`); URL + hit count.
+/// 假的 DB-IP（`/free/` 任何月份都有、`/none/` 都 404、`/country/` 只有國家的）與 IEEE（`/oui.csv`、壞掉的 `/bad.csv`）；回網址與下載次數。
+/// Fake DB-IP (`/free/` has every month, `/none/` 404s, `/country/` has the country one only) and IEEE (`/oui.csv`, a broken `/bad.csv`); URL + hit count.
 async fn fake_sources() -> (String, Arc<AtomicUsize>) {
     use axum::extract::{Path, State};
     use axum::response::IntoResponse;
@@ -82,6 +82,13 @@ async fn fake_sources() -> (String, Arc<AtomicUsize>) {
             get(|State(h): State<Arc<AtomicUsize>>| async move {
                 h.fetch_add(1, Ordering::SeqCst);
                 StatusCode::NOT_FOUND
+            }),
+        )
+        .route(
+            "/country/{file}",
+            get(|Path(file): Path<String>| async move {
+                let there = file.starts_with("dbip-country-lite-");
+                if there { (StatusCode::OK, gz(&mmdb(Utc::now().timestamp() as u64, "DBIP-Country-Lite"))).into_response() } else { StatusCode::NOT_FOUND.into_response() }
             }),
         )
         .route("/oui.csv", get(|| async { OUI_CSV }))
@@ -183,12 +190,14 @@ async fn ip_and_vendor_data_are_downloaded_reloaded_and_kept_current() {
     let run = serde_json::to_value(datasets::auto_update_once(state, later).await.unwrap()).unwrap();
     assert_eq!(outcome(&run, "oui"), "failed", "{run}");
     assert!(run["items"].as_array().unwrap().iter().any(|i| i["error"].as_str().is_some_and(|e| e.contains("unexpected content"))));
-    assert_eq!(events(&app, "datasets_update_failed").await.len(), 1);
+    // 網址在日誌裡只到主機，面板才有完整的。/ The log has the address up to its host, the panel the whole of it.
+    let said = events(&app, "datasets_update_failed").await;
+    assert!(said.len() == 1 && said[0].contains(&format!("{base}/…: unexpected content")) && !said[0].contains("bad.csv"), "{said:?}");
     let _ = datasets::auto_update_once(state, later + Duration::hours(25)).await;
     assert_eq!(events(&app, "datasets_update_failed").await.len(), 1, "the same failure is said once");
     assert_eq!(state.oui.len(), 3, "a failed download keeps the old table");
     let view = app.get("/api/site/datasets", Some(&admin)).await.json;
-    assert!(item(&view, "oui")["failure"]["error"].as_str().unwrap().contains("unexpected content"), "{view}");
+    assert!(item(&view, "oui")["failure"]["error"].as_str().unwrap().contains("bad.csv: unexpected content"), "{view}");
 
     // 設定關掉：不做。/ Switched off: nothing.
     let r = app.post("/api/site/settings", Some(&admin), json!({ "datasets_auto_update": false })).await;
@@ -202,4 +211,42 @@ async fn ip_and_vendor_data_are_downloaded_reloaded_and_kept_current() {
     let (country, asn) = state.geoip.in_use();
     assert!(country.is_none() && asn.is_some());
     assert!(!state.datasets.pick_up_changes(&state.geoip, &state.oui), "nothing changed since");
+}
+
+/// `telepy-server geoip`、`telepy-server oui`：換上了什麼、哪裡沒做成都進稽核日誌，說是在伺服器上打的指令。一項做成、另一項沒做成，兩件都說。
+/// `telepy-server geoip` and `telepy-server oui`: what was replaced and what failed goes to the audit log, as a command typed on the
+/// server. With one done and another not, both are told.
+#[tokio::test]
+async fn the_commands_that_fetch_them_are_told() {
+    let (base, _) = fake_sources().await;
+    let app = common::spawn().await;
+    let now = Utc::now();
+    let month = datasets::months(now.date_naive())[0].clone();
+    let run = async |dbip: &str, oui: &str, wanted: &[&'static str]| {
+        let sources = Sources { dbip: format!("{base}/{dbip}"), oui: format!("{base}/{oui}") };
+        let (said, lines) = common::lines_of(&app, datasets::command(&app.state.config, &sources, wanted, now)).await;
+        (said.unwrap().iter().map(Result::is_ok).collect::<Vec<_>>(), lines)
+    };
+    let by = "by telepy-server (command line)";
+    let updated = |what: &str| ("datasets_updated".to_string(), format!("IP and vendor data updated {by}: {what}"));
+    let failed = |(kind, text): &(String, String), about: &str| kind == "datasets_update_failed" && text.starts_with(&format!("IP and vendor data update {by} failed: {about}"));
+
+    let (done, lines) = run("country", "oui.csv", &["country", "asn"]).await;
+    assert_eq!((done, lines.len()), (vec![true, false], 2), "{lines:?}");
+    assert!(lines[0] == updated(&format!("DB-IP country {month}")) && failed(&lines[1], "asn: "), "{lines:?}");
+    // 指令不管裝了哪一版都重抓，所以說得出從哪一版到哪一版。/ A command fetches again whatever is installed, so the line says from which to which.
+    let (done, lines) = run("free", "oui.csv", &["country", "asn"]).await;
+    assert_eq!((done, lines), (vec![true, true], vec![updated(&format!("DB-IP country {month} → {month}, DB-IP ASN {month}"))]));
+    let today = now.format("%Y-%m-%d");
+    assert_eq!(run("free", "oui.csv", &["oui"]).await, (vec![true], vec![updated(&format!("IEEE vendor table {today}"))]));
+    let (done, lines) = run("free", "bad.csv", &["oui"]).await;
+    assert!(done == [false] && lines.len() == 1 && failed(&lines[0], "oui: "), "{lines:?}");
+    // 說沒做成的，就真的一個檔都沒換：記月份的那個檔寫不出來，資料庫也還是舊的。/ When it says it failed, no file was replaced: with the one that says
+    // which month it is not writable, the database stays the old one too.
+    let file = |name: &str| app.state.config.geoip_dir.join(name);
+    std::fs::write(file("dbip-country-lite.mmdb"), "old").unwrap();
+    std::fs::create_dir(file(".dbip-country-lite.mmdb.release.tmp")).unwrap();
+    let (done, lines) = run("free", "oui.csv", &["country"]).await;
+    assert!(done == [false] && lines.len() == 1 && failed(&lines[0], "country: "), "{lines:?}");
+    assert_eq!(std::fs::read(file("dbip-country-lite.mmdb")).unwrap(), b"old");
 }

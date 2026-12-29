@@ -194,6 +194,7 @@ export const logs = {
     "logs.event.user_disabled": "Account disabled",
     "logs.event.user_enabled": "Account enabled",
     "logs.event.user_signed_out": "Signed out by an admin",
+    "logs.event.sign_in_reused": "Sign-in token used again",
     "logs.event.admin_role": "Administrator role",
     "logs.event.google_link": "Google linked",
 

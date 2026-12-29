@@ -12,6 +12,7 @@
 //! `client.rs` does discovery / JWKS / the code exchange (cached), `flow.rs` holds pending sign-ins and one-time tickets.
 
 pub mod client;
+pub mod directory;
 pub mod flow;
 pub mod roles;
 

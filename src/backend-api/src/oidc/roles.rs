@@ -148,39 +148,21 @@ pub struct SyncPlan {
     pub revoke_admin: bool,
     /// 該拿掉但他是最後一位管理員，所以留著（紀錄也留著，下次再試）。/ Kept: the last administrator.
     pub kept_last_admin: bool,
-    /// 新記下的（這個提供者給的）。/ Newly recorded grants.
-    pub record: Vec<Target>,
     /// 不再記著的。/ Grants no longer recorded.
     pub forget: Vec<Target>,
 }
 
-impl SyncPlan {
-    pub fn is_empty(&self) -> bool {
-        self.join.is_empty() && self.leave.is_empty() && !self.make_admin && !self.revoke_admin && self.record.is_empty() && self.forget.is_empty()
-    }
-
-    /// 有沒有讓人失去什麼（失去的話要重新檢查進行中的 session）。/ Whether anything was taken away.
-    pub fn takes_away(&self) -> bool {
-        !self.leave.is_empty() || self.revoke_admin
-    }
-}
-
-/// 算出這次登入要加什麼、拿掉什麼。已經有的（不論誰給的）不重複加，也不記成這個提供者給的——
+/// 算出這次登入要加什麼、拿掉什麼。已經有的（不論誰給的）不重複加；真的加了的才記成這個提供者給的（照做的那一邊記），
 /// 管理員手動加的成員資格就不會因為提供者那邊的群組變動被拿掉。
-/// What a sign-in adds and removes. Something already there (whoever gave it) is neither added again nor recorded as
-/// this provider's, so a membership an administrator gave by hand never goes when the provider's groups change.
+/// What a sign-in adds and removes. Something already there (whoever gave it) is not added again, and only what really was added is
+/// recorded as this provider's (by whoever carries the plan out), so a membership an administrator gave by hand never goes when
+/// the provider's groups change.
 pub fn plan(want: &BTreeSet<Target>, now: &Current) -> SyncPlan {
     let mut p = SyncPlan::default();
     for t in want {
         match *t {
-            Target::Group(id) if !now.member_of.contains(&id) => {
-                p.join.push(id);
-                p.record.push(*t);
-            }
-            Target::Admin if !now.is_admin => {
-                p.make_admin = true;
-                p.record.push(*t);
-            }
+            Target::Group(id) if !now.member_of.contains(&id) => p.join.push(id),
+            Target::Admin if !now.is_admin => p.make_admin = true,
             _ => {}
         }
     }
@@ -250,15 +232,14 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_adds_what_the_groups_call_for_and_records_it() {
+    fn a_sign_in_adds_what_the_groups_call_for() {
         let want = desired(&rules(), &["ops".into(), "root".into(), "other".into()]);
         assert_eq!(want, BTreeSet::from([Target::Admin, Target::Group(1)]));
         let p = plan(&want, &Current::default());
-        assert_eq!((p.join.clone(), p.make_admin), (vec![1], true));
-        assert_eq!(p.record, vec![Target::Admin, Target::Group(1)]);
-        // 已經是成員（管理員手動加的）：不加也不記。/ Already a member by hand: neither added nor recorded.
+        assert_eq!((p.join, p.make_admin), (vec![1], true));
+        // 已經是成員（管理員手動加的）：不加。/ Already a member by hand: not added.
         let p = plan(&want, &Current { member_of: BTreeSet::from([1]), is_admin: true, ..Default::default() });
-        assert!(p.is_empty(), "{p:?}");
+        assert_eq!(p, SyncPlan::default());
     }
 
     #[test]
@@ -266,9 +247,9 @@ mod tests {
         let now = Current { member_of: BTreeSet::from([1, 2, 3]), is_admin: true, granted: BTreeSet::from([Target::Group(1), Target::Admin]), other_admins: true };
         let p = plan(&desired(&rules(), &["dba".into()]), &now);
         assert_eq!(p.leave, vec![1], "group 1 was the provider's; 2 and 3 were given by hand");
-        assert!(p.revoke_admin && p.takes_away());
+        assert!(p.revoke_admin);
         assert_eq!(p.forget, vec![Target::Admin, Target::Group(1)]);
-        assert!(p.join.is_empty() && p.record.is_empty(), "already in group 2 by hand: not recorded");
+        assert!(p.join.is_empty(), "already in group 2 by hand");
         // 最後一位管理員：留著，紀錄也留著。/ The last administrator stays, and so does the record.
         let p = plan(&BTreeSet::new(), &Current { other_admins: false, ..now.clone() });
         assert!(p.kept_last_admin && !p.revoke_admin);

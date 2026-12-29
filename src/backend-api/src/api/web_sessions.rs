@@ -20,7 +20,7 @@ use crate::auth::AuthUser;
 use crate::db::{self, users::User, web_sessions::WebSession};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::util::{db_to_iso_utc_z, now_db, plural};
+use crate::util::{db_to_iso_utc_z, now_db};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -67,17 +67,12 @@ async fn revoke_one(state: &AppState, user_id: i64, sid: i64, reason: &str) -> A
     Ok(session)
 }
 
-/// 管理員把別人登出了：稽核日誌一行。只登出一個的話說得出是哪個瀏覽器。登出自己的不記。
-/// An administrator signed somebody else out: a line in the audit log, telling which browser when it was a single one. One's own are
-/// not recorded.
+/// 管理員把別人登出了：稽核日誌一行。登出自己的不記。/ An administrator signed somebody else out: a line in the audit log. One's own are not recorded.
 async fn note(state: &AppState, by: &Actor, target: &User, browsers: usize, only: Option<&WebSession>) {
     if browsers == 0 || by.is(target.id) {
         return;
     }
-    let known: Vec<String> = only.into_iter().flat_map(|s| [ua_family(s.user_agent.as_deref()), s.ip.as_ref().map(|ip| format!("last seen from {ip}"))]).flatten().collect();
-    let which = if known.is_empty() { String::new() } else { format!(" ({})", known.join(", ")) };
-    let what = format!("{by} signed {} out of {}{which}", target.username, plural(browsers, "browser", "browsers"));
-    state.gateway.event("user_signed_out", None, None, None, what).await;
+    state.gateway.event("user_signed_out", None, None, None, sessions::signed_out_of(by, &target.username, browsers, only)).await;
 }
 
 fn others(q: &HashMap<String, String>) -> bool {

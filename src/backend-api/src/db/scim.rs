@@ -2,6 +2,7 @@
 //! SCIM records: which accounts (`telepy_scim_user`) and user groups (`telepy_scim_group`) a provider manages.
 
 use super::Db;
+use crate::scim::ScimUser;
 use crate::util::now_db;
 
 const USER: &str = "telepy_scim_user";
@@ -41,39 +42,75 @@ pub async fn user(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<Optio
         .await
 }
 
-/// 這個帳號以前是這個提供者建的、後來 DELETE 掉（可以再接回來）。/ Provisioned here before and then deleted (may come back).
-pub async fn was_deleted(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {USER} WHERE provider_id = ? AND user_id = ? AND deleted = 1")).bind(provider_id).bind(user_id).fetch_one(&db.read).await? > 0)
-}
-
-/// 新建或接回（deleted 清掉）。/ Record a managed account (or bring a deleted one back).
-pub async fn upsert_user(db: &Db, provider_id: i64, user_id: i64, user_name: &str, external_id: Option<&str>, display_name: Option<&str>) -> sqlx::Result<()> {
+/// 提供者剛建好的帳號：從此歸它管。/ An account the provider just made: it manages it from now on.
+pub async fn add_user(db: &Db, provider_id: i64, user_id: i64, u: &ScimUser) -> sqlx::Result<()> {
     let now = now_db();
-    sqlx::query(&format!(
-        "INSERT INTO {USER} (provider_id, user_id, user_name, external_id, display_name, deleted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?) \
-         ON CONFLICT (provider_id, user_id) DO UPDATE SET user_name = excluded.user_name, external_id = excluded.external_id, display_name = excluded.display_name, deleted = 0, updated_at = excluded.updated_at"
-    ))
-    .bind(provider_id)
-    .bind(user_id)
-    .bind(user_name)
-    .bind(external_id)
-    .bind(display_name)
-    .bind(&now)
-    .bind(&now)
-    .execute(&db.write)
-    .await?;
+    sqlx::query(&format!("INSERT INTO {USER} (provider_id, user_id, user_name, external_id, display_name, deleted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)"))
+        .bind(provider_id)
+        .bind(user_id)
+        .bind(&u.user_name)
+        .bind(&u.external_id)
+        .bind(&u.display_name)
+        .bind(&now)
+        .bind(&now)
+        .execute(&db.write)
+        .await?;
     Ok(())
 }
 
-pub async fn mark_deleted(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {USER} SET deleted = 1, updated_at = ? WHERE provider_id = ? AND user_id = ?")).bind(now_db()).bind(provider_id).bind(user_id).execute(&db.write).await?;
-    Ok(())
+/// 不再管這個帳號；回傳是不是這一次做的。/ Stops managing the account; returns whether this did it.
+pub async fn stop_managing(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<bool> {
+    let sql = format!("UPDATE {USER} SET deleted = 1, updated_at = ? WHERE provider_id = ? AND user_id = ? AND deleted = 0");
+    Ok(sqlx::query(&sql).bind(now_db()).bind(provider_id).bind(user_id).execute(&db.write).await?.rows_affected() > 0)
 }
 
-/// 名字與 email（auth_user）。/ Names and email on auth_user.
-pub async fn set_profile(db: &Db, user_id: i64, first_name: &str, last_name: &str, email: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE auth_user SET first_name = ?, last_name = ?, email = ? WHERE id = ?").bind(first_name).bind(last_name).bind(email).bind(user_id).execute(&db.write).await?;
-    Ok(())
+/// 換上提供者送來的資料（啟用與否不在這裡）：`to` 看著要換掉的那一份算出新的，所以請求沒說到的照那一刻的樣子留著。`back` = 連同把它
+/// 建過、放掉過的帳號接回來，跟換資料是同一次寫入，不會只做到一半。回傳（之前, 之後）；None = 帳號不歸它管（`back` 的話：不是它放掉過
+/// 的）；`to` 說不行就什麼都沒寫。
+/// Puts in the details the provider sent (not whether the account is on): `to` works out the new ones from those being replaced, so
+/// whatever the request doesn't name stays as it is at that moment. `back` = also takes back an account it made and let go of, in the same
+/// write, so it is never half done. Returns (before, after); None = it doesn't manage the account (with `back`: it is not one it let go
+/// of). When `to` refuses, nothing is written.
+pub async fn set_details<E>(
+    db: &Db,
+    provider_id: i64,
+    user_id: i64,
+    back: bool,
+    to: impl FnOnce(&ScimUserRow) -> Result<ScimUser, E> + Send,
+) -> sqlx::Result<Option<Result<(ScimUserRow, ScimUser), E>>> {
+    let mut tx = db.begin_write().await?;
+    // 第一個 UPDATE 說它是不是歸它管的；寫入鎖已經拿著，所以接著讀到的就是要換掉的那一份。
+    // The first UPDATE says whether the account is its to change; the write lock is held, so what is read next is what gets replaced.
+    let mine = format!("UPDATE {USER} SET deleted = 0, updated_at = ? WHERE provider_id = ? AND user_id = ? AND deleted = ?");
+    if sqlx::query(&mine).bind(now_db()).bind(provider_id).bind(user_id).bind(back).execute(&mut *tx).await?.rows_affected() == 0 {
+        return Ok(None);
+    }
+    let was: ScimUserRow = sqlx::query_as(&format!("SELECT {USER_COLS} FROM {USER} s JOIN auth_user u ON u.id = s.user_id WHERE s.provider_id = ? AND s.user_id = ?"))
+        .bind(provider_id)
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let u = match to(&was) {
+        Ok(u) => u,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    sqlx::query(&format!("UPDATE {USER} SET user_name = ?, external_id = ?, display_name = ? WHERE provider_id = ? AND user_id = ?"))
+        .bind(&u.user_name)
+        .bind(&u.external_id)
+        .bind(&u.display_name)
+        .bind(provider_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE auth_user SET first_name = ?, last_name = ?, email = ? WHERE id = ?")
+        .bind(&u.given_name)
+        .bind(&u.family_name)
+        .bind(u.email.as_deref().unwrap_or_default())
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(Ok((was, u))))
 }
 
 /// 單一登入第一次登入時找預先建好的帳號，都比完整的字串（不分大小寫）：`email`（呼叫端保證已驗證）對帳號的 email 或
@@ -178,12 +215,6 @@ pub async fn touch_group(db: &Db, provider_id: i64, group_id: i64, external_id: 
 /// SCIM 推來的列（角色或群組）的 id。/ The ids of rows SCIM pushed (roles or groups).
 pub async fn mapped_groups(db: &Db) -> sqlx::Result<std::collections::HashSet<i64>> {
     Ok(sqlx::query_scalar::<_, i64>(&format!("SELECT DISTINCT group_id FROM {GROUP}")).fetch_all(&db.read).await?.into_iter().collect())
-}
-
-/// 角色或群組刪掉了（任何地方）：紀錄一起走。/ A user group was deleted (anywhere): its record goes.
-pub async fn forget_group(db: &Db, group_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("DELETE FROM {GROUP} WHERE group_id = ?")).bind(group_id).execute(&db.write).await?;
-    Ok(())
 }
 
 /// 群組成員（全部）。/ A group's members (all of them).

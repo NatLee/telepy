@@ -26,20 +26,21 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::sign_ins::{self, Attempt};
 use super::{body_object, AppJson};
-use crate::access_change::{self, Actor, Ask, Change, MemberEdit};
+use crate::access_change::{self, Actor, Ask, Change, MemberEdit, World};
 use crate::auth::extractor::CurrentSession;
 use crate::auth::password::unusable_password;
 use crate::auth::AuthUser;
 use crate::client_ip::ClientMeta;
 use crate::db::oidc::{NewProvider, Provider};
-use crate::db::users::{NewUser, User};
+use crate::db::users::{NewUser, RoleWrite, User};
 use crate::db::{self};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
+use crate::oidc::directory::Wish;
 use crate::oidc::flow::{self, Outcome, Pending, Purpose};
 use crate::oidc::roles::{self, Current, Rule, SyncPlan, Target};
 use crate::oidc::{self as proto, AuthRequest, Claims, UsernameFrom};
 use crate::state::AppState;
-use crate::util::{came_and_went, from_to, json_str, on_off, origin_only, quoted, switched};
+use crate::util::{and_so_on, came_and_went, from_to, json_str, listed_whole, on_off, origin_only, plural, quoted, switched};
 
 /// 綁定 cookie 只送回這條路徑底下。/ Binding cookies only travel under this path.
 const COOKIE_PATH: &str = "/api/auth/oidc";
@@ -246,22 +247,20 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
         tracing::error!(provider = p.slug, error = ?e, "[OIDC] sign-in failed");
         "sso_failed"
     };
+    // 一次一個，從找出是誰開始。同一個人同時登入兩次的話，兩邊照著同一個「現在」各改各的角色，記著是它給的就跟實際的對不上，之後收不回來；
+    // 排隊的時候帳號被停用了，看到的也是停用的。
+    // One at a time, starting with who it is. Were the same person to sign in twice at once, both would work from the same "now", and what is on
+    // record as given would no longer be what is so, and could not be taken back later. And an account switched off while this one waited is
+    // seen as off.
+    let _turn = state.directory.lock().await;
     let user = match plan(state, p, claims).await.map_err(fail)? {
         Plan::Refuse(code) => {
             tracing::warn!(provider = p.slug, code, "[OIDC] sign-in refused");
             return Err(code);
         }
         Plan::Linked(u) => u,
-        Plan::ByEmail(u) => {
-            db::oidc::link(&state.db, p.id, u.id, &claims.sub).await.map_err(|e| fail(e.into()))?;
-            state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in by their verified email", u.username, quoted(&p.name))).await;
-            u
-        }
-        Plan::Provisioned(u) => {
-            db::oidc::link(&state.db, p.id, u.id, &claims.sub).await.map_err(|e| fail(e.into()))?;
-            state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in: the account it provisioned over SCIM", u.username, quoted(&p.name))).await;
-            u
-        }
+        Plan::ByEmail(u) => link_found(state, p, u, claims, " by their verified email").await.map_err(fail)?,
+        Plan::Provisioned(u) => link_found(state, p, u, claims, ": the account it provisioned over SCIM").await.map_err(fail)?,
         Plan::Create { username } => {
             let hash = unusable_password();
             let email = claims.email.clone().unwrap_or_default();
@@ -300,6 +299,16 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
         None => remember_session(state, p.id, &result, id_token).await,
     }
     Ok(result)
+}
+
+/// 第一次經由這個提供者登入，找到的是既有的帳號：接上，說一聲。停用著的不接，接下來就會被擋下。
+/// A first sign-in through this provider that found an existing account: it is linked, and that is told. One that is off isn't, and is turned
+/// away next.
+async fn link_found(state: &AppState, p: &Provider, user: User, claims: &Claims, how: &str) -> ApiResult<User> {
+    if db::oidc::link(&state.db, p.id, user.id, &claims.sub).await? {
+        state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in{how}", user.username, quoted(&p.name))).await;
+    }
+    Ok(user)
 }
 
 /// 登入成功的回應裡有 refresh token：從它找出這個網頁登入，記下身分提供者與封存的 id_token。
@@ -380,7 +389,9 @@ async fn link(state: &AppState, p: &Provider, claims: &Claims, user_id: i64) -> 
     if db::oidc::sub_for(&state.db, p.id, user.id).await.map_err(fail)?.is_some() {
         return Err("sso_already_linked");
     }
-    db::oidc::link(&state.db, p.id, user.id, &claims.sub).await.map_err(fail)?;
+    if !db::oidc::link(&state.db, p.id, user.id, &claims.sub).await.map_err(fail)? {
+        return Err("account_disabled");
+    }
     state.gateway.event("sso_link", None, None, None, format!("{} linked their {} sign-in", user.username, quoted(&p.name))).await;
     Ok(())
 }
@@ -425,7 +436,7 @@ async fn test_report(state: &AppState, p: &Provider, claims: &Claims) -> ApiResu
     // 會怎麼改角色（沒有群組 claim 時照 `roles::groups_or_none`）。/ How roles would change (a missing claim as in a sign-in).
     if let Some(user) = user {
         let now = match &user {
-            Some(u) => current(state, p, u).await?,
+            Some(u) => current(state, p, u.id).await?,
             None => Current { other_admins: true, ..Default::default() },
         };
         let rules = live_rules(state, p.id).await?;
@@ -484,13 +495,14 @@ async fn live_rules(state: &AppState, provider_id: i64) -> sqlx::Result<Vec<Rule
     Ok(db::oidc::rules(&state.db, provider_id).await?.into_iter().filter(|r| r.target.group_id().is_none_or(|id| names.contains_key(&id))).collect())
 }
 
-async fn current(state: &AppState, p: &Provider, user: &User) -> sqlx::Result<Current> {
+/// 這個人現在的樣子，每一樣都現讀。/ How things are with this person now, all of it read anew.
+async fn current(state: &AppState, p: &Provider, user: i64) -> sqlx::Result<Current> {
     Ok(Current {
         // 角色與管理員維護的群組（規則能指向的兩種）。/ Roles and admin-kept groups (the two kinds rules target).
-        member_of: db::features::sso_groups_of(&state.db, user.id).await?,
-        is_admin: user.is_superuser,
-        granted: db::oidc::granted(&state.db, p.id, user.id).await?,
-        other_admins: db::oidc::other_admins(&state.db, user.id).await? > 0,
+        member_of: db::features::sso_groups_of(&state.db, user).await?,
+        is_admin: db::users::by_id(&state.db, user).await?.is_some_and(|u| u.is_superuser),
+        granted: db::oidc::granted(&state.db, p.id, user).await?,
+        other_admins: db::oidc::other_admins(&state.db, user).await? > 0,
     })
 }
 
@@ -508,11 +520,11 @@ fn roles_json(sync: &SyncPlan, names: &std::collections::HashMap<i64, String>) -
     json!({ "join": sync.join.iter().map(name).collect::<Vec<_>>(), "leave": sync.leave.iter().map(name).collect::<Vec<_>>(), "admin": admin })
 }
 
-/// 照群組 claim 對一次角色：加規則說要的、拿掉這個提供者以前給但現在不該有的。沒有 claim 就什麼都不動。
+/// 照群組 claim 對一次角色：加規則說要的、拿掉這個提供者以前給但現在不該有的。沒有 claim 就什麼都不動。輪到這次登入的時候才做（[`sign_in`]）。
 /// Sync roles from the groups claim: add what the rules call for, take away what this provider gave before and the
-/// groups no longer call for. Without the claim nothing changes.
+/// groups no longer call for. Without the claim nothing changes. Done while it is this sign-in's turn ([`sign_in`]).
 async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claims) -> ApiResult<()> {
-    let now = current(state, p, user).await?;
+    let now = current(state, p, user.id).await?;
     // 沒有群組 claim：這家給過他東西 = 他現在沒有群組（要收回）；沒給過 = 不動。/ No claim: see `roles::groups_or_none`.
     let Some(groups) = roles::groups_or_none(claim_groups(p, claims), !now.granted.is_empty()) else {
         if !db::oidc::rules(&state.db, p.id).await?.is_empty() {
@@ -525,57 +537,97 @@ async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claim
         return Ok(());
     }
     let sync = roles::plan(&roles::desired(&rules, &groups), &now);
-    if sync.is_empty() && !sync.kept_last_admin {
-        return Ok(());
+    let mut did = Synced::default();
+    let done = carry_out(state, p, user, &sync, &mut did).await;
+    // 後面有一步沒做成，前面改了的也要說。/ What was changed is told even when a later step failed.
+    let (who, from) = (&user.username, format!("groups from {}", quoted(&p.name)));
+    let changed = did.in_words(&group_names(state).await.unwrap_or_default());
+    if !changed.is_empty() {
+        let what = format!("{who} {} ({from})", changed.join(", "));
+        crate::features::written(state, &Actor::directory(&p.name).to_string(), Some(("sso_role", what))).await;
     }
+    // 每次登入都會再試一次，所以只說第一次。/ Every sign-in tries again, so only the first time is told.
+    if state.refusals.first(Wish::TakeAdminRole, p.id, user.id, did.last_admin) {
+        state.gateway.event("sso_role", None, None, None, format!("{who} stays an administrator although the {from} no longer say so: they are the last one")).await;
+    }
+    done
+}
+
+/// 一次登入真的改到了什麼：是寫入說的，不是計畫說的。群組的進出另外有自己的一行（`access_change`）。
+/// What a sign-in really changed: what the writes answered, not what was planned. Groups joined or left have a line of their own
+/// (`access_change`).
+#[derive(Debug, Default)]
+struct Synced {
+    joined: Vec<i64>,
+    left: Vec<i64>,
+    /// 成了管理員（true）、不再是（false）。/ Became an administrator (true), or is one no longer (false).
+    admin: Option<bool>,
+    /// 群組不再說他是管理員了，但他是最後一位。/ The groups no longer make them an administrator, but they are the last one.
+    last_admin: bool,
+}
+
+impl Synced {
+    fn in_words(&self, names: &std::collections::HashMap<i64, String>) -> Vec<String> {
+        let roles = |did: &str, ids: &[i64]| {
+            let names: Vec<String> = ids.iter().map(|id| names.get(id).map_or_else(|| format!("#{id}"), |name| quoted(name))).collect();
+            (!ids.is_empty()).then(|| format!("{did} the {} {}", if ids.len() == 1 { "role" } else { "roles" }, listed_whole(&names)))
+        };
+        let admin = self.admin.map(|is| if is { "became an administrator" } else { "is no longer an administrator" }.to_string());
+        [roles("joined", &self.joined), roles("left", &self.left), admin].into_iter().flatten().collect()
+    }
+}
+
+/// 照計畫做，做到哪裡 `did` 就記到哪裡。只有這一次真的給的，才記成這個提供者給的：同時有人手動加了他，那就不是它給的，以後也不會被它拿掉。
+/// Carries the plan out, noting in `did` as far as it got. Only what this very sign-in gave is recorded as given by the provider:
+/// had somebody added the person by hand in the meantime, it isn't the provider's, which then never takes it away.
+async fn carry_out(state: &AppState, p: &Provider, user: &User, sync: &SyncPlan, did: &mut Synced) -> ApiResult<()> {
     let shared = share_group_ids(state).await?;
+    let me = [user.id];
     let mut changes = Vec::new();
     for (group, joins) in sync.join.iter().map(|id| (*id, true)).chain(sync.leave.iter().map(|id| (*id, false))) {
-        let (add, remove) = if joins { (vec![user.id], vec![]) } else { (vec![], vec![user.id]) };
+        let (add, remove): (&[i64], &[i64]) = if joins { (&me, &[]) } else { (&[], &me) };
         if shared.contains(&group) {
-            changes.push(Change::Members { group, edit: MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() } });
-        } else {
-            db::features::apply_role_delta(&state.db, group, &add, &remove).await?;
+            changes.push(Change::Members { group, edit: MemberEdit::Delta { add: add.iter().copied().collect(), remove: remove.iter().copied().collect() } });
+            continue;
+        }
+        let (added, removed) = db::features::apply_role_delta(&state.db, group, add, remove).await?.unwrap_or_default();
+        if !added.is_empty() {
+            did.joined.push(group);
+            db::oidc::record(&state.db, p.id, user.id, Target::Group(group)).await?;
+        }
+        if !removed.is_empty() {
+            did.left.push(group);
         }
     }
     // 管理員維護的群組：分享給它的通道立刻跟著走。/ Admin-kept groups: the tunnels shared with them follow at once.
     if !changes.is_empty() {
-        access_change::run(state, Ask::new(Actor::directory(&p.name), changes)).await?;
+        let done = access_change::run(state, Ask::new(Actor::directory(&p.name), changes)).await?;
+        let is_in = |w: &World, group: i64| w.groups.get(&group).is_some_and(|g| g.members.contains(&user.id));
+        for group in sync.join.iter().copied().filter(|group| !is_in(&done.before, *group) && is_in(&done.after, *group)) {
+            db::oidc::record(&state.db, p.id, user.id, Target::Group(group)).await?;
+        }
     }
-    if sync.make_admin || sync.revoke_admin {
-        db::users::set_superuser(&state.db, user.id, sync.make_admin).await?;
-    }
-    for t in &sync.record {
-        db::oidc::record(&state.db, p.id, user.id, *t).await?;
-    }
-    for t in &sync.forget {
+    // 管理員身分要不要拿，看計畫；只是紀錄舊了的話就只擦掉紀錄：這中間有人親手給了他，那不是這個提供者給的。
+    // Whether the administrator role is to be taken is up to the plan. When only the record is stale, only the record goes: had somebody given
+    // the role by hand in the meantime, it isn't the provider's.
+    let lose_admin = sync.revoke_admin || sync.kept_last_admin;
+    for t in sync.forget.iter().filter(|t| !(lose_admin && **t == Target::Admin)) {
         db::oidc::forget(&state.db, p.id, user.id, *t).await?;
     }
-    state.features.invalidate();
-    let names = group_names(state).await?;
-    let these = |ids: &[i64]| ids.iter().map(|id| names.get(id).map_or_else(|| format!("#{id}"), |name| quoted(name))).collect::<Vec<_>>().join(", ");
-    let mut parts = Vec::new();
-    if !sync.join.is_empty() {
-        parts.push(format!("joined {}", these(&sync.join)));
-    }
-    if !sync.leave.is_empty() {
-        parts.push(format!("left {}", these(&sync.leave)));
-    }
     if sync.make_admin {
-        parts.push("became an administrator".to_string());
-    }
-    if sync.revoke_admin {
-        parts.push("is no longer an administrator".to_string());
-    }
-    if sync.kept_last_admin {
-        parts.push("stays an administrator because they are the last one".to_string());
-    }
-    if !parts.is_empty() {
-        state.gateway.event("sso_role", None, None, None, format!("{} {} (groups from {})", user.username, parts.join(", "), quoted(&p.name))).await;
-    }
-    // 拿掉了東西：進行中的 session 重新檢查一次。/ Something was taken away: re-check live sessions now.
-    if sync.takes_away() {
-        crate::access_recheck::kick(state, None, Some(user.id));
+        if db::users::set_superuser(&state.db, user.id, true).await? == RoleWrite::Changed {
+            did.admin = Some(true);
+            db::oidc::record(&state.db, p.id, user.id, Target::Admin).await?;
+        }
+    } else if lose_admin {
+        // 是不是最後一位，寫入的那一句說了算：計畫看過之後，別人可能也不再是管理員了。
+        // Whether they are the last one is up to the write itself: since the plan looked, others may have stopped being one too.
+        let write = db::users::set_superuser(&state.db, user.id, false).await?;
+        did.last_admin = write == RoleWrite::LastAdministrator;
+        did.admin = (write == RoleWrite::Changed).then_some(false);
+        if !did.last_admin {
+            db::oidc::forget(&state.db, p.id, user.id, Target::Admin).await?;
+        }
     }
     Ok(())
 }
@@ -1295,6 +1347,19 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     Ok(Json(admin_json(&state, &headers).await?))
 }
 
+/// 提供者的名字後面接的：跟著走的帳號連結，和它管過、留下來的。沒有的就不說。
+/// What follows the provider's name: the account links that went with it, and what it managed, which stays. Nothing about what there was none of.
+fn what_went(d: &db::oidc::Deleted) -> String {
+    let some = |n: usize, one: &str, many: &str| (n > 0).then(|| plural(n, one, many));
+    let links = some(d.links, "account link", "account links").map(|links| format!(" and {links}")).unwrap_or_default();
+    let managed: Vec<String> = [some(d.accounts, "account", "accounts"), some(d.roles, "role", "roles"), some(d.groups, "group", "groups")].into_iter().flatten().collect();
+    if managed.is_empty() {
+        return links;
+    }
+    let one = [d.accounts, d.roles, d.groups].iter().sum::<usize>() == 1;
+    format!("{links}; it managed {}, which {}", and_so_on(&managed, "and"), if one { "stays" } else { "stay" })
+}
+
 #[utoipa::path(delete, path = "/api/site/oidc/{id}", tag = "Site Settings", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), responses(
     (status = 200, description = "Deleted with every account link to it; the list again", body = super::schemas::OidcProviderList),
     (status = 403, description = "code = admin_only", body = super::schemas::ErrorBody),
@@ -1312,8 +1377,8 @@ async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if !stranded.is_empty() {
         return Err(would_lock_out(&stranded, format!("Deleting {} would leave {} with no way to sign in. Give them another way first (while it is turned off: a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
     }
-    if db::oidc::delete(&state.db, id).await? > 0 {
-        state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, quoted(&old.name))).await;
+    if let Some(with_it) = db::oidc::delete(&state.db, id).await? {
+        state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {}{}", me.username, quoted(&old.name), what_went(&with_it))).await;
     }
     Ok(Json(admin_json(&state, &headers).await?))
 }
@@ -1404,4 +1469,21 @@ async fn scim_token_delete(State(state): State<AppState>, AuthUser(me): AuthUser
         state.gateway.event("scim_token", None, None, None, format!("{} removed the SCIM token of {}", me.username, quoted(&p.name))).await;
     }
     Ok(Json(admin_json(&state, &headers).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 群組對到很多角色的一次登入：最後那一句（成了管理員）不會被前面的名單擠掉。
+    /// A sign-in whose groups stand for very many roles: the last words (they became an administrator) aren't pushed out by the runs of names before them.
+    #[test]
+    fn a_sign_in_that_brings_very_many_roles_is_told_to_its_end() {
+        let ids: Vec<i64> = (1..=60).collect();
+        let names = ids.iter().map(|id| (*id, format!("role-{id:02}-{}", "x".repeat(60)))).collect();
+        let did = Synced { joined: ids.clone(), left: ids, admin: Some(true), last_admin: false };
+        let said = did.in_words(&names).join(", ");
+        assert!(said.contains(" more, left the roles \"role-01-") && said.ends_with(" more, became an administrator"), "{said}");
+        assert!(said.chars().count() < 3500, "{}", said.chars().count());
+    }
 }

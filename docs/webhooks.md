@@ -233,7 +233,7 @@ Test sends can't be resent.
 
 ### What gets logged
 
-Creating, editing (mode changes included) and deleting a site-wide webhook, and rotating its secret, are recorded as `webhook` events in the admin section's **Audit log**. Opting out and cancelling an opt-out are recorded in that tunnel's **Logs** as `webhook_optout`.
+Creating, editing (mode changes included) and deleting a site-wide webhook, rotating its secret, and Telepy pausing one that keeps failing are recorded as `webhook` events in the admin section's **Audit log**. Opting out and cancelling an opt-out are recorded in that tunnel's **Logs** as `webhook_optout`.
 
 ## Site-wide webhooks and opt-outs
 

@@ -22,13 +22,28 @@ impl Db {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        Self::connect(path, true).await
+    }
+
+    /// 已經在那裡的資料庫，只是打開、不動它；還沒有就是 None，不建一個出來（維護指令用：第一次啟動之前也會跑，那裡的檔案也可能不是 Telepy 的）。
+    /// The database that is there already, only opened and left as it is; None when there is none yet, and none is made (for maintenance commands:
+    /// they also run before the first start, and the file found there may not be Telepy's).
+    pub async fn open_existing(path: &Path) -> anyhow::Result<Option<Self>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Self::connect(path, false).await.map(Some)
+    }
+
+    async fn connect(path: &Path, create: bool) -> anyhow::Result<Self> {
         let opts = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
+            .create_if_missing(create)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(20))
             .foreign_keys(false); // Django 建的表沒有 ON DELETE CASCADE；串聯刪除由程式負責。
+        // WAL 記在檔案裡，設定它就是改那個檔案（空的也會寫進東西）。/ WAL is kept in the file, so setting it changes that file (an empty one gets written to).
+        let opts = if create { opts.journal_mode(SqliteJournalMode::Wal) } else { opts };
         let write = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(opts.clone())
@@ -149,5 +164,28 @@ mod tests {
             }
         }
         assert!(left.is_empty(), "{}", left.join("\n"));
+    }
+
+    /// 只是打開已經在那裡的，不會動到它：空的檔案還是空的，用別種日誌的不會被換成 WAL，還沒有的不會被建出來。
+    /// Opening what is there already leaves it alone: an empty file stays empty, one with another kind of journal isn't switched to WAL, and
+    /// none is made when there is none.
+    #[tokio::test]
+    async fn opening_what_is_there_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (none, empty, old) = (dir.path().join("none"), dir.path().join("empty"), dir.path().join("old"));
+        std::fs::write(&empty, b"").unwrap();
+        let made = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&old).create_if_missing(true).journal_mode(SqliteJournalMode::Delete)).await.unwrap();
+        sqlx::query("CREATE TABLE kept (id INTEGER)").execute(&made).await.unwrap();
+        made.close().await;
+        assert!(Db::open_existing(&none).await.unwrap().is_none() && !none.exists());
+        for path in [&empty, &old] {
+            let before = std::fs::read(path).unwrap();
+            let db = Db::open_existing(path).await.unwrap().unwrap();
+            for pool in [&db.write, &db.read] {
+                sqlx::query("SELECT COUNT(*) FROM sqlite_master").execute(pool).await.unwrap();
+                pool.close().await;
+            }
+            assert!(std::fs::read(path).unwrap() == before, "{}", path.display());
+        }
     }
 }

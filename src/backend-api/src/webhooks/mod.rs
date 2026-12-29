@@ -28,9 +28,12 @@ pub use catalog::Kind;
 use format::Format;
 use text::Lang;
 
+use crate::access_change::Actor;
 use crate::config::Config;
 use crate::db::{self, webhooks::WebhookRow, Db};
+use crate::gateway::event_log::EventLog;
 use crate::hub::Hub;
+use crate::util::quoted;
 use crate::vault::Vault;
 use tokio_util::task::TaskTracker;
 
@@ -294,6 +297,8 @@ struct Flood {
 pub struct Webhooks {
     db: Db,
     hub: Arc<Hub>,
+    /// 稽核日誌（跟 gateway 共用同一份）。/ The audit log, shared with the gateway.
+    events: Arc<EventLog>,
     vault: Vault,
     /// 用的當下算 base URL（PUBLIC_URL / 網站設定可能改過）。/ Read at use time: PUBLIC_URL or the site setting may change.
     config: Config,
@@ -337,6 +342,11 @@ fn error_line(e: reqwest::Error) -> String {
     parts.join(": ")
 }
 
+/// 稽核日誌怎麼稱呼一個全站的 webhook（網址裡常有 token，只說主機）。/ What the audit log calls a site-wide webhook (URLs often carry tokens, so only the host).
+pub fn site_wide(row: &WebhookRow) -> String {
+    format!("the site-wide webhook {} ({})", quoted(&row.name), target::host_of(&row.url))
+}
+
 fn clip_body(body: &[u8]) -> String {
     let s = String::from_utf8_lossy(body);
     match s.char_indices().nth(BODY_KEPT) {
@@ -346,7 +356,7 @@ fn clip_body(body: &[u8]) -> String {
 }
 
 impl Webhooks {
-    pub fn new(config: &Config, db: Db, hub: Arc<Hub>) -> anyhow::Result<Self> {
+    pub fn new(config: &Config, db: Db, hub: Arc<Hub>, events: Arc<EventLog>) -> anyhow::Result<Self> {
         // 一開始就 close：關著的 tracker 照樣收新工作，`wait()` 在每次清空時結束（不必 reopen）。
         // Closed from the start: a closed tracker still takes tasks, and `wait()` ends whenever it is empty.
         let tasks = TaskTracker::new();
@@ -355,6 +365,7 @@ impl Webhooks {
         Ok(Self {
             db,
             hub,
+            events,
             vault: Vault::new(&config.secret_key),
             config: config.clone(),
             strict: client(true)?,
@@ -611,7 +622,7 @@ impl Webhooks {
         } else {
             tracing::warn!(webhook = row.id, event = event.kind.name(), error = %outcome.error, "webhook delivery failed");
             if counts && failures >= PAUSE_AFTER {
-                self.pause(row).await;
+                self.pause(row.id).await;
             }
         }
         outcome
@@ -717,17 +728,20 @@ impl Webhooks {
     }
 
     /// 暫停並通知擁有者（全站的通知每個管理員）。/ Pause, and tell the owner (every admin for a site webhook).
-    async fn pause(&self, row: &WebhookRow) {
-        match db::webhooks::pause(&self.db, row.id, "failing").await {
-            Ok(true) => {}
-            Ok(false) => return,
+    async fn pause(&self, id: i64) {
+        let row = match db::webhooks::pause(&self.db, id, PAUSE_AFTER, "failing").await {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
             Err(e) => {
-                tracing::warn!(webhook = row.id, error = %e, "webhooks: cannot pause");
+                tracing::warn!(webhook = id, error = %e, "webhooks: cannot pause");
                 return;
             }
-        }
+        };
         self.invalidate();
         tracing::warn!(webhook = row.id, failures = PAUSE_AFTER, "webhook paused after repeated failures");
+        if row.is_site() {
+            self.events.event("webhook", None, None, None, format!("{} paused {}: {PAUSE_AFTER} deliveries in a row failed", Actor::time(), site_wide(&row))).await;
+        }
         let users: Vec<i64> = if row.is_site() {
             sqlx::query_scalar("SELECT id FROM auth_user WHERE is_superuser = 1 AND is_active = 1").fetch_all(&self.db.read).await.unwrap_or_default()
         } else {

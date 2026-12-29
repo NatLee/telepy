@@ -3,10 +3,12 @@
 //! the per-table row caps stay with the inserts.
 
 use crate::util::TimeMath;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::audit_chain;
-use super::Db;
+use super::{audit_chain, registrations, Db};
+use crate::access_change::Actor;
+use crate::gateway::event_log::EventLog;
 use crate::util::db_time;
 
 pub const IP_RETENTION_DAYS: i64 = 90;
@@ -54,8 +56,6 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     deleted = deleted.saturating_add(super::push::delete_orphans(db).await?);
     // 密碼重設連結：結束（用掉、撤銷、過期）30 天後刪。/ Password reset links: 30 days after they ended.
     deleted = deleted.saturating_add(super::passwords::purge_links(db, &db_time(chrono::Utc::now().minus(crate::util::span::days(30)))).await?);
-    // 被拒絕超過 7 天的註冊申請：帳號一起刪。/ Sign-ups declined more than 7 days ago go with their accounts.
-    deleted = deleted.saturating_add(super::registrations::purge_declined(db, &db_time(chrono::Utc::now().minus(crate::util::span::days(super::registrations::DECLINED_KEEP_DAYS)))).await?);
     // 還在等的註冊申請：申請留著，來源位址過了保留期就清掉。/ Sign-ups still waiting keep their place, not their address.
     deleted = deleted.saturating_add(super::registrations::forget_addresses(db, &cutoff).await?);
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.
@@ -75,9 +75,28 @@ async fn newest_before(db: &Db, table: audit_chain::Table, cutoff: &str) -> sqlx
     sqlx::query_scalar(&format!("SELECT MAX(+id) FROM {} WHERE at < ?", table.name())).bind(cutoff).fetch_one(&db.read).await
 }
 
-pub async fn run(db: Db) {
+/// 一輪清理：先是被拒絕超過 7 天的註冊申請，連帳號一起刪（那是一個帳號，不是到期的紀錄：稽核日誌說刪了誰），再清到期的列。兩步都做完才回
+/// 第一個錯誤。
+/// One round: first the sign-ups declined more than 7 days ago, which go with their accounts (an account, not an expired record: the audit log
+/// says whose), then the expired rows. Both steps are done before the first error is returned.
+pub async fn round(db: &Db, log: &EventLog) -> sqlx::Result<u64> {
+    let declined = delete_declined(db, log).await;
+    let purged = purge(db).await;
+    Ok(declined?.saturating_add(purged?))
+}
+
+async fn delete_declined(db: &Db, log: &EventLog) -> sqlx::Result<u64> {
+    let gone = registrations::purge_declined(db, &db_time(chrono::Utc::now().minus(crate::util::span::days(registrations::DECLINED_KEEP_DAYS)))).await?;
+    for name in &gone {
+        let what = format!("{} deleted the account {name}: its sign-up was declined over {} days ago", Actor::time(), registrations::DECLINED_KEEP_DAYS);
+        log.event("registration", None, None, None, what).await;
+    }
+    Ok(gone.len() as u64)
+}
+
+pub async fn run(db: Db, log: Arc<EventLog>) {
     loop {
-        match purge(&db).await {
+        match round(&db, &log).await {
             Ok(0) => {}
             Ok(n) => tracing::info!(rows = n, "retention: purged rows older than {IP_RETENTION_DAYS} days"),
             Err(e) => tracing::warn!(error = %e, "retention: purge failed"),

@@ -30,9 +30,13 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::access_change::Actor;
+use crate::config::Config;
+use crate::gateway::event_log;
 use crate::geoip::{GeoIp, InUse};
 use crate::oui::Oui;
 use crate::state::AppState;
+use crate::util::{origins_only, replace_files};
 
 pub const DBIP_BASE: &str = "https://download.db-ip.com/free";
 pub const OUI_URL: &str = "https://standards-oui.ieee.org/oui/oui.csv";
@@ -129,16 +133,6 @@ pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// 先寫到 `.<name>.tmp` 再改名，後端永遠只看到完整的檔案。/ Write beside, then rename: the backend never sees a half file.
-pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let tmp = dir.join(format!(".{name}.tmp"));
-    let dest = dir.join(name);
-    std::fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
-    std::fs::rename(&tmp, &dest).with_context(|| format!("cannot move {} into place", tmp.display()))?;
-    Ok(dest)
-}
-
 /// 一項更新的結果。/ What happened to one item.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -171,7 +165,7 @@ pub async fn fetch_dbip(client: &reqwest::Client, base: &str, dir: &Path, kind: 
                     errors.push(format!("{url}: not a readable mmdb ({e})"));
                     continue;
                 }
-                if let Err(e) = write_atomic(dir, &geoip_file(kind), &mmdb).and_then(|_| write_atomic(dir, &release_file(kind), month.as_bytes())) {
+                if let Err(e) = replace_files(dir, &[(&geoip_file(kind), &mmdb, None), (&release_file(kind), month.as_bytes(), None)]) {
                     return Outcome::Failed(format!("{e:#}"));
                 }
                 return Outcome::Updated { from: installed.map(str::to_string), to: month.clone() };
@@ -188,25 +182,6 @@ pub async fn fetch_dbip(client: &reqwest::Client, base: &str, dir: &Path, kind: 
     }
 }
 
-/// 下載兩個 DB-IP Lite 資料庫（`telepy-server geoip`：不管裝了哪個月都重抓）；回每一個的結果行。有一個失敗就整體 Err。
-/// Fetch both DB-IP Lite databases (the subcommand always fetches); one line per database. Any failure = Err.
-pub async fn fetch_geoip(dir: &Path, today: NaiveDate) -> Result<Vec<String>> {
-    let client = client()?;
-    let mut lines = Vec::new();
-    let mut errors = Vec::new();
-    for kind in GEOIP_KINDS {
-        match fetch_dbip(&client, DBIP_BASE, dir, kind, today, None).await {
-            Outcome::Updated { to, .. } => lines.push(format!("{kind}: {to} → {}", dir.join(geoip_file(kind)).display())),
-            Outcome::Current => lines.push(format!("{kind}: already current")),
-            Outcome::Failed(e) => errors.push(format!("{kind}: {e}")),
-        }
-    }
-    if !errors.is_empty() {
-        bail!("{}", errors.join("\n"));
-    }
-    Ok(lines)
-}
-
 /// IEEE 的表頭。/ The header IEEE's csv starts with.
 pub const OUI_HEADER: &str = "Registry,Assignment";
 
@@ -218,20 +193,18 @@ pub async fn fetch_oui_at(client: &reqwest::Client, url: &str, dir: &Path) -> Re
         bail!("{url}: unexpected content (no '{OUI_HEADER}' header)");
     }
     let vendors = text.lines().count().saturating_sub(1);
-    write_atomic(dir, crate::oui::FILE, &csv)?;
+    replace_files(dir, &[(crate::oui::FILE, &csv, None)])?;
     Ok(vendors)
-}
-
-/// 下載 IEEE 的 OUI 表（`telepy-server oui`）；回「N vendors → path」。/ The subcommand: "N vendors → path".
-pub async fn fetch_oui(dir: &Path) -> Result<String> {
-    let vendors = fetch_oui_at(&client()?, OUI_URL, dir).await?;
-    Ok(format!("{vendors} vendors → {}", dir.join(crate::oui::FILE).display()))
 }
 
 // ---------------------------------------------------------------- what is installed
 
 fn modified(path: &Path) -> Option<DateTime<Utc>> {
     std::fs::metadata(path).ok()?.modified().ok().map(DateTime::<Utc>::from)
+}
+
+fn day(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d").to_string()
 }
 
 fn read_release(dir: &Path, kind: &str) -> Option<String> {
@@ -378,6 +351,16 @@ pub struct RunItem {
     pub error: Option<String>,
 }
 
+impl RunItem {
+    fn of(id: &'static str, outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Updated { from, to } => Self { id, outcome: "updated", from, to: Some(to), error: None },
+            Outcome::Current => Self { id, outcome: "current", from: None, to: None, error: None },
+            Outcome::Failed(e) => Self { id, outcome: "failed", from: None, to: None, error: Some(e) },
+        }
+    }
+}
+
 /// 一次更新做了什麼。/ What one update did.
 #[derive(Debug, Clone, Serialize)]
 pub struct Run {
@@ -394,10 +377,11 @@ impl Run {
         self.items.iter().filter(|i| i.outcome == "updated").collect()
     }
 
-    /// 失敗的合在一起（沒有 = None）。/ The failures joined (None = none).
+    /// 失敗的合在一起（沒有 = None），網址只到主機：這一句進稽核日誌，完整的在每一項的 `error`。
+    /// The failures joined (None = none), addresses up to their host: this goes to the audit log, and each item's `error` holds the whole of it.
     pub fn failure(&self) -> Option<String> {
         let f: Vec<String> = self.items.iter().filter_map(|i| i.error.as_ref().map(|e| format!("{}: {e}", i.id))).collect();
-        (!f.is_empty()).then(|| f.join("; "))
+        (!f.is_empty()).then(|| origins_only(&f.join("; ")))
     }
 }
 
@@ -528,30 +512,21 @@ impl Datasets {
         for id in ITEMS.into_iter().filter(|i| wanted.contains(i)) {
             let item = items.iter().find(|i| i.id == id);
             let outcome = if id == "oui" {
-                let from = item.and_then(|i| i.modified).map(|m| m.format("%Y-%m-%d").to_string());
+                let from = item.and_then(|i| i.modified).map(day);
                 match fetch_oui_at(&self.http, &sources.oui, &self.oui_dir).await {
-                    Ok(_) => Outcome::Updated { from, to: now.format("%Y-%m-%d").to_string() },
+                    Ok(_) => Outcome::Updated { from, to: day(now) },
                     Err(e) => Outcome::Failed(format!("{e:#}")),
                 }
             } else {
                 let installed = item.filter(|i| i.present).and_then(|i| i.release.clone());
                 fetch_dbip(&self.http, &sources.dbip, &self.geoip_dir, id, now.date_naive(), installed.as_deref()).await
             };
-            let mut status = self.status.locked();
-            run.items.push(match outcome {
-                Outcome::Updated { from, to } => {
-                    status.failures.remove(id);
-                    RunItem { id, outcome: "updated", from, to: Some(to), error: None }
-                }
-                Outcome::Current => {
-                    status.failures.remove(id);
-                    RunItem { id, outcome: "current", from: None, to: None, error: None }
-                }
-                Outcome::Failed(e) => {
-                    status.failures.insert(id, (now, e.clone()));
-                    RunItem { id, outcome: "failed", from: None, to: None, error: Some(e) }
-                }
-            });
+            let item = RunItem::of(id, outcome);
+            match &item.error {
+                Some(e) => self.status.locked().failures.insert(id, (now, e.clone())),
+                None => self.status.locked().failures.remove(id),
+            };
+            run.items.push(item);
         }
         let mut status = self.status.locked();
         status.checked_at = Some(now);
@@ -655,8 +630,50 @@ fn item_name(id: &str) -> &'static str {
     }
 }
 
+/// 維護指令的下載（`telepy-server geoip`、`oui`）：不管裝了哪一版都重抓；換上了什麼、哪裡失敗寫進稽核日誌。回指令要印的，一項一句：放到哪裡了，
+/// 或為什麼不成。
+/// A maintenance command's download (`telepy-server geoip`, `oui`): fetched again whatever is installed; what was replaced and what failed goes to
+/// the audit log. Returns what the command prints, a sentence for each item: where it is now, or why not.
+pub async fn command(config: &Config, sources: &Sources, wanted: &[&'static str], now: DateTime<Utc>) -> Result<Vec<Result<String, String>>> {
+    let http = client()?;
+    let mut run = Run { at: now, trigger: Trigger::Manual, by: Some(Actor::console().to_string()), by_id: None, items: vec![] };
+    let mut said = Vec::new();
+    for id in wanted.iter().copied() {
+        let (outcome, done) = if id == "oui" {
+            let path = config.oui_dir.join(crate::oui::FILE);
+            let from = modified(&path).map(day);
+            match fetch_oui_at(&http, &sources.oui, &config.oui_dir).await {
+                Ok(vendors) => (Outcome::Updated { from, to: day(now) }, format!("{vendors} vendors → {}", path.display())),
+                Err(e) => (Outcome::Failed(format!("{e:#}")), String::new()),
+            }
+        } else {
+            let from = read_release(&config.geoip_dir, id);
+            match fetch_dbip(&http, &sources.dbip, &config.geoip_dir, id, now.date_naive(), None).await {
+                Outcome::Updated { to, .. } => {
+                    let done = format!("{id}: {to} → {}", config.geoip_dir.join(geoip_file(id)).display());
+                    (Outcome::Updated { from, to }, done)
+                }
+                other => (other, String::new()),
+            }
+        };
+        let item = RunItem::of(id, outcome);
+        said.push(item.error.as_ref().map_or(Ok(done), |e| Err(format!("{id}: {e}"))));
+        run.items.push(item);
+    }
+    event_log::from_a_command(config, lines(&run)).await;
+    Ok(said)
+}
+
 /// 稽核事件：換上了什麼、哪裡失敗。/ Audit events: what was replaced and what failed.
 pub async fn announce(state: &AppState, run: &Run) {
+    for (kind, what) in lines(run) {
+        state.gateway.event(kind, None, None, None, what).await;
+    }
+}
+
+/// 一次更新在稽核日誌裡的那幾行（什麼都沒換、也沒失敗就沒有）。/ What an update leaves in the audit log (nothing replaced and nothing failed: no line).
+fn lines(run: &Run) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
     let who = match &run.by {
         Some(b) => format!("by {b}"),
         None => "automatically".to_string(),
@@ -671,11 +688,12 @@ pub async fn announce(state: &AppState, run: &Run) {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        state.gateway.event("datasets_updated", None, None, None, format!("IP and vendor data updated {who}: {list}")).await;
+        out.push(("datasets_updated", format!("IP and vendor data updated {who}: {list}")));
     }
     if let Some(why) = run.failure() {
-        state.gateway.event("datasets_update_failed", None, None, None, format!("IP and vendor data update {who} failed: {why}")).await;
+        out.push(("datasets_update_failed", format!("IP and vendor data update {who} failed: {why}")));
     }
+    out
 }
 
 #[cfg(test)]
@@ -745,17 +763,13 @@ mod tests {
     }
 
     #[test]
-    fn gunzip_round_trip_and_atomic_write() {
+    fn gunzip_round_trip() {
         use std::io::Write;
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         enc.write_all(b"hello mmdb").unwrap();
         let gz = enc.finish().unwrap();
         assert_eq!(gunzip(&gz).unwrap(), b"hello mmdb");
         assert!(gunzip(b"not gzip").is_err());
-        let dir = tempfile::tempdir().unwrap();
-        let dest = write_atomic(&dir.path().join("geoip"), "a.mmdb", b"x").unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"x");
-        assert!(!dir.path().join("geoip/.a.mmdb.tmp").exists());
     }
 
     #[test]

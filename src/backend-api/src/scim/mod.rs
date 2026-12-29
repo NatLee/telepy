@@ -58,7 +58,8 @@ pub struct ScimUser {
     pub family_name: String,
     pub display_name: Option<String>,
     pub email: Option<String>,
-    pub active: bool,
+    /// 要不要啟用；None = 這個請求沒說到，照原樣留著。/ Whether the account is to be on; None = the request says nothing about it, so it stays as it is.
+    pub active: Option<bool>,
 }
 
 /// `True` / `"False"` / `"true"` 都收（Entra 送字串）。/ Booleans, or the strings Entra sends.
@@ -105,7 +106,7 @@ pub fn user_from_resource(v: &Value) -> Result<ScimUser, ScimError> {
         family_name: part("familyName"),
         display_name: get("displayname").and_then(str_value),
         email: get("emails").and_then(email_from).or_else(|| user_name.contains('@').then(|| user_name.clone())),
-        active: get("active").and_then(bool_value).unwrap_or(true),
+        active: Some(get("active").and_then(bool_value).unwrap_or(true)),
         user_name,
     })
 }
@@ -118,7 +119,7 @@ fn set_user_attr(u: &mut ScimUser, path: &str, value: Option<&Value>, remove: bo
     let text = || if remove { None } else { value.and_then(str_value) };
     if key == "active" {
         if !remove {
-            u.active = value.and_then(bool_value).ok_or_else(|| ScimError::bad("active must be true or false."))?;
+            u.active = Some(value.and_then(bool_value).ok_or_else(|| ScimError::bad("active must be true or false."))?);
         }
     } else if key == "username" {
         if let Some(v) = text() {
@@ -320,9 +321,10 @@ mod tests {
     #[test]
     fn users_are_read_from_okta_and_entra_shapes() {
         let a = alice();
-        assert_eq!((a.user_name.as_str(), a.external_id.as_deref(), a.given_name.as_str(), a.email.as_deref(), a.active), ("alice@corp.example", Some("00u1"), "Alice", Some("a.w@corp.example"), true));
+        assert_eq!((a.user_name.as_str(), a.external_id.as_deref(), a.given_name.as_str(), a.email.as_deref(), a.active), ("alice@corp.example", Some("00u1"), "Alice", Some("a.w@corp.example"), Some(true)));
         let b = user_from_resource(&json!({"userName": "bob@corp.example", "active": "False"})).unwrap();
-        assert_eq!((b.email.as_deref(), b.active), (Some("bob@corp.example"), false), "the email falls back to an email-shaped userName; Entra's string boolean");
+        assert_eq!((b.email.as_deref(), b.active), (Some("bob@corp.example"), Some(false)), "the email falls back to an email-shaped userName; Entra's string boolean");
+        assert_eq!(user_from_resource(&json!({"userName": "eve"})).unwrap().active, Some(true), "a whole resource that doesn't say is an account that is on");
         assert_eq!(user_from_resource(&json!({"name": {}})).unwrap_err().scim_type, Some("invalidValue"));
         assert!(user_from_resource(&json!([1])).is_err());
     }
@@ -336,17 +338,22 @@ mod tests {
             {"op": "Add", "path": "name.givenName", "value": "Ali"},
             {"op": "Add", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "value": "R&D"}
         ]});
-        let u = apply_user_patch(&alice(), &entra).unwrap();
-        assert_eq!((u.active, u.email.as_deref(), u.given_name.as_str()), (false, Some("new@corp.example"), "Ali"));
+        let u = apply_user_patch(&ScimUser { active: None, ..alice() }, &entra).unwrap();
+        assert_eq!((u.active, u.email.as_deref(), u.given_name.as_str()), (Some(false), Some("new@corp.example"), "Ali"));
         // Okta：沒有 path 的物件。/ Okta: a path-less object.
         let okta = json!({"Operations": [{"op": "replace", "value": {"active": true, "name.familyName": "Wong", "displayName": "Ali W"}}]});
         let u = apply_user_patch(&u, &okta).unwrap();
-        assert_eq!((u.active, u.family_name.as_str(), u.display_name.as_deref()), (true, "Wong", Some("Ali W")));
+        assert_eq!((u.active, u.family_name.as_str(), u.display_name.as_deref()), (Some(true), "Wong", Some("Ali W")));
         let u = apply_user_patch(&u, &json!({"Operations": [{"op": "remove", "path": "externalId"}]})).unwrap();
         assert_eq!(u.external_id, None);
         assert_eq!(apply_user_patch(&u, &json!({"Operations": [{"op": "move"}]})).unwrap_err().scim_type, Some("invalidValue"));
         assert_eq!(apply_user_patch(&u, &json!({"Operations": [{"op": "replace", "path": "active", "value": "maybe"}]})).unwrap_err().detail, "active must be true or false.");
         assert!(apply_user_patch(&u, &json!({})).is_err(), "no Operations");
+        // 沒說到要不要啟用，就不算一個要求。/ Saying nothing about whether the account is on asks for nothing.
+        let silent = ScimUser { active: None, ..alice() };
+        for quiet in [json!({"op": "replace", "path": "name.familyName", "value": "Wu"}), json!({"op": "replace", "value": {"displayName": "A"}}), json!({"op": "remove", "path": "active"})] {
+            assert_eq!(apply_user_patch(&silent, &json!({"Operations": [quiet.clone()]})).unwrap().active, None, "{quiet}");
+        }
     }
 
     #[test]

@@ -300,6 +300,44 @@ async fn site_webhooks_get_the_curated_events() {
     assert!(logs.json.as_array().unwrap().iter().any(|e| e["event"] == "webhook"), "{}", logs.text);
 }
 
+/// 全站的 webhook 被 Telepy 暫停了，稽核日誌有一行；自己的那一個只跟擁有者有關，擁有者收得到通知，不在這裡說。最後一次還在送的時候，管理員改了它的
+/// 名字和網址：那一行說的是現在這一個，也就是被關掉的那一個。
+/// A site-wide webhook that Telepy paused leaves a line in the audit log; one's own concerns its owner alone, who is told, and isn't here. While
+/// the last delivery was on its way an administrator renamed it and changed its address: the line tells it as it is now, which is what was
+/// switched off.
+#[tokio::test]
+async fn a_paused_site_webhook_is_in_the_log() {
+    let Some(lab) = Lab::start().await else { return };
+    settings(&lab, json!({"notify_private_targets": true})).await;
+    let hook = Receiver::start().await;
+    hook.status.store(500, Ordering::SeqCst);
+    let (site, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "name": "ops", "url": hook.url, "events": ["account.sign_in_failed"]})).await;
+    let (own, _) = create(&lab, &lab.admin_token, json!({"name": "mine", "url": hook.url, "events": ["account.sign_in"]})).await;
+    let meanwhile = format!(
+        "CREATE TRIGGER meanwhile AFTER UPDATE OF failures ON telepy_webhook WHEN NEW.id = {site} AND NEW.failures >= {} \
+         BEGIN UPDATE telepy_webhook SET name = 'pager', url = 'https://pager.example/k3y' WHERE id = NEW.id; END",
+        telepy_server::webhooks::PAUSE_AFTER
+    );
+    sqlx::query(&meanwhile).execute(&lab.app.state.db.write).await.unwrap();
+    let hooks = lab.app.state.webhooks.clone();
+    hooks.set_retry_delays(vec![]);
+    let me = db::users::by_username(&lab.app.state.db, "admin").await.unwrap().unwrap().id;
+    let fail = async {
+        for _ in 0..telepy_server::webhooks::PAUSE_AFTER {
+            for kind in [Kind::AccountSignIn, Kind::AccountSignInFailed] {
+                hooks.emit(Event::new(kind).to([me], None).data(json!({"user": "admin"})));
+            }
+        }
+        for id in [site, own] {
+            wait::until_async("both webhooks to be paused", LIMIT, async || lab.app.get(&format!("/api/webhooks/{id}"), Some(&lab.admin_token)).await.json["enabled"] == false).await;
+        }
+        settled(&lab).await;
+    };
+    let ((), lines) = common::lines_of(&lab.app, fail).await;
+    let lines: Vec<_> = lines.into_iter().filter(|(kind, _)| kind == "webhook").collect();
+    assert_eq!(lines, common::line("webhook", format!("Telepy itself paused the site-wide webhook \"pager\" (pager.example): {} deliveries in a row failed", telepy_server::webhooks::PAUSE_AFTER)));
+}
+
 #[tokio::test]
 async fn failing_webhooks_are_paused_and_can_be_turned_back_on() {
     let Some(lab) = Lab::start().await else { return };

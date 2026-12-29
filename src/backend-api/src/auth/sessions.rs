@@ -15,12 +15,14 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
+use crate::access_change::Actor;
+use crate::auth::devices::ua_family;
 use crate::auth::TokenType;
 use crate::client_ip::ClientMeta;
 use crate::db::{self, web_sessions::{self, SignInMethod, WebSession}};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::util::{db_time, parse_db_datetime, uuid_hex};
+use crate::util::{db_time, parse_db_datetime, plural, uuid_hex};
 
 /// 換發後舊 refresh token 還能用多久（同時續期的分頁、遺失的回應）。/ How long a replaced refresh token still works.
 pub const ROTATION_GRACE: Duration = Duration::from_secs(60);
@@ -162,7 +164,7 @@ fn pair(state: &AppState, user_id: i64, sid: i64, jti: &str, iat: i64, exp: i64,
 async fn start(state: &AppState, user_id: i64, meta: &ClientMeta, how: SignInMethod<'_>, lt: Lifetimes, now: DateTime<Utc>) -> ApiResult<Value> {
     let jti = uuid_hex();
     let expires = now.plus(crate::util::span::from_std(lt.signin));
-    let sid = web_sessions::create(&state.db, user_id, &jti, &db_time(expires), meta.ip.as_deref(), meta.user_agent.as_deref(), how).await?;
+    let sid = web_sessions::create(&state.db, user_id, &jti, &db_time(expires), meta.ip.as_deref(), meta.user_agent.as_deref(), how).await?.ok_or_else(|| signed_out("disabled"))?;
     Ok(pair(state, user_id, sid, &jti, now.timestamp(), expires.timestamp(), lt.access))
 }
 
@@ -232,9 +234,19 @@ pub async fn refresh(state: &AppState, token: &str, meta: &ClientMeta) -> ApiRes
     }
     // 換掉超過寬限的 token 又被拿來用：不是遺失的回應，是另一個持有者 → 整個登入撤銷，兩邊都得重新登入。
     // A long-replaced token presented again: not a lost response but another holder; revoke the sign-in for both.
-    revoke_sid(state, sid, "reuse").await?;
-    tracing::warn!(user = %user.username, session = sid, ip = ?meta.ip, "refresh token reused after rotation; sign-in revoked");
+    if revoke_sid(state, sid, "reuse").await? {
+        let from = meta.ip.as_ref().map(|ip| format!(" from {ip}")).unwrap_or_default();
+        let what = format!("{}: a sign-in token that had been replaced was used again{from}, so somebody may hold a copy", signed_out_of(&Actor::time(), &user.username, 1, Some(&session)));
+        state.gateway.event("sign_in_reused", None, None, None, what).await;
+    }
     Err(token_not_valid())
+}
+
+/// 稽核日誌怎麼說誰被登出了；只有一個的話說得出是哪個瀏覽器。/ How the audit log says somebody was signed out; which browser, when it was a single one.
+pub fn signed_out_of(by: &Actor, name: &str, browsers: usize, only: Option<&WebSession>) -> String {
+    let known: Vec<String> = only.into_iter().flat_map(|s| [ua_family(s.user_agent.as_deref()), s.ip.as_ref().map(|ip| format!("last seen from {ip}"))]).flatten().collect();
+    let which = if known.is_empty() { String::new() } else { format!(" ({})", known.join(", ")) };
+    format!("{by} signed {name} out of {}{which}", plural(browsers, "browser", "browsers"))
 }
 
 /// 登出：撤銷這顆 refresh token 的 session。無效 / 過期 / 升級前的 token 沒東西可撤，回 `false`。
