@@ -522,6 +522,7 @@ mod tests {
     use crate::access_change::rule_tests::{busy, changes_that_give, changes_that_take};
     use crate::access_change::samples::*;
     use crate::access_change::lines;
+    use crate::db::sql_writes::every_write;
     use crate::permissions::Permission::{Admin, Edit, View};
 
     const BOX: i64 = 11;
@@ -903,41 +904,17 @@ mod tests {
             ("db/device_keys.rs", "delete_tunnel"),
             ("secret_key.rs", "reseal_all"),
         ];
-        let find = |re: &str| regex::Regex::new(re).unwrap();
-        let (tests, function) = (find(r"(?ms)^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod \w+ \{.*?^\}"), find(r"\bfn (\w+)"));
-        let named = find(r#"const (\w+): &str = "(\w+)""#);
-        let write = find(r"(?s)\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(\{?\w+\}?)(?:\s+SET\s+(.*?)WHERE)?");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let (mut left, mut folders) = (BTreeSet::new(), vec![src.clone()]);
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    folders.push(path);
-                    continue;
-                }
-                let file = path.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
-                if !file.ends_with(".rs") || file == "db/access_world.rs" || file.starts_with("db/schema/") {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let code = tests.replace_all(&text, "");
-                let names: BTreeMap<&str, &str> = named.captures_iter(&code).map(|c| c.extract()).map(|(_, [name, table])| (name, table)).collect();
-                for m in write.captures_iter(&code) {
-                    let (deletes, sets) = (m[1].starts_with("DELETE"), m.get(3).map_or("", |set| set.as_str()));
-                    let ours = match names.get(m[2].trim_matches(['{', '}'])).copied().unwrap_or(&m[2]) {
-                        S | A | G | GU | MEMBER | U => true,
-                        GROUP => deletes,
-                        "auth_user" => deletes || sets.contains("is_active"),
-                        other => other.starts_with('{'),
-                    };
-                    if ours {
-                        let within = function.captures_iter(&code[..m.get(0).unwrap().start()]).last().unwrap();
-                        left.insert((file.clone(), within[1].to_string()));
-                    }
-                }
-            }
-        }
+        let left: BTreeSet<(String, String)> = every_write()
+            .into_iter()
+            .filter(|w| match w.table.as_str() {
+                S | A | G | GU | MEMBER | U => true,
+                GROUP => w.deletes,
+                "auth_user" => w.deletes || w.sets.contains("is_active"),
+                other => other.starts_with('{'),
+            })
+            .map(|w| (w.file, w.function))
+            .filter(|(file, _)| file != "db/access_world.rs")
+            .collect();
         assert_eq!(left, exceptions.map(|(file, name)| (file.to_string(), name.to_string())).into());
     }
 }

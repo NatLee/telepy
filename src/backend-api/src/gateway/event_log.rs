@@ -9,6 +9,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sqlx::SqliteConnection;
 use tokio::sync::Mutex;
 
 use super::{kinds, logfile::RotatingLog};
@@ -20,13 +21,19 @@ use crate::db::Db;
 const RETENTION_ROWS: i64 = 100_000;
 const PRUNE_EVERY: u64 = 128;
 /// 一筆紀錄的訊息最長幾個字（一長串名稱也有個限度）。/ The longest message of one event, in characters (even a long run of names ends).
-const MESSAGE_MAX_CHARS: usize = 4000;
+pub const MESSAGE_MAX_CHARS: usize = 4000;
 
 pub struct EventLog {
     db: Db,
     file: Option<Mutex<RotatingLog>>,
     tz_offset_minutes: i32,
     written: AtomicU64,
+}
+
+/// 寫在改動的交易裡、還沒提交的一行（[`EventLog::within`]）。/ A line in a change's transaction, not committed yet ([`EventLog::within`]).
+pub struct Within {
+    id: i64,
+    message: String,
 }
 
 impl EventLog {
@@ -50,18 +57,8 @@ impl EventLog {
 
     /// 同 [`Self::event`]，寫不進資料庫時說為什麼。/ Like [`Self::event`], and says why when the database can't take it.
     pub async fn record(&self, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) -> anyhow::Result<()> {
-        debug_assert!(kinds::KINDS.contains(&kind), "{kind} is not listed in gateway/kinds.rs");
-        let message = crate::util::clip(&crate::util::one_line(&message), MESSAGE_MAX_CHARS);
-        let row = [
-            ("at", Field::text(crate::util::now_db())),
-            ("event", Field::text(kind)),
-            ("peer", Field::Text(peer.map(|p| p.to_string()))),
-            ("port", Field::Int(port.map(i64::from))),
-            ("tunnel_id", Field::Int(tunnel_id)),
-            ("message", Field::text(message.as_str())),
-        ];
-        // 先寫 prune 錨點再刪，雜湊鏈照樣驗得過。/ Behind a prune anchor, so the hash chain still verifies.
-        let prune = self.written.fetch_add(1, Ordering::Relaxed).is_multiple_of(PRUNE_EVERY);
+        let (message, row) = row(kind, peer, port, tunnel_id, &message);
+        let due = self.prune_is_due();
         let db = self.db.clone();
         // 寫進資料庫的這幾步自己跑到完：叫這裡的可能是一條正要被關掉的連線的 handler（`Gateway::close` 會把它整個丟掉），
         // 而一條被關掉的連線最後做了什麼，正是紀錄裡要有的那一筆。
@@ -70,10 +67,8 @@ impl EventLog {
         // was closed is the very line the log must hold.
         let written = tokio::spawn(async move {
             let id = audit_chain::append(&db, Table::Gateway, &row).await.inspect_err(|e| tracing::warn!(error = %e, "audit log: cannot record an event"))?;
-            if prune {
-                if let Err(e) = audit_chain::keep_newest(&db, Table::Gateway, id, RETENTION_ROWS).await {
-                    tracing::warn!(error = %e, "audit log: cannot prune events");
-                }
+            if due {
+                prune(&db, id).await;
             }
             Ok(())
         });
@@ -83,6 +78,29 @@ impl EventLog {
         });
         self.text(&message).await;
         written
+    }
+
+    /// 一行寫進它說的那個改動的交易裡：一起成立，行的順序就是改動的順序。寫不進去就不要提交；提交之後，把回傳的交給 [`Self::committed`]。
+    /// A line in the transaction of the change it tells: they hold together, and the lines are in the order of the changes. When it can't be
+    /// written, don't commit; after the commit, hand what this returns to [`Self::committed`].
+    pub async fn within(&self, conn: &mut SqliteConnection, kind: &str, tunnel_id: Option<i64>, message: &str) -> sqlx::Result<Within> {
+        let (message, row) = row(kind, None, None, tunnel_id, message);
+        let id = audit_chain::append_on(conn, Table::Gateway, &row).await?;
+        Ok(Within { id, message })
+    }
+
+    /// 改動提交了。剩下的是清舊的，和文字檔裡的那幾行。/ The change is committed. What is left is clearing old rows, and the lines in the text file.
+    pub async fn committed(&self, lines: Vec<Within>) {
+        for Within { id, message } in lines {
+            if self.prune_is_due() {
+                prune(&self.db, id).await;
+            }
+            self.text(&message).await;
+        }
+    }
+
+    fn prune_is_due(&self) -> bool {
+        self.written.fetch_add(1, Ordering::Relaxed).is_multiple_of(PRUNE_EVERY)
     }
 
     /// `ssh-gateway.log` 的一行：`YYYY-MM-DD HH:MM:SS.fffffffff  message`。/ One line of `ssh-gateway.log`.
@@ -95,6 +113,28 @@ impl EventLog {
         if let Err(e) = file.write(&format!("{ts}  {message}\n")).await {
             tracing::warn!(path = ?file.path(), error = %e, "gateway: cannot write the log file");
         }
+    }
+}
+
+/// 資料庫的那一列，和收成一行、剪到長度的訊息。/ The row for the database, and the message made one line and cut to its length.
+fn row(kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: &str) -> (String, [(&'static str, Field); 6]) {
+    debug_assert!(kinds::KINDS.contains(&kind), "{kind} is not listed in gateway/kinds.rs");
+    let message = crate::util::clip(&crate::util::one_line(message), MESSAGE_MAX_CHARS);
+    let row = [
+        ("at", Field::text(crate::util::now_db())),
+        ("event", Field::text(kind)),
+        ("peer", Field::Text(peer.map(|p| p.to_string()))),
+        ("port", Field::Int(port.map(i64::from))),
+        ("tunnel_id", Field::Int(tunnel_id)),
+        ("message", Field::text(message.as_str())),
+    ];
+    (message, row)
+}
+
+/// 先寫 prune 錨點再刪，雜湊鏈照樣驗得過。/ Behind a prune anchor, so the hash chain still verifies.
+async fn prune(db: &Db, newest: i64) {
+    if let Err(e) = audit_chain::keep_newest(db, Table::Gateway, newest, RETENTION_ROWS).await {
+        tracing::warn!(error = %e, "audit log: cannot prune events");
     }
 }
 

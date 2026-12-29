@@ -187,7 +187,9 @@ pub async fn run(state: &AppState, items: &[Result<Item, String>], dry_run: bool
             lines.push(line);
             continue;
         }
-        match insert_new(db, user.id, &new).await {
+        // 拿著寫入連線的只有這一句：下面的日誌也要它。/ The writer is held for this one only: the log below needs it too.
+        let added = insert_new(&mut *db.write.acquire().await?, user.id, &new).await;
+        match added {
             Ok(_) => {
                 let fp = line.fingerprint.clone().unwrap_or_default();
                 state.gateway.event("user_key_import", None, None, None, format!("{} added the personal SSH key {} ({fp}) for {}", Actor::console(), quoted(&new.name), user.username)).await;

@@ -91,17 +91,22 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     api_router().split_for_parts().1
 }
 
-/// 這些範圍的請求改的是整個網站、別人的帳號，或是一種進得了帳號的方式。每一個改動在稽核日誌都有一行（`tests/admin_log.rs` 照這
-/// 張表一條一條路由地查），而且一旦開始就做完（[`finished`]）。
-/// Requests in these areas change the whole site, somebody else's account or a way into an account. Each change has its line in
-/// the audit log (`tests/admin_log.rs` goes through the routes of this list one by one), and what has begun is finished
-/// ([`finished`]).
+/// 這些範圍的請求改的是整個網站、別人的帳號、一種進得了帳號的方式，或哪把金鑰進得了哪台裝置。每一個改動在稽核日誌都有一行
+/// （`tests/admin_log.rs` 照這張表一條一條路由地查），而且一旦開始就做完（[`finished`]）。寫的是路由在 API 文件裡的樣子，比的是開頭。
+/// Requests in these areas change the whole site, somebody else's account, a way into an account, or which key gets into which
+/// device. Each change has its line in the audit log (`tests/admin_log.rs` goes through the routes of this list one by one), and
+/// what has begun is finished ([`finished`]). These are the beginnings of the routes as the API document writes them.
 pub const ON_THE_RECORD: &[&str] = &[
     "/api/access/",
     "/api/auth/",
     "/api/command-rules",
     "/api/notifications/defaults",
     "/api/oauth/",
+    "/api/reverse/server/{id}/authorized-keys/",
+    "/api/reverse/server/{id}/device-keys",
+    "/api/reverse/server/{id}/group",
+    "/api/reverse/tunnel-groups",
+    "/api/reverse/user/key-groups",
     "/api/reverse/user/keys",
     "/api/scim/",
     "/api/site/",
@@ -109,6 +114,11 @@ pub const ON_THE_RECORD: &[&str] = &[
     "/api/user/",
     "/api/webhooks",
 ];
+
+/// 這些區裡沒有人在聽就停下來的：同步自己會做完（`api::device_keys::sync_now`），後面再到裝置上讀一次檔案只是給開著的面板看。沒有哪一行會因此少掉。
+/// What stops in those areas when nobody listens any more: the sync finishes by itself (`api::device_keys::sync_now`), and reading the files on
+/// the device once more after it is only for the panel that is open. No line is lost by it.
+pub const WHILE_SOMEBODY_LISTENS: &[&str] = &["/api/reverse/server/{id}/device-keys/sync"];
 
 pub fn build(state: AppState) -> Router {
     // Django：CORS_ALLOW_ALL_ORIGINS + CORS_ALLOW_CREDENTIALS → 回應 echo Origin。
@@ -232,13 +242,19 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
     resp
 }
 
+/// 這條路由的請求一旦開始就做完嗎（[`finished`]）。/ Whether a request of this route is finished once it has begun ([`finished`]).
+fn is_finished(route: &str) -> bool {
+    ON_THE_RECORD.iter().any(|area| route.starts_with(area)) && !WHILE_SOMEBODY_LISTENS.contains(&route)
+}
+
 /// 連線一斷（關掉分頁、前面的代理不等了），axum 就丟掉處理到一半的請求：東西改了，那一行還沒寫。[`ON_THE_RECORD`] 的請求在自己的
 /// task 裡跑，連最後那一行一起做完。其他的照舊：上傳、等待、掃描本來就該在沒有人聽的時候停下來。
 /// When the connection goes (a closed tab, a proxy that gave up), axum drops the request half done: the change is made and its
 /// line isn't written. What is [`ON_THE_RECORD`] runs in a task of its own, to the end, its line included. The rest stays as it
 /// was: an upload, a wait or a scan ought to stop when nobody listens any more.
 async fn finished(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
-    if !ON_THE_RECORD.iter().any(|area| req.uri().path().starts_with(area)) {
+    let route = req.extensions().get::<axum::extract::MatchedPath>().map_or("", |route| route.as_str());
+    if !is_finished(route) {
         return next.run(req).await;
     }
     api::detached::to_the_end(next.run(req).in_current_span()).await.unwrap_or_else(|e| {
@@ -257,4 +273,27 @@ async fn openapi_gate(axum::extract::State(state): axum::extract::State<AppState
 
 async fn healthz() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_finished;
+
+    #[test]
+    fn what_changes_who_gets_in_is_finished_and_a_wait_is_not() {
+        let cases = [
+            ("/api/reverse/server/{id}/device-keys/{key_id}", true),
+            ("/api/reverse/user/keys/{id}", true),
+            ("/api/user/users/{id}", true),
+            // 後面那一次讀裝置只給開著的面板看。/ The second look at the device is only for an open panel.
+            ("/api/reverse/server/{id}/device-keys/sync", false),
+            ("/api/reverse/server/{id}/lan/scan", false),
+            ("/api/sftp/upload/{id}/{username}", false),
+            // 沒有對到路由的。/ What matched no route.
+            ("", false),
+        ];
+        for (route, finished) in cases {
+            assert_eq!(is_finished(route), finished, "{route}");
+        }
+    }
 }

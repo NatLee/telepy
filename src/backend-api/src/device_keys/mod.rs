@@ -14,10 +14,12 @@
 //! whenever the device is online.
 
 pub mod authorized_keys;
+pub mod change;
 pub mod locate;
 pub mod platform;
 pub mod remote;
 pub mod ssh_check;
+pub mod told;
 pub mod view;
 
 use crate::util::TimeMath;
@@ -1326,10 +1328,12 @@ pub async fn installed_summary(db: &db::Db, tunnel_id: i64) -> sqlx::Result<Vec<
     Ok(out)
 }
 
-/// 隧道刪除前：清掉清單與安裝紀錄；裝置在線時依選項把 Telepy 裝過的金鑰（與服務金鑰）從各帳號移掉。
-/// 這要在隧道還連著時做（之後裝置就被踢掉、也連不回來了），所以是同步的，結果回報給刪除對話框。
-/// Before a tunnel is deleted: drop its key list and install records and, while the device is still
-/// connected, remove what the options ask for from every account. Synchronous so the result can be shown.
+/// 通道刪除前：清掉安裝紀錄；裝置在線時依選項把 Telepy 裝過的金鑰（與服務金鑰）從各帳號移掉。清單留著，跟通道同一筆交易刪
+/// （[`crate::db::device_keys::delete_tunnel`]）。
+/// 這要在通道還連著時做（之後裝置就被踢掉、也連不回來了），所以是同步的，結果回報給刪除對話框。
+/// Before a tunnel is deleted: drop its install records and, while the device is still connected, remove what the options
+/// ask for from every account. The key list stays and goes in the transaction that deletes the tunnel
+/// ([`crate::db::device_keys::delete_tunnel`]). Synchronous so the result can be shown.
 ///
 /// `seen` 收到拿到鎖之後讀到的金鑰數（不重複，同 [`installed_summary`]）：鎖之前還在跑的同步可能又裝了幾把，刪除流程在
 /// 這裡被叫「跳過裝置」時，報「可能還留著」要用這個數，不能只用拿鎖之前讀的。

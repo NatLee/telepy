@@ -7,7 +7,9 @@ use crate::common;
 use axum::http::StatusCode;
 use common::lab::{sftp_server_bin, Device, Hop, Lab, LabUser};
 use serde_json::{json, Value};
+use telepy_server::access_change::Actor;
 use telepy_server::db;
+use telepy_server::device_keys::change::{KeyChange, Of};
 
 fn path(tunnel_id: i64, rest: &str) -> String {
     format!("/api/reverse/server/{tunnel_id}/{rest}")
@@ -711,8 +713,10 @@ async fn the_old_member_table_follows_and_a_patch_writes_only_its_fields() {
     // 只帶標籤的寫入不寫名稱：同時進行的改名不會被蓋回去（這裡直接對資料層做同一個順序）。
     // A write with labels only does not write the name: a rename made meanwhile is not put back (the same order, straight on the data layer).
     let labels = vec!["prod".to_string()];
-    db::groups::save_key_group(&lab.app.state.db, ops, db::groups::MetaPatch { name: Some("Renamed"), ..Default::default() }, None).await.unwrap();
-    db::groups::save_key_group(&lab.app.state.db, ops, db::groups::MetaPatch { labels: Some(&labels), ..Default::default() }, None).await.unwrap();
+    let mut change = KeyChange::begin(&lab.app.state.db, Of::Person(alice.id)).await.unwrap();
+    db::groups::save_key_group(change.tx(), ops, db::groups::MetaPatch { name: Some("Renamed"), ..Default::default() }, None).await.unwrap();
+    db::groups::save_key_group(change.tx(), ops, db::groups::MetaPatch { labels: Some(&labels), ..Default::default() }, None).await.unwrap();
+    change.commit(&lab.app.state, &Actor::web(alice.id, "alice")).await.unwrap();
     let r = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
     assert_eq!((r.json["groups"][0]["name"].as_str(), r.json["groups"][0]["labels"].clone(), r.json["groups"][0]["key_ids"].clone()), (Some("Renamed"), json!(["prod"]), json!([desk])), "{}", r.text);
     // 清掉說明與標籤（null）仍然有效。/ Clearing the description and labels (null) still works.

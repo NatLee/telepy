@@ -30,7 +30,7 @@ paths:
 
 Covers: Added directly vs granted by a key group, changes made elsewhere reach every tab.
 
-The keys page's layout, dialogs, inspector and the shared key-source version itself: `keys-page.md` and `keys-page-inspector.md`. Key groups and their grants: **Tunnel groups + key groups** in `groups-tunnel-key.md`.
+The keys page's layout, dialogs, inspector and the shared key-source version itself: `keys-page.md` and `keys-page-inspector.md`. Key groups and their grants: **Tunnel groups + key groups** in `groups-tunnel-key.md`. What the log says when a source comes or goes: `logs-audit-keys.md`.
 
 The larger parts of this area are in files of their own, each loaded with the files it is about; read one directly before working on its subject.
 

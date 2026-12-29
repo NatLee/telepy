@@ -262,8 +262,8 @@ pub fn remove_key_lines(content: &str, bares: &BTreeSet<String>) -> (String, Vec
 pub struct Restore {
     /// None = 不需要改檔。/ None = nothing to write.
     pub content: Option<String>,
-    /// 接回去的行數。/ Lines appended.
-    pub restored: usize,
+    /// 接回去的行。/ The lines appended.
+    pub restored: Vec<String>,
     /// 已經在檔案裡（同一把金鑰又出現了）而跳過的行數。/ Lines skipped because that key is back in the file.
     pub skipped: usize,
 }
@@ -288,9 +288,9 @@ pub fn restore_lines(content: &str, lines: &[String]) -> Restore {
         }
         out.push_str(raw);
         out.push('\n');
-        r.restored = r.restored.saturating_add(1);
+        r.restored.push(raw.clone());
     }
-    r.content = (r.restored > 0).then_some(out);
+    r.content = (!r.restored.is_empty()).then_some(out);
     r
 }
 
@@ -488,12 +488,12 @@ mod tests {
         assert_eq!(rest, format!("{SVC}\n"));
         assert_eq!(removed, vec![ED.to_string(), format!("no-pty {ED2}")]);
         let r = restore_lines(&rest, &removed);
-        assert_eq!((r.restored, r.skipped), (2, 0));
+        assert_eq!((&r.restored, r.skipped), (&removed, 0));
         let back = r.content.unwrap();
         assert_eq!(back, content);
         // 再還原一次：金鑰都在了，什麼都不做。/ Restoring again is a no-op.
         let again = restore_lines(&back, &removed);
-        assert_eq!((again.restored, again.skipped, again.content), (0, 2, None));
+        assert_eq!((again.restored, again.skipped, again.content), (vec![], 2, None));
         // 檔尾沒有換行也接得對。/ A file without a trailing newline is handled.
         let r = restore_lines(SVC, &[ED.to_string()]);
         assert_eq!(r.content.unwrap(), format!("{SVC}\n{ED}\n"));

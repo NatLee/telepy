@@ -2,6 +2,7 @@
 
 use axum::extract::FromRequestParts;
 use axum::http::{request::Parts, HeaderMap};
+use serde::{Deserialize, Serialize};
 
 use super::asked::Asked;
 use crate::auth::api_tokens::SHARE;
@@ -13,7 +14,7 @@ use crate::state::AppState;
 use crate::{api, step_up};
 
 /// 從哪裡來。/ The way in.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Via {
     Web,
     /// `telepy login` 的登入。`host` 是 CLI 自己說的電腦名稱；用代碼登入的（`verified` = false）沒有人對過。
@@ -55,15 +56,20 @@ impl Via {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// 可以跟著一件之後才做的事存起來（一行加入的指令）：存的只說是誰，確認過沒有、能不能分享不會跟著回來。
+/// Can be kept with something that is done later (a join command): what is kept only says who, and neither a confirmation nor the
+/// right to share comes back with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Actor {
     /// (編號, 名字)；同步、時間、主控台沒有人。/ (id, name); nobody for the directory, time and the console.
     pub person: Option<(i64, String)>,
     pub via: Via,
     /// 這 15 分鐘內用第二因素確認過是本人。/ Confirmed with a second factor in the last 15 minutes.
+    #[serde(skip)]
     pub confirmed: bool,
     /// 手上的 token 或登入拿到了 `tunnels:share`；網頁和自己會發生的一直都可以。
     /// The token or sign-in in hand holds `tunnels:share`; the web, and what happens by itself, always may.
+    #[serde(skip)]
     pub may_share: bool,
 }
 

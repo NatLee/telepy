@@ -102,6 +102,7 @@ export const logs = {
     "logs.event.host_key_forgotten": "Host key cleared",
     "logs.event.service_key_migrated": "Own service key in use",
     "logs.event.device_key_owner_disabled": "Disabled account's keys removed",
+    "logs.event.device_keys": "Keys on the device",
     "logs.verify.button": "Verify integrity",
     "logs.verify.title": "Audit log integrity",
     "logs.verify.description": "Every audit row carries a hash of the row before it, so editing, deleting or reordering rows breaks the chain.",

@@ -247,6 +247,14 @@ pub async fn tunnel_names_refused(db: &Db) -> sqlx::Result<String> {
     Ok(stored.unwrap_or_else(|| crate::tunnel_names_refused::DEFAULT.to_string()))
 }
 
+/// 個人金鑰最長能用幾天（0 = 不限），一樣只讀：新增和續期在拿著寫入連線時問，答案到寫完都算數（`device_keys::change::KeyChange`）。
+/// How many days a personal key may live at most (0 = no limit), read only for the same reason: adding and renewing a key ask while they
+/// hold the writer, so the answer holds until they are done (`device_keys::change::KeyChange`).
+pub async fn user_key_max_days(db: &Db) -> sqlx::Result<i64> {
+    let stored: Option<i64> = sqlx::query_scalar("SELECT user_key_max_days FROM site_settings_sitesettings WHERE id = 1").fetch_optional(&db.read).await?;
+    Ok(stored.unwrap_or(0))
+}
+
 pub enum SettingValue {
     Bool(bool),
     Int(i64),

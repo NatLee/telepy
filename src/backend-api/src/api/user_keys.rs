@@ -15,12 +15,14 @@ use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, keys::UserKey, tunnels::key_pattern, Db};
 use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
+use crate::device_keys::change::{KeyChange, Of};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::util::{from_to, json_str, quoted, utc_minutes};
 use crate::expiry::{check_expiry, parse_expiry};
 use chrono::Utc;
+use sqlx::SqliteConnection;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -69,7 +71,7 @@ async fn list(State(state): State<AppState>, AuthUser(user): AuthUser, delegated
 /// ahead the expiry notice (`key.expiring`) goes out.
 #[utoipa::path(get, path = "/api/reverse/user/keys/limits", tag = "Reverse Server Keys", security(("bearer" = [])), responses((status = 200, body = super::schemas::UserKeyLimits)))]
 async fn limits(State(state): State<AppState>, AuthUser(_user): AuthUser) -> ApiResult<Json<Value>> {
-    let max_days = db::settings::get_solo(&state.db).await?.user_key_max_days;
+    let max_days = db::settings::user_key_max_days(&state.db).await?;
     Ok(Json(json!({ "max_days": max_days.max(0), "soon_days": crate::webhooks::keys::SOON_DAYS })))
 }
 
@@ -154,16 +156,9 @@ async fn group_choice(state: &AppState, user_id: i64, key_id: Option<i64>, body:
 }
 
 /// 金鑰的群組換了：原本的與現在的群組授予的裝置都要同步。/ A key's groups changed: sync the devices of the old and the new ones.
-async fn set_groups(state: &AppState, key_id: i64, groups: &[i64]) -> ApiResult<()> {
-    let old = db::groups::set_key_groups(&state.db, key_id, groups).await?;
-    let mut all: Vec<i64> = old;
-    for g in groups {
-        if !all.contains(g) {
-            all.push(*g);
-        }
-    }
-    for g in all {
-        state.device_keys.kick_many(db::groups::key_group_reach(&state.db, g).await?);
+async fn kick_groups(state: &AppState, old: &[i64], new: &[i64]) -> ApiResult<()> {
+    for g in old.iter().chain(new).collect::<BTreeSet<_>>() {
+        state.device_keys.kick_many(db::groups::key_group_reach(&state.db, *g).await?);
     }
     Ok(())
 }
@@ -175,8 +170,8 @@ async fn own_key(state: &AppState, user_id: i64, id: i64) -> ApiResult<UserKey> 
 /// 個人金鑰進得了這個人連得到的每台裝置：加了、換了、改名、改期限、刪了，稽核日誌各有一行。
 /// A personal key opens every device its owner reaches: adding, replacing, renaming it, another end and removing it each have a
 /// line in the audit log.
-async fn note(state: &AppState, by: &Actor, did: &str, k: &UserKey, tail: String) {
-    state.gateway.event("user_key", None, None, None, format!("{by} {did} the personal SSH key {}{tail}", quoted(&k.host_friendly_name))).await;
+fn tell(change: &mut KeyChange, by: &Actor, did: &str, k: &UserKey, tail: String) {
+    change.tell("user_key", format!("{by} {did} the personal SSH key {}{tail}", quoted(&k.host_friendly_name)));
 }
 
 fn fingerprint(k: &UserKey) -> String {
@@ -252,8 +247,8 @@ pub struct NewKey {
 }
 
 /// 新金鑰的到期時間：沒給 = 站台有上限就用上限，否則不到期。/ A new key's expiry: absent = the site limit when set, else never.
-pub async fn new_key_expiry(db: &Db, given: Option<&Value>) -> ApiResult<Option<String>> {
-    let max_days = db::settings::get_solo(db).await?.user_key_max_days;
+async fn new_key_expiry(db: &Db, given: Option<&Value>) -> ApiResult<Option<String>> {
+    let max_days = db::settings::user_key_max_days(db).await?;
     let now = Utc::now();
     let expires = match given {
         Some(v) => check_expiry(parse_expiry(v).map_err(|m| ApiError::field("expires_at", m))?, now, max_days),
@@ -275,21 +270,22 @@ pub async fn prepare_new(db: &Db, body: &Value, owner: i64) -> ApiResult<NewKey>
 }
 
 /// 寫入（唯一鍵衝突轉成跟 API 一樣的欄位錯誤）。/ Insert; unique violations become the API's field errors.
-pub async fn insert_new(db: &Db, user_id: i64, k: &NewKey) -> ApiResult<UserKey> {
-    db::keys::user_key_create(db, user_id, &k.name, &k.key, k.description.as_deref(), k.expires_at.as_deref()).await.map_err(unique_error)
+pub async fn insert_new(conn: &mut SqliteConnection, user_id: i64, k: &NewKey) -> ApiResult<UserKey> {
+    db::keys::user_key_create(conn, user_id, &k.name, &k.key, k.description.as_deref(), k.expires_at.as_deref()).await.map_err(unique_error)
 }
 
 #[utoipa::path(post, path = "/api/reverse/user/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::UserKeyWrite, responses((status = 201, body = super::schemas::UserKey), (status = 400, description = "Validation error {field: [message]}", body = Object)))]
 async fn create(State(state): State<AppState>, Doer(user, by): Doer, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
     let new = prepare_new(&state.db, &body, user.id).await?;
-    let groups = group_choice(&state, user.id, None, &body).await?;
-    let k = insert_new(&state.db, user.id, &new).await?;
-    let until = if k.expires_at.is_some() { "until " } else { "" };
-    note(&state, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k.expires_at))).await;
+    let groups = group_choice(&state, user.id, None, &body).await?.unwrap_or_default();
+    let k = insert_new(change.tx().conn(), user.id, &new).await?;
     // 放進金鑰群組：那些群組授予的裝置都會裝上它。/ Into key groups: every device those groups are granted to gets it.
-    if let Some(groups) = groups.filter(|g| !g.is_empty()) {
-        set_groups(&state, k.id, &groups).await?;
-    }
+    db::groups::set_key_groups(change.tx(), k.id, &groups).await?;
+    let until = if k.expires_at.is_some() { "until " } else { "" };
+    tell(&mut change, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k.expires_at)));
+    change.commit(&state, &by).await?;
+    kick_groups(&state, &[], &groups).await?;
     state.hub.notify_user(
         user.id,
         &json!({
@@ -308,6 +304,7 @@ async fn retrieve(State(state): State<AppState>, AuthUser(user): AuthUser, Path(
 
 #[utoipa::path(patch, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), request_body = super::schemas::UserKeyPatch, responses((status = 200, body = super::schemas::UserKey), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let mut change = KeyChange::begin(&state.db, Of::Key(id)).await?;
     let was = own_key(&state, user.id, id).await?;
     let groups = group_choice(&state, user.id, Some(id), &body).await?;
     let name = json_str(&body, "host_friendly_name");
@@ -319,14 +316,14 @@ async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): P
     // 續期 / 改到期時間（null = 不到期，站台有上限時不行）。/ Renew or change the expiry.
     let expires: Option<Option<String>> = match body.get("expires_at") {
         Some(v) => {
-            let max_days = db::settings::get_solo(&state.db).await?.user_key_max_days;
+            let max_days = db::settings::user_key_max_days(&state.db).await?;
             let t = check_expiry(parse_expiry(v).map_err(|m| ApiError::field("expires_at", m))?, Utc::now(), max_days).map_err(|m| ApiError::field("expires_at", m))?;
             Some(t.map(crate::util::db_time))
         }
         None => None,
     };
     let k = db::keys::user_key_update(
-        &state.db,
+        change.tx(),
         id,
         name.as_deref(),
         key.as_deref(),
@@ -335,13 +332,16 @@ async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): P
     )
     .await
     .map_err(unique_error)?;
+    let old_groups = match &groups {
+        Some(groups) => db::groups::set_key_groups(change.tx(), id, groups).await?,
+        None => Vec::new(),
+    };
     if let Some(changed) = changes(&was, &k) {
-        note(&state, &by, "changed", &k, format!(": {changed}")).await;
+        tell(&mut change, &by, "changed", &k, format!(": {changed}"));
     }
-    // 群組先換好，再為新公鑰同步：剛離開的群組不會先拿到新的那把。/ Groups first, then sync for new key material: a group
-    // the key just left never receives the new one first.
-    if let Some(groups) = groups {
-        set_groups(&state, id, &groups).await?;
+    change.commit(&state, &by).await?;
+    if let Some(groups) = &groups {
+        kick_groups(&state, &old_groups, groups).await?;
     }
     if key.is_some() || expires.is_some() {
         // 公鑰換了：裝置上的舊金鑰換成新的。/ New key material: replace it on every device.
@@ -360,14 +360,15 @@ async fn replace(state: State<AppState>, who: Doer, id: Path<i64>, body: AppJson
 
 #[utoipa::path(delete, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), responses((status = 204, description = "Deleted"), (status = 404, body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    let mut change = KeyChange::begin(&state.db, Of::Key(id)).await?;
     let k = own_key(&state, user.id, id).await?;
     // 先記下用到它的裝置：刪掉之後由同步把它從那些裝置移除。/ Devices that must drop this key.
     let tunnels = db::device_keys::tunnels_with_key(&state.db, id).await?;
-    db::device_keys::delete_entries_for_key(&state.db, id).await?;
-    db::groups::forget_key(&state.db, id).await?;
-    if db::keys::user_key_delete(&state.db, id).await? {
-        note(&state, &by, "removed", &k, format!(" ({})", fingerprint(&k))).await;
-    }
+    db::device_keys::delete_entries_for_key(change.tx(), id).await?;
+    db::groups::forget_key(change.tx(), id).await?;
+    db::keys::user_key_delete(change.tx(), id).await?;
+    tell(&mut change, &by, "removed", &k, format!(" ({})", fingerprint(&k)));
+    change.commit(&state, &by).await?;
     state.device_keys.kick_many(tunnels);
     // 用這把金鑰登入的筆電 ssh 現在就結束（不等 10 秒一輪的檢查）。/ The laptop ssh this key signed in ends now (not at the 10 s pass).
     crate::access_recheck::kick(&state, None, Some(user.id));

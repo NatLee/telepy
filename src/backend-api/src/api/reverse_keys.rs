@@ -7,6 +7,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Creation};
 use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
@@ -107,7 +108,7 @@ pub async fn device_key_problem_except(state: &AppState, key: &str, owner: i64, 
 }
 
 #[utoipa::path(post, path = "/api/reverse/create/key/{token}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("token" = String, Path, description = "Token from /api/reverse/issue/token")), request_body = super::schemas::CreateKeyRequest, responses((status = 200, description = "Tunnel created; reverse_port allocated", body = super::schemas::CreatedKey), (status = 400, description = "Invalid token, name, key or duplicate", body = super::schemas::ErrorBody)))]
-async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token): Path<String>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn create_key(State(state): State<AppState>, Doer(_caller, by): Doer, Path(token): Path<String>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     // 代碼先看一眼（錯的馬上說），輪到它寫的時候再看一次：提交的那一步把它用掉，所以一個代碼只建得出一條。
     // The token is looked at first (a wrong one is told at once) and again when it is this creation's turn to write: the
     // committing step spends it, so one token makes one tunnel.
@@ -129,7 +130,7 @@ async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token):
         Ok(Creation { user_id, name, key, port, description: Some(description), own_keys, joined: None })
     };
     let spent = state.clone();
-    let t = super::tunnels::make(&state, decide, move || spent.tokens.remove_issue_token(&token)).await?;
+    let t = super::tunnels::make(&state, by, decide, move || spent.tokens.remove_issue_token(&token)).await?;
     // 這條隧道自己的服務金鑰：精靈的「授權 Telepy」步驟把它寫進裝置。/ The tunnel's own key for the wizard's authorize step.
     let operation = operation::take(&state.db, &t, Kind::HandKey).await?;
     let service_key = crate::ssh::tunnel_keys::for_device(&state, &operation).await?;

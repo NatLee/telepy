@@ -9,6 +9,8 @@ pub mod ai_audit;
 pub mod audit_chain;
 pub mod command_rules;
 pub mod snippets;
+#[cfg(test)]
+pub mod sql_writes;
 pub mod credentials;
 pub mod device_install;
 pub mod device_keys;

@@ -11,6 +11,7 @@ use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 
 use super::detached::Told;
 use super::notify;
@@ -304,7 +305,7 @@ fn validate_full(body: &Value) -> Result<(String, String, i64), ApiError> {
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::TunnelWrite, responses((status = 201, body = super::schemas::Tunnel), (status = 400, description = "Validation error {field: [message]}; `key` also when the device key is malformed, weak, another tunnel's key, another user's personal key or a service key", body = Object)))]
-async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create(State(state): State<AppState>, Doer(user, by): Doer, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let (name, key, port) = validate_full(&body)?;
     let own_keys = super::device_keys::key_list_choice(&body)?;
     // 新隧道還沒有任何登入帳號，所以預設帳號只能是空的；收任意 id 的話就能指到別人隧道的帳號。
@@ -329,7 +330,7 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
         }
         Ok(new)
     };
-    let t = make(&state, decide, || ()).await?;
+    let t = make(&state, by, decide, || ()).await?;
     Ok((StatusCode::CREATED, Json(single_json(&state, user.id, &t).await?)))
 }
 
@@ -486,19 +487,21 @@ struct Change {
 }
 
 /// 建一條通道，它的 port 換到它手上。`decide` 在輪到它寫的時候才決定要建什麼、能不能建（[`db::tunnels::create_and`]），
-/// `committed` 跟提交同一步（用掉精靈的代碼）。跑到完（`detached::to_the_end`）：請求中途斷了，不是什麼都沒建，就是整條建好。
+/// `committed` 跟提交同一步（用掉精靈的代碼），`by` 是要它的人。跑到完（`detached::to_the_end`）：請求中途斷了，不是什麼都沒建，就是整條建好。
 /// Make a tunnel and hand its port to it. `decide` settles what to make, and whether it may be, once it is its turn to
-/// write ([`db::tunnels::create_and`]); `committed` is part of the committing step (it spends the wizard's token). Runs
-/// to the end (`detached::to_the_end`): a request that goes away leaves either no tunnel or a whole one.
-pub(crate) async fn make(state: &AppState, decide: impl Future<Output = ApiResult<Creation>> + Send + 'static, committed: impl FnOnce() + Send + 'static) -> ApiResult<Tunnel> {
+/// write ([`db::tunnels::create_and`]); `committed` is part of the committing step (it spends the wizard's token); `by` is who
+/// asked for it. Runs to the end (`detached::to_the_end`): a request that goes away leaves either no tunnel or a whole one.
+pub(crate) async fn make(state: &AppState, by: Actor, decide: impl Future<Output = ApiResult<Creation>> + Send + 'static, committed: impl FnOnce() + Send + 'static) -> ApiResult<Tunnel> {
     let state = state.clone();
     let made = super::detached::to_the_end(async move {
-        let (t, withdrawn) = db::tunnels::create_and(&state.db, decide, |t| {
+        let tell = async |conn: &mut SqliteConnection, t: &Tunnel| crate::device_keys::change::came_with(&state, &by, conn, t).await;
+        let (t, told, withdrawn) = db::tunnels::create_and(&state.db, decide, tell, |t| {
             committed();
             state.publish_destination(None, Some(Device::of(t)))
         })
         .await?;
         state.gateway.cut(withdrawn, "a new tunnel took this reverse port").await;
+        state.gateway.event_log().committed(told).await;
         state.device_keys.kick(t.id);
         if let Err(e) = notify::tunnel_updated(&state, &t).await {
             tracing::warn!(tunnel_id = t.id, error = %e, "a new tunnel's pages could not be told");

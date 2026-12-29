@@ -49,6 +49,7 @@ pub const KINDS: &[&str] = &[
     "host_key_forgotten",
     "device_key_changed",
     "device_key_owner_disabled",
+    "device_keys",
     "reverse_port_changed",
     // 有人用了一條通道。/ Somebody used a tunnel.
     "terminal_open",
@@ -142,6 +143,16 @@ pub const KINDS: &[&str] = &[
     "datasets_update_failed",
 ];
 
+/// 說到別人金鑰的：面板只給管理這台裝置的人看（主人、ADMIN、管理員），日誌也一樣。
+/// What is said about other people's keys: the panel shows those only to who manages the device (its owner, an ADMIN, an
+/// administrator), and so does the log.
+pub const MANAGERS_ONLY: &[&str] = &["device_keys"];
+
+/// [`MANAGERS_ONLY`]，寫成 SQL 的 `IN (…)` 裡面那樣。/ [`MANAGERS_ONLY`], as written inside an SQL `IN (…)`.
+pub fn managers_only() -> String {
+    MANAGERS_ONLY.iter().map(|kind| format!("'{kind}'")).collect::<Vec<_>>().join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +163,6 @@ mod tests {
         for kind in KINDS {
             assert!(seen.insert(kind), "{kind} is listed twice");
         }
+        assert!(MANAGERS_ONLY.iter().all(|kind| seen.contains(kind)));
     }
 }

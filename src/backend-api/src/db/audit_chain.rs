@@ -239,7 +239,16 @@ pub async fn keep_newest(db: &Db, table: Table, newest: i64, keep: i64) -> sqlx:
 /// Insert one row and chain it (prev_hash / hash stored in the same transaction). Returns the new id.
 pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Result<i64> {
     let mut tx = writing(db).await?;
-    let prev = head(&mut tx, table).await?;
+    let id = append_on(&mut tx, table, values).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// 同 [`append`]，寫在呼叫者的寫入交易裡：那個交易成立，這一列才在鏈上。出錯時不能提交：那一列可能已經在，卻還沒有雜湊。
+/// As [`append`], in the caller's write transaction: the row is in the chain once that commits. On an error it must not: the row may be
+/// there already, without its hash.
+pub async fn append_on(conn: &mut SqliteConnection, table: Table, values: &[(&str, Field)]) -> sqlx::Result<i64> {
+    let prev = head(&mut *conn, table).await?;
     let cols = values.iter().map(|(c, _)| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
     let marks = vec!["?"; values.len()].join(", ");
     let sql = format!("INSERT INTO {} ({cols}) VALUES ({marks})", table.name());
@@ -251,8 +260,8 @@ pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Re
             Field::Bool(b) => q.bind(*b),
         };
     }
-    let id = q.execute(&mut *tx).await?.last_insert_rowid();
-    let row = sqlx::query(&format!("SELECT {} FROM {} WHERE id = ?", table.select_fields(), table.name())).bind(id).fetch_one(&mut *tx).await?;
+    let id = q.execute(&mut *conn).await?.last_insert_rowid();
+    let row = sqlx::query(&format!("SELECT {} FROM {} WHERE id = ?", table.select_fields(), table.name())).bind(id).fetch_one(&mut *conn).await?;
     let texts: Vec<Option<String>> = (0..table.fields().len()).map(|i| row.try_get::<Option<String>, _>(i)).collect::<Result<_, _>>()?;
     let refs: Vec<Option<&str>> = texts.iter().map(|s| s.as_deref()).collect();
     let hash = row_hash(prev.as_deref(), id, &refs);
@@ -260,9 +269,8 @@ pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Re
         .bind(&prev)
         .bind(&hash)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
-    tx.commit().await?;
     Ok(id)
 }
 

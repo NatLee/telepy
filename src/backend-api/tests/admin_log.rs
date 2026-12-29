@@ -705,14 +705,16 @@ impl Walk<'_> {
     }
 }
 
-/// 要有別的伺服器、瀏覽器的 passkey 或整套 OAuth 才走得到的，在別的測試裡看過：路由、種類、檔案、測試。
-/// What takes another server, a browser's passkey or the whole of OAuth is seen in another test: the route, its kind, the file and the test.
+/// 要有別的伺服器、一台裝置、瀏覽器的 passkey 或整套 OAuth 才走得到的，在別的測試裡看過：路由、種類、檔案、測試。
+/// What takes another server, a device, a browser's passkey or the whole of OAuth is seen in another test: the route, its kind, the file and the test.
 const ELSEWHERE: &[(&str, &str, &str, &str)] = &[
     ("POST /api/auth/google/token", "google_link", include_str!("create_users.rs"), "a_google_invite_links_the_first_sign_in_with_exactly_that_verified_email"),
     ("POST /api/auth/passkeys/register", "mfa_changed", include_str!("mfa_api.rs"), "passkeys_register_second_factor_usernameless_and_reauth"),
     ("PATCH /api/auth/passkeys/{id}", "mfa_changed", include_str!("mfa_api.rs"), "passkeys_register_second_factor_usernameless_and_reauth"),
     ("DELETE /api/auth/passkeys/{id}", "mfa_changed", include_str!("mfa_api.rs"), "passkeys_register_second_factor_usernameless_and_reauth"),
     ("DELETE /api/auth/oidc/links/{id}", "sso_link", include_str!("oidc.rs"), "linking_unlinking_and_test_sign_ins"),
+    ("POST /api/reverse/server/{id}/authorized-keys/remove", "device_keys", include_str!("key_log.rs"), "by_hand_in_the_file_on_the_device"),
+    ("POST /api/reverse/server/{id}/authorized-keys/restore/{removal_id}", "device_keys", include_str!("key_log.rs"), "by_hand_in_the_file_on_the_device"),
     ("POST /api/oauth/token", "connected_app", include_str!("oauth_api.rs"), "the_log_tells_how_an_app_was_connected_and_why_it_ended"),
     ("POST /api/oauth/revoke", "cli_sign_in", include_str!("oauth_api.rs"), "the_log_tells_how_a_cli_was_signed_in_and_why_it_ended"),
     ("DELETE /api/oauth/grants/{id}", "cli_sign_in", include_str!("oauth_api.rs"), "the_log_tells_how_a_cli_was_signed_in_and_why_it_ended"),
@@ -757,7 +759,10 @@ const SILENT: &[(&str, &[&str])] = &[
     ("an app says its name, which opens nothing until somebody lets it in", &["POST /api/oauth/register"]),
     ("it only counts how often something was used", &["POST /api/snippets/{id}/used"]),
     ("a group of one's own, shared nowhere yet", &["POST /api/user/groups"]),
+    ("a key group just made is given to no tunnel yet", &["POST /api/reverse/user/key-groups"]),
+    ("it carries out what the list says", &["POST /api/reverse/server/{id}/device-keys/sync"]),
     ("a preference of one's own", &[
+        "PUT /api/reverse/tunnel-groups/order",
         "PUT /api/command-rules/{rid}/mute",
         "DELETE /api/command-rules/{rid}/mute",
         "POST /api/user/settings",
@@ -800,12 +805,39 @@ async fn every_write_leaves_its_line_or_says_why_not() {
     }
     // 個人群組只有建立的人看得到，所以說的是誰經由它多了或少了哪條通道。/ Only its maker sees a personal group, so what is told is who gets or loses which tunnel by it.
     let id = app.post("/api/user/groups", Some(&bob), json!({"name": "crew"})).await.json["created_id"].clone();
-    let r = app.post(&format!("/api/reverse/server/{box_a}/group-shares"), Some(&bob), json!({"group_id": id})).await;
-    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let shared = async |walk: &mut Walk| walk.go(&bob, "POST /api/reverse/server/{id}/group-shares", &[&box_a], json!({"group_id": id}), "group_share").await["shares"][0]["id"].clone();
+    let share = shared(&mut walk).await;
+    walk.go(&bob, "PATCH /api/reverse/server/{id}/group-shares/{gsid}", &[&box_a, &share], json!({"permission_type": "edit"}), "group_share").await;
+    walk.go(&bob, "DELETE /api/reverse/server/{id}/group-shares/{gsid}", &[&box_a, &share], json!({}), "group_share").await;
+    shared(&mut walk).await;
     walk.go(&bob, "PATCH /api/user/groups/{id}", &[&id], json!({"members": [kims]}), "share").await;
     walk.go(&kim, "DELETE /api/user/groups/{id}/membership", &[&id], json!({}), "group_share").await;
     walk.go(&bob, "POST /api/user/groups/{id}/members", &[&id], json!({"add": [kims]}), "share").await;
     walk.go(&bob, "DELETE /api/user/groups/{id}", &[&id], json!({}), "group_share").await;
+
+    // 哪把金鑰上了哪台裝置的清單：直接、經由金鑰群組、經由通道的資料夾。/ Which key is on which device's list: directly, through a key group, through the tunnel's folder.
+    let made = async |path: &str, body: Value| app.post(path, Some(&bob), body).await.json;
+    let desk = made("/api/reverse/user/keys", json!({"host_friendly_name": "desk", "key": common::device_key("bob@desk")})).await["id"].clone();
+    let pi = made("/api/reverse/server/usernames", json!({"reverse_server": box_a, "username": "pi"})).await["id"].clone();
+    walk.go(&bob, "POST /api/reverse/server/{id}/device-keys", &[&box_a], json!({"user_key_ids": [desk]}), "device_keys").await;
+    walk.go(&bob, "PATCH /api/reverse/server/{id}/device-keys/{key_id}", &[&box_a, &desk], json!({"accounts": [pi]}), "device_keys").await;
+    walk.go(&bob, "DELETE /api/reverse/server/{id}/device-keys/{key_id}", &[&box_a, &desk], json!({}), "device_keys").await;
+    let work = made("/api/reverse/user/key-groups", json!({"name": "work", "key_ids": [desk]})).await["group"]["id"].clone();
+    let home = made("/api/reverse/tunnel-groups", json!({"name": "home", "tunnel_ids": [box_a]})).await["group"]["id"].clone();
+    let given = async |walk: &mut Walk, to: Value| walk.go(&bob, "POST /api/reverse/user/key-groups/{id}/grants", &[&work], to, "device_keys").await["group"]["grants"][0]["id"].clone();
+    let grant = given(&mut walk, json!({"tunnel_group_id": home})).await;
+    walk.go(&bob, "PATCH /api/reverse/user/key-groups/{id}/grants/{grant_id}", &[&work, &grant], json!({"accounts": ["pi"]}), "device_keys").await;
+    walk.go(&bob, "PUT /api/reverse/user/key-groups/{id}/keys", &[&work], json!({"key_ids": []}), "device_keys").await;
+    walk.go(&bob, "PATCH /api/reverse/user/key-groups/{id}", &[&work], json!({"key_ids": [desk]}), "device_keys").await;
+    walk.go(&bob, "PUT /api/reverse/tunnel-groups/{id}/tunnels", &[&home], json!({"tunnel_ids": []}), "device_keys").await;
+    walk.go(&bob, "PATCH /api/reverse/tunnel-groups/{id}", &[&home], json!({"tunnel_ids": [box_a]}), "device_keys").await;
+    walk.go(&bob, "POST /api/reverse/tunnel-groups", &[], json!({"name": "attic", "tunnel_ids": [box_a]}), "device_keys").await;
+    walk.go(&bob, "PUT /api/reverse/server/{id}/group", &[&box_a], json!({"group_id": home}), "device_keys").await;
+    walk.go(&bob, "DELETE /api/reverse/tunnel-groups/{id}", &[&home], json!({}), "device_keys").await;
+    let grant = given(&mut walk, json!({"tunnel_id": box_a})).await;
+    walk.go(&bob, "DELETE /api/reverse/user/key-groups/{id}/grants/{grant_id}", &[&work, &grant], json!({}), "device_keys").await;
+    given(&mut walk, json!({"tunnel_id": box_a})).await;
+    walk.go(&bob, "DELETE /api/reverse/user/key-groups/{id}", &[&work], json!({}), "device_keys").await;
 
     // 自己的登入方式。/ One's own ways of signing in.
     let secret = set_up_totp(&app, &kim).await;
@@ -878,6 +910,10 @@ async fn every_write_leaves_its_line_or_says_why_not() {
         let body = file.split_once(&format!("async fn {test}(")).unwrap_or_else(|| panic!("{route}: no test {test}")).1;
         let body = body.split_once("\n}\n").unwrap().0;
         assert!(KINDS.contains(kind) && body.contains(kind), "{route}: {test} doesn't look at {kind}");
+    }
+    // 沒有人在聽就停下來的那幾條：沒有哪一行會因此少掉。/ What stops when nobody listens has no line to lose.
+    for route in telepy_server::app::WHILE_SOMEBODY_LISTENS {
+        assert!(SILENT.iter().any(|(_, routes)| routes.iter().any(|silent| silent.split_once(' ').unwrap().1 == *route)), "{route}");
     }
     let document = serde_json::to_value(telepy_server::app::openapi()).unwrap();
     let mut writes = BTreeSet::new();

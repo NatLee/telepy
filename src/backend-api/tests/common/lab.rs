@@ -1489,7 +1489,7 @@ impl Lab {
     async fn tunnel_row(&self, owner: &LabUser, name: &str, key: &LabKey, reverse_port: u16) -> db::tunnels::Tunnel {
         let state = &self.app.state;
         let new = db::tunnels::Creation { user_id: owner.id, name: name.into(), key: key.public.clone(), port: i64::from(reverse_port), description: None, own_keys: false, joined: None };
-        let (t, withdrawn) = db::tunnels::create_and(&state.db, async { Ok::<_, sqlx::Error>(new) }, |t| state.publish_destination(None, Some(telepy_server::ports::Device::of(t)))).await.unwrap();
+        let (t, _, withdrawn) = db::tunnels::create_and(&state.db, async { Ok::<_, sqlx::Error>(new) }, async |_, _| Ok(()), |t| state.publish_destination(None, Some(telepy_server::ports::Device::of(t)))).await.unwrap();
         state.gateway.cut(withdrawn, "a new tunnel took this reverse port").await;
         t
     }
