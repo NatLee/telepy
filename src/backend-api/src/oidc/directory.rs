@@ -10,6 +10,41 @@ use crate::db;
 use crate::state::AppState;
 use crate::util::{plural, quoted};
 
+/// 公司目錄說的（推來的請求、經由它的登入）一次做一件，從看現在是什麼樣子到最後一個寫入（`scim::api::changing`、`api::oidc::sign_in`）。
+/// 全站一把，不分提供者與人：最後一位管理員、同名的帳號這些規則跨著人與提供者。輪到的時候做的只有本機資料庫的事，不等網路：
+/// 一個帳號約 1 毫秒、200 人的群組約 10 毫秒（2026-12-30 量的），所以排在一整批同步後面的登入，一次只等幾毫秒。
+/// What a company directory says (a request it sends, a sign-in through it) is carried out one at a time, from the first look at how
+/// things are to the last write (`scim::api::changing`, `api::oidc::sign_in`). One for the whole site, whoever the provider and the
+/// person: the last administrator and two accounts of one name are rules across people and providers. A turn only does work in the
+/// local database and waits for no network: about 1 ms for an account and 10 ms for a group of 200 (measured 2026-12-30), so
+/// a sign-in behind a whole sync waits milliseconds at a time.
+#[derive(Debug, Default)]
+pub struct Turns {
+    one: tokio::sync::Mutex<()>,
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+impl Turns {
+    /// 等到輪到自己；拿著回傳的東西直到做完。/ Waits for its turn, which lasts for as long as what this returns is held.
+    pub async fn take(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        struct Waiting<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _waiting = Waiting(&self.waiting);
+        self.one.lock().await
+    }
+
+    /// 現在有幾個在排隊。測試靠它知道「另一個真的在等了」，不是睡一下再猜。/ How many are waiting now. Tests learn from it that
+    /// the other one really waits, where a sleep would only guess.
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// 目錄要的、Telepy 可能不照做的：網站要留得住一位管理員。/ What a directory wants and Telepy may not do: the site keeps an administrator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Wish {

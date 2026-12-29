@@ -184,6 +184,28 @@ async fn an_account_is_taken_back_whole_or_not_at_all() {
     dir.walk(vec![(Method::POST, "/Users", back.clone(), S::CREATED, done), (Method::POST, "/Users", back, S::CONFLICT, vec![])]).await;
 }
 
+/// 它建的帳號、角色、群組從第一刻起就是它的。「是它的」那一筆寫不成，就什麼都沒建，它再送一次照樣建得起來：建了卻不是它的話，
+/// 它之後每次再送都是 409，永遠認不回來。
+/// The accounts, roles and groups it makes are its own from their first moment. When the row that says so can't be written, nothing
+/// was made, and sending it again makes it: made and not its own, it would hear 409 every time from then on, for ever.
+#[tokio::test]
+async fn what_it_makes_is_its_own_or_is_not_made() {
+    use StatusCode as S;
+    for (groups_as, its_own, path, body, made, told) in [
+        ("role", "telepy_scim_user", "/Users", person("ann", json!({})), "auth_user WHERE username = 'ann'", ("scim_user", "created the account ann")),
+        ("role", "telepy_scim_group", "/Groups", json!({"displayName": "Ops"}), "telepy_user_group WHERE name = 'Ops'", ("scim_group", "created the role \"Ops\"")),
+        ("group", "telepy_scim_group", "/Groups", json!({"displayName": "Crew"}), "telepy_user_group WHERE display_name = 'Crew'", ("share_group", "created the group \"Crew\"")),
+    ] {
+        let dir = Directory::start(groups_as).await;
+        dir.sql(&format!("CREATE TRIGGER broken BEFORE INSERT ON {its_own} BEGIN SELECT RAISE(ABORT, 'broken'); END")).await;
+        dir.walk(vec![(Method::POST, path, body.clone(), S::INTERNAL_SERVER_ERROR, vec![])]).await;
+        let there: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {made}")).fetch_one(&dir.app.state.db.read).await.unwrap();
+        assert_eq!(there, 0, "{path} as a {groups_as}: made, and not its own");
+        dir.sql("DROP TRIGGER broken").await;
+        dir.walk(vec![(Method::POST, path, body, S::CREATED, vec![told])]).await;
+    }
+}
+
 /// 最後一位管理員不會被停用；它每隔幾分鐘就再要求一次，所以只說第一次。照做了、或它不再要求了，下一次又是第一次。
 /// The last administrator is never switched off. The directory asks again every few minutes, so only the first time is told;
 /// once it was done, or it stopped asking, the next time is a first one again.
@@ -263,11 +285,11 @@ async fn the_later_of_two_requests_has_the_last_word() {
     let later = async {
         // 前一個已經改了她的名字，等著啟用她。/ The earlier one has changed her name, and waits to switch her on.
         wait::until_async("the earlier request to change her name", wait::LIMIT, async || ann().await.first_name == "Anna").await;
-        let in_a_while = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        let once_it_waits = async {
+            wait::until("the later request to wait for its turn", wait::LIMIT, || dir.app.state.directory.waiting() == 1).await;
             drop(turn);
         };
-        tokio::join!(dir.push(Method::DELETE, "/Users/{ann}", Value::Null), in_a_while).0
+        tokio::join!(dir.push(Method::DELETE, "/Users/{ann}", Value::Null), once_it_waits).0
     };
     let on = json!({"Operations": [{"op": "replace", "value": {"name.givenName": "Anna", "active": true}}]});
     let (earlier, later) = tokio::join!(dir.push(Method::PATCH, "/Users/{ann}", on), later);

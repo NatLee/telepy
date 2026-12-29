@@ -987,16 +987,35 @@ async fn two_sign_ins_at_once_keep_track_of_what_they_gave() {
     let turn = s.app.state.access.hold().await;
     let second = async {
         wait::until_async("the first sign-in to leave the role", wait::LIMIT, async || s.is_in().await.is_empty()).await;
-        let in_a_while = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        let once_it_waits = async {
+            wait::until("the second sign-in to wait for its turn", wait::LIMIT, || s.app.state.directory.waiting() == 1).await;
             drop(turn);
         };
-        tokio::join!(s.come(&["ops"]), in_a_while);
+        tokio::join!(s.come(&["ops"]), once_it_waits);
     };
     tokio::join!(s.come(&["crew"]), second);
     assert_eq!((s.is_in().await, s.given().await), (vec![s.ops], vec![s.ops]), "the last sign-in is how it stays (Crew is {})", s.crew);
     s.come(&[]).await;
     assert_eq!((s.is_in().await, s.given().await), (vec![], vec![]));
+}
+
+/// 登入給的角色和管理員身分，跟「這是它給的」那筆紀錄一起成立：紀錄寫不成，就沒有給。給了卻沒記下來的話，之後沒有哪一次登入收得回來。
+/// A role or the administrator role a sign-in gives holds together with the record that the provider gave it: when the record can't be
+/// written, it was not given. Given and not on record, no later sign-in would ever take it back.
+#[tokio::test]
+async fn what_a_sign_in_gives_is_on_record_or_is_not_given() {
+    let s = Rules::start().await;
+    let come = async |groups: &[&str]| sign_in(&s.app, &s.idp, "corp", json!({"sub": "g-1", "email": "grace@corp.example", "groups": groups})).await;
+    let sql = async |sql: &str| sqlx::query(sql).execute(&s.app.state.db.write).await.unwrap();
+    sql("CREATE TRIGGER broken BEFORE INSERT ON telepy_oidc_grant BEGIN SELECT RAISE(ABORT, 'broken'); END").await;
+    for groups in [&["ops"][..], &["admins"]] {
+        // 沒給成的，日誌裡也沒有那一行。/ What was not given is not in the log either.
+        let (r, lines) = lines_of(&s.app, come(groups)).await;
+        assert_eq!((r.err().as_deref(), s.is_in().await, s.grace_is_admin().await, lines), (Some("sso_failed"), vec![], false, vec![]), "{groups:?}");
+    }
+    sql("DROP TRIGGER broken").await;
+    come(&["ops", "admins"]).await.unwrap();
+    assert_eq!((s.is_in().await, s.given().await, s.grace_is_admin().await), (vec![s.ops], vec![s.ops], true));
 }
 
 /// 等著輪到她的時候，帳號被停用了：這次登入不算，也沒有留下一個等帳號再啟用就能用的登入。
@@ -1005,9 +1024,9 @@ async fn two_sign_ins_at_once_keep_track_of_what_they_gave() {
 #[tokio::test]
 async fn a_sign_in_that_waited_is_not_let_into_an_account_switched_off_meanwhile() {
     let s = Rules::start().await;
-    let turn = s.app.state.directory.lock().await;
+    let turn = s.app.state.directory.take().await;
     let meanwhile = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait::until("the sign-in to wait for its turn", wait::LIMIT, || s.app.state.directory.waiting() == 1).await;
         let r = s.app.post(&format!("/api/user/users/{}", s.grace), Some(&s.admin), json!({"is_active": false})).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
         drop(turn);

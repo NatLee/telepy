@@ -158,14 +158,20 @@ pub async fn share_group_name_taken(db: &Db, name: &str, except: Option<i64>) ->
 /// 建一個角色，連同成員。/ Creates a role with its members.
 pub async fn create_group(db: &Db, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
     let mut tx = db.begin_write().await?;
+    let id = create_group_on(&mut tx, name, description, members).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`create_group`] 在呼叫端的交易裡。/ [`create_group`] inside the caller's transaction.
+pub(crate) async fn create_group_on(c: &mut SqliteConnection, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, purpose) VALUES (?, ?, ?, 'role')"))
         .bind(name)
         .bind(description)
         .bind(crate::util::now_db())
-        .execute(&mut *tx)
+        .execute(&mut *c)
         .await?;
-    first_members(&mut tx, res.last_insert_rowid(), members).await?;
-    tx.commit().await?;
+    first_members(c, res.last_insert_rowid(), members).await?;
     Ok(res.last_insert_rowid())
 }
 
@@ -186,16 +192,22 @@ pub fn placeholder(prefix: &str) -> String {
 /// 建一個管理員維護的群組，連同成員。/ Creates an admin-kept group with its members.
 pub async fn create_share_group(db: &Db, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
     let mut tx = db.begin_write().await?;
+    let id = create_share_group_on(&mut tx, name, description, members).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`create_share_group`] 在呼叫端的交易裡。/ [`create_share_group`] inside the caller's transaction.
+pub(crate) async fn create_share_group_on(c: &mut SqliteConnection, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
     // `shareable` = 1 只是給退回舊版用（新程式不讀）。/ `shareable` = 1 only helps a rollback (nothing reads it now).
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, display_name, purpose, shareable) VALUES (?, ?, ?, ?, 'group', 1)"))
         .bind(placeholder("group"))
         .bind(description)
         .bind(crate::util::now_db())
         .bind(name)
-        .execute(&mut *tx)
+        .execute(&mut *c)
         .await?;
-    first_members(&mut tx, res.last_insert_rowid(), members).await?;
-    tx.commit().await?;
+    first_members(c, res.last_insert_rowid(), members).await?;
     Ok(res.last_insert_rowid())
 }
 
@@ -327,12 +339,19 @@ pub async fn set_role_members(db: &Db, role: i64, users: &[i64]) -> sqlx::Result
 /// like a whole-list replace would.
 pub async fn apply_role_delta(db: &Db, role: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<RoleMoves> {
     let mut tx = db.begin_write().await?;
-    if !is_role(&mut tx, role).await? {
+    let moved = role_delta_on(&mut tx, role, add, remove).await?;
+    tx.commit().await?;
+    Ok(moved)
+}
+
+/// [`apply_role_delta`] 在呼叫端的交易裡：跟它一起成立的另一筆寫入（「這是哪個提供者給的」）用。None = 不是角色，什麼都沒寫。
+/// [`apply_role_delta`] inside the caller's transaction, for a write that has to hold together with it (the record of which provider
+/// gave it). None = no role, and nothing was written.
+pub(crate) async fn role_delta_on(c: &mut SqliteConnection, role: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<RoleMoves> {
+    if !is_role(c, role).await? {
         return Ok(None);
     }
-    let moved = role_delta(&mut tx, role, add, remove).await?;
-    tx.commit().await?;
-    Ok(Some(moved))
+    Ok(Some(role_delta(c, role, add, remove).await?))
 }
 
 async fn role_delta(c: &mut SqliteConnection, role: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {

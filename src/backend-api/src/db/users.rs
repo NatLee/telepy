@@ -241,11 +241,18 @@ pub enum RoleWrite {
 /// they made follow it, so that goes through `access_recheck::{enable, disable}`.
 pub async fn set_superuser(db: &Db, id: i64, on: bool) -> sqlx::Result<RoleWrite> {
     let mut tx = db.begin_write().await?;
-    let sql = format!("UPDATE auth_user SET is_superuser = ?1, is_staff = ?1 WHERE id = ?2 AND is_superuser <> ?1 AND (?1 OR NOT is_active OR {ANOTHER_ADMINISTRATOR})");
-    let changed = sqlx::query(&sql).bind(on).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
-    // 沒改到：是本來就那樣，還是不能拿掉。/ Nothing changed: it was so already, or it can't be taken.
-    let is: Option<bool> = sqlx::query_scalar("SELECT is_superuser FROM auth_user WHERE id = ?").bind(id).fetch_optional(&mut *tx).await?;
+    let write = set_superuser_on(&mut tx, id, on).await?;
     tx.commit().await?;
+    Ok(write)
+}
+
+/// [`set_superuser`] 在呼叫端的交易裡：跟它一起成立的另一筆寫入（「這是哪個提供者給的」）用。
+/// [`set_superuser`] inside the caller's transaction, for a write that has to hold together with it (the record of which provider gave it).
+pub(crate) async fn set_superuser_on(c: &mut sqlx::SqliteConnection, id: i64, on: bool) -> sqlx::Result<RoleWrite> {
+    let sql = format!("UPDATE auth_user SET is_superuser = ?1, is_staff = ?1 WHERE id = ?2 AND is_superuser <> ?1 AND (?1 OR NOT is_active OR {ANOTHER_ADMINISTRATOR})");
+    let changed = sqlx::query(&sql).bind(on).bind(id).execute(&mut *c).await?.rows_affected() > 0;
+    // 沒改到：是本來就那樣，還是不能拿掉。/ Nothing changed: it was so already, or it can't be taken.
+    let is: Option<bool> = sqlx::query_scalar("SELECT is_superuser FROM auth_user WHERE id = ?").bind(id).fetch_optional(&mut *c).await?;
     Ok(match is {
         _ if changed => RoleWrite::Changed,
         Some(true) if !on => RoleWrite::LastAdministrator,

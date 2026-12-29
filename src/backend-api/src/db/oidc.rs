@@ -280,15 +280,48 @@ pub async fn granted(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<BT
 }
 
 pub async fn record(db: &Db, provider_id: i64, user_id: i64, target: Target) -> sqlx::Result<()> {
+    record_on(&mut *db.write.acquire().await?, provider_id, user_id, target).await
+}
+
+async fn record_on(c: &mut sqlx::SqliteConnection, provider_id: i64, user_id: i64, target: Target) -> sqlx::Result<()> {
     sqlx::query(&format!("INSERT OR IGNORE INTO {GRANT} (provider_id, user_id, target, group_id, created_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(provider_id)
         .bind(user_id)
         .bind(target.kind())
         .bind(target.group_id())
         .bind(now_db())
-        .execute(&db.write)
+        .execute(c)
         .await?;
     Ok(())
+}
+
+/// 提供者把一個人放進角色（`joins`）或移出去，回傳有沒有真的動到。放進去和「這是它給的」那筆紀錄是同一個交易：角色給了、紀錄沒寫成的話，
+/// 那個角色之後沒有哪一次登入收得回來。
+/// A provider puts somebody into a role (`joins`) or takes them out; answers whether anything moved. Joining and the record that the
+/// provider gave it are one transaction: a role given without its record is one no later sign-in ever takes back.
+pub async fn move_in_role(db: &Db, provider_id: i64, user_id: i64, role: i64, joins: bool) -> sqlx::Result<bool> {
+    let me = [user_id];
+    let (add, remove): (&[i64], &[i64]) = if joins { (&me, &[]) } else { (&[], &me) };
+    let mut tx = db.begin_write().await?;
+    let Some((added, removed)) = super::features::role_delta_on(&mut tx, role, add, remove).await? else { return Ok(false) };
+    if !added.is_empty() {
+        record_on(&mut tx, provider_id, user_id, Target::Group(role)).await?;
+    }
+    tx.commit().await?;
+    Ok(!added.is_empty() || !removed.is_empty())
+}
+
+/// 提供者讓一個人成為管理員：真的改到了才記成它給的，兩筆同一個交易（理由同 [`move_in_role`]）。
+/// A provider makes somebody an administrator: on record as given by it only when the write changed something, both in one transaction
+/// (for the reason [`move_in_role`] gives).
+pub async fn make_admin(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<super::users::RoleWrite> {
+    let mut tx = db.begin_write().await?;
+    let write = super::users::set_superuser_on(&mut tx, user_id, true).await?;
+    if write == super::users::RoleWrite::Changed {
+        record_on(&mut tx, provider_id, user_id, Target::Admin).await?;
+    }
+    tx.commit().await?;
+    Ok(write)
 }
 
 pub async fn forget(db: &Db, provider_id: i64, user_id: i64, target: Target) -> sqlx::Result<()> {
