@@ -11,7 +11,7 @@
 
 use crate::util::TimeMath;
 use crate::util::JsonAt;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -22,12 +22,14 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 
 use super::AppJson;
 use crate::access_change::{Actor, Doer, Via};
 use crate::auth::AuthUser;
 use crate::db::{self, oauth::Client};
 use crate::error::{ApiError, ApiResult};
+use crate::gateway::event_log::Lines;
 use crate::oauth::{self, SCOPES};
 use crate::permissions;
 use crate::state::AppState;
@@ -710,8 +712,7 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
                     // whole grant ends (its sessions too) and the app has to connect again.
                     if let Ok(Some((grant_id, rotated_at))) = db::oauth::refresh_used(&state.db, &old_hash).await {
                         if oauth::reuse_means_leak(&rotated_at, &crate::util::now_db()) {
-                            let why = "a refresh token it had already replaced was used again, so someone else may hold it".to_string();
-                            match end_grant(&state, grant_id, Ended::For(why)).await {
+                            match take_back_grant(&state, grant_id, "a refresh token it had already replaced was used again, so someone else may hold it").await {
                                 // 可能外洩了：後端紀錄裡也要是一個警告（`error.log` 只收這些）。/ A likely leak: a warning in the backend's log as well (`error.log` keeps only those).
                                 Ok(true) => tracing::warn!(grant_id, client = %client.client_name, "a rotated OAuth refresh token was used again; the grant is revoked"),
                                 Ok(false) => {}
@@ -923,66 +924,77 @@ struct NewApproval<'a> {
     replaces: &'a [i64],
 }
 
-/// 核可 → grant + token 回應：帳號要還有效；建立後撤銷要取代的、CLI 超過上限的登出最久沒用的。
-/// An approval → a grant and the token response: the account must still be active; afterwards the replaced grants go,
-/// and for the CLI the least recently used sign-ins over the cap.
+/// 核可 → grant + token 回應：帳號要還有效；CLI 超過上限的，之後登出最久沒用的。
+/// An approval → a grant and the token response: the account must still be active; for the CLI the least recently used sign-ins over the cap go afterwards.
 async fn issue_grant(state: &AppState, client: &Client, a: NewApproval<'_>) -> Response {
     let user = match db::users::by_id(&state.db, a.user_id).await {
         Ok(Some(u)) if u.is_active => u,
         _ => return token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The user account is not active"),
     };
     let refresh = oauth::random_token("tpr_");
-    let hash = oauth::hash_token(&refresh);
-    let expires = refresh_expiry();
-    let grant = db::oauth::grant_create(
-        &state.db,
-        db::oauth::NewGrant { user_id: a.user_id, client_id: &client.client_id, scope: a.scope, tunnel_ids: a.tunnel_ids, resource: a.resource, refresh_token_hash: &hash, refresh_expires_at: &expires },
-    )
-    .await;
-    match grant {
-        Ok(g) => {
-            let it = Via::sign_in(Some(client), &client.client_name, g.id);
-            let did = match &it {
-                Via::Cli { verified: true, .. } => "signed in with",
-                Via::Cli { .. } => "approved a sign-in with a code for",
-                _ => "connected",
-            };
-            let (who, scopes) = (&user.username, oauth::scope_list(&g.scope).join(", "));
-            state.gateway.event(sign_in_kind(&it), None, None, None, format!("{who} {did} {it}: {scopes}; {}", within(state, &g).await)).await;
-            if let Err(e) = replace_grants(state, &g, client, a.replaces).await {
-                tracing::warn!(grant_id = g.id, error = %e, "could not revoke the replaced OAuth grants");
-            }
-            if client.cli_host().is_some() {
-                if let Err(e) = trim_cli_signins(state, &g).await {
-                    tracing::warn!(grant_id = g.id, error = %e, "could not sign out the oldest CLI sign-ins");
-                }
-            }
-            token_response(state, &g, &g.scope, &refresh)
-        }
-        Err(e) => ApiError::from(e).into_response(),
+    let (g, replaced) = match sign_in(state, client, &user.username, &a, &refresh).await {
+        Ok(signed_in) => signed_in,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    for id in replaced {
+        crate::ai::close_for_grant(state, id, crate::ai::CloseReason::Revoked).await;
     }
+    if client.cli_host().is_some() {
+        if let Err(e) = trim_cli_signins(state, &g).await {
+            tracing::warn!(grant_id = g.id, error = %e, "could not sign out the oldest CLI sign-ins");
+        }
+    }
+    token_response(state, &g, &g.scope, &refresh)
 }
 
-/// 重新連接時同意頁勾了「取代」：撤銷同一使用者對同一個 app（同一個 client，或同一台電腦的 CLI）先前的 grant（新的那個除外）。
-/// The consent asked to replace earlier connections: revoke the same user's earlier grants for the same app (this
-/// client, or the CLI on the same computer), never the new one.
-async fn replace_grants(state: &AppState, new: &db::oauth::Grant, client: &Client, ids: &[i64]) -> sqlx::Result<()> {
-    let now = crate::util::now_db();
-    for &id in ids {
-        let Some(old) = db::oauth::grant_by_id(&state.db, id).await? else { continue };
-        if old.id == new.id || old.user_id != new.user_id || !old.is_active(&now) {
-            continue;
-        }
-        let old_client = db::oauth::client_by_id(&state.db, &old.client_id).await?;
-        if old_client.as_ref().is_some_and(|c| c.device) {
-            continue;
-        }
-        let old_name = old_client.map(|c| client_label(&c)).unwrap_or_default();
-        if oauth::same_app(&old.client_id, &old_name, &client.client_id, &client_label(client)) {
-            end_grant(state, old.id, Ended::For(format!("replaced by sign-in {}", new.id))).await?;
+/// 新的登入、同意頁上要它取代的那些，和說這些的每一行，一起成立或一起沒發生：說好要取代的還留著的話，人看到的就跟他選的不一樣。回傳新的，和因此結束的（它們的 session 由
+/// 呼叫的人關）。
+/// The new sign-in, those the consent asked it to replace and every line about them hold together, or none of it happened: with one of them left, what the person sees
+/// would not be what they chose. Returns the new one and those that ended by it (whose sessions the caller closes).
+async fn sign_in(state: &AppState, client: &Client, who: &str, a: &NewApproval<'_>, refresh: &str) -> sqlx::Result<(db::oauth::Grant, Vec<i64>)> {
+    let earlier = to_replace(state, client, a).await?;
+    let (hash, expires) = (oauth::hash_token(refresh), refresh_expiry());
+    let mut change = state.gateway.event_log().change().await?;
+    let (conn, lines) = change.parts();
+    let new = db::oauth::NewGrant { user_id: a.user_id, client_id: &client.client_id, scope: a.scope, tunnel_ids: a.tunnel_ids, resource: a.resource, refresh_token_hash: &hash, refresh_expires_at: &expires };
+    let g = db::oauth::grant_create(&mut *conn, new).await?;
+    let it = Via::sign_in(Some(client), &client.client_name, g.id);
+    let did = match &it {
+        Via::Cli { verified: true, .. } => "signed in with",
+        Via::Cli { .. } => "approved a sign-in with a code for",
+        _ => "connected",
+    };
+    let scopes = oauth::scope_list(&g.scope).join(", ");
+    lines.tell(&mut *conn, sign_in_kind(&it), None, &format!("{who} {did} {it}: {scopes}; {}", within(state, &g).await)).await?;
+    let why = format!("replaced by sign-in {}", g.id);
+    let mut ended = Vec::new();
+    for id in earlier {
+        if end_on(state, &mut *conn, &mut *lines, id, Ended::For(&why)).await? {
+            ended.push(id);
         }
     }
-    Ok(())
+    change.commit().await?;
+    Ok((g, ended))
+}
+
+/// 同意頁上勾了要取代的裡面，可以結束的：同一個人、同一個 app（同一個 client，或同一台電腦的 CLI）。用代碼登入的不算：它的電腦名稱沒人驗證過。還有沒有效，寫的那一刻才算數
+/// （[`end_on`]）：現在過期的，可能正要續約。
+/// Of those the consent asked to replace, the ones that may be ended: the same person's, for the same app (this client, or the CLI on the same computer). Not one signed
+/// in with a code: its computer's name is unverified. Whether it still holds is for the write itself to say ([`end_on`]): one that has expired by now may be about to renew.
+async fn to_replace(state: &AppState, client: &Client, a: &NewApproval<'_>) -> sqlx::Result<Vec<i64>> {
+    let mut ids = Vec::with_capacity(a.replaces.len());
+    for &id in a.replaces {
+        let Some(old) = db::oauth::grant_by_id(&state.db, id).await?.filter(|g| g.user_id == a.user_id) else { continue };
+        let app = db::oauth::client_by_id(&state.db, &old.client_id).await?;
+        if app.as_ref().is_some_and(|c| c.device) {
+            continue;
+        }
+        let name = app.map(|c| client_label(&c)).unwrap_or_default();
+        if oauth::same_app(&old.client_id, &name, &client.client_id, &client_label(client)) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// 一個人最多 `MAX_CLI_SIGNINS` 個 CLI 登入：新的一個進來後，最久沒用的那些登出。
@@ -995,8 +1007,7 @@ async fn trim_cli_signins(state: &AppState, new: &db::oauth::Grant) -> sqlx::Res
         .map(|g| (g.id, g.last_used_at.unwrap_or(g.created_at)))
         .collect();
     for id in oauth::cli_overflow(&signins, new.id, oauth::MAX_CLI_SIGNINS) {
-        let why = format!("more than {} CLI sign-ins, and this one was unused the longest", oauth::MAX_CLI_SIGNINS);
-        end_grant(state, id, Ended::For(why)).await?;
+        take_back_grant(state, id, &format!("more than {} CLI sign-ins, and this one was unused the longest", oauth::MAX_CLI_SIGNINS)).await?;
     }
     Ok(())
 }
@@ -1023,19 +1034,42 @@ enum Ended<'a> {
     By(&'a Actor, Option<&'a str>),
     /// 它自己登出（RFC 7009）。/ It signed itself out (RFC 7009).
     Itself,
-    /// 不是誰按的，理由寫在這裡。/ Nobody asked for it; the reason is this.
-    For(String),
+    /// 不是誰去結束它的，理由寫在這裡。/ Nobody went and ended it; the reason is this.
+    For(&'a str),
 }
 
-/// 每一次登入都從這裡結束：它的 token 馬上不能用、開著的 session 關掉，稽核日誌留一行為什麼。回傳有沒有東西可以結束：先前
-/// 結束過的、早就過期的沒有，也就沒有那一行。
-/// Every sign-in ends here: its tokens stop working at once, its open sessions are closed, and the audit log keeps a line about
-/// why. Returns whether there was anything to end: one that ended before, or expired long ago, had nothing and leaves no line.
-async fn end_grant(state: &AppState, id: i64, why: Ended<'_>) -> sqlx::Result<bool> {
-    let ended = db::oauth::grant_revoke(&state.db, id).await?;
+/// 有人結束一次登入，或它自己登出：它的 token 馬上不能用、開著的 session 關掉，稽核日誌留一行。記不下來就沒有結束，他會聽到。
+/// Somebody ends a sign-in, or it signs itself out: its tokens stop working at once, its open sessions are closed, and the audit log keeps a line. When that can't be
+/// written it hasn't ended, and they hear so.
+async fn end_grant(state: &AppState, id: i64, why: Ended<'_>) -> sqlx::Result<()> {
+    let mut change = state.gateway.event_log().change().await?;
+    let (conn, lines) = change.parts();
+    end_on(state, conn, lines, id, why).await?;
+    // 早就過期的也標成撤銷了，所以沒有東西可以結束也要提交。/ One that expired long ago is marked as revoked as well, so this commits even with nothing to end.
+    change.commit().await?;
     // 不等 reaper。/ Without waiting for the reaper.
     crate::ai::close_for_grant(state, id, crate::ai::CloseReason::Revoked).await;
-    let Some(g) = ended else { return Ok(false) };
+    Ok(())
+}
+
+/// Telepy 自己收回一次登入（[`crate::gateway::event_log::EventLog::take_back`]）。回傳有沒有東西可以結束（[`end_on`]）。
+/// Telepy takes a sign-in back by itself ([`crate::gateway::event_log::EventLog::take_back`]). Returns whether there was anything to end ([`end_on`]).
+async fn take_back_grant(state: &AppState, id: i64, why: &str) -> sqlx::Result<bool> {
+    let ended = state.gateway.event_log().take_back(async |change| {
+        let (conn, lines) = change.parts();
+        end_on(state, conn, lines, id, Ended::For(why)).await
+    });
+    let ended = ended.await?;
+    crate::ai::close_for_grant(state, id, crate::ai::CloseReason::Revoked).await;
+    Ok(ended)
+}
+
+/// 結束一次登入，連同那一行，都在呼叫的人的交易裡；它的 session 提交之後才關（`ai::close_for_grant`）。先前結束過的、早就過期的，沒有東西可以結束，也就沒有那一行
+/// （= false）。
+/// Ends one sign-in, with its line, all in the caller's transaction; its sessions are closed once that is committed (`ai::close_for_grant`). One that ended
+/// before, or expired long ago, had nothing to end and leaves no line (= false).
+async fn end_on(state: &AppState, conn: &mut SqliteConnection, lines: &mut Lines, id: i64, why: Ended<'_>) -> sqlx::Result<bool> {
+    let Some(g) = db::oauth::grant_revoke(&mut *conn, id).await? else { return Ok(false) };
     let app = db::oauth::client_by_id(&state.db, &g.client_id).await.ok().flatten();
     let it = Via::sign_in(app.as_ref(), app.as_ref().map_or("", |c| c.client_name.as_str()), g.id);
     let kind = sign_in_kind(&it);
@@ -1050,34 +1084,43 @@ async fn end_grant(state: &AppState, id: i64, why: Ended<'_>) -> sqlx::Result<bo
         Ended::Itself => format!("{it} of {of} signed itself out"),
         Ended::For(why) => format!("{it} of {of} ended: {why}"),
     };
-    state.gateway.event(kind, None, None, None, said).await;
+    lines.tell(conn, kind, None, &said).await?;
     Ok(true)
 }
 
-/// 隧道刪除：先撤銷使用者選的整個 grant（`revoke`，呼叫端已檢查過可以撤銷），再把隧道從每個 grant 的限制清單拿掉
+/// 隧道刪除，在刪它的那個交易裡：先撤銷使用者選的整個 grant（`revoke`，呼叫端已檢查過可以撤銷），再把隧道從每個 grant 的限制清單拿掉
 /// （隧道 id 不會被別的隧道重用，但清單不留死 id）；`revoke_orphans` 時，清單因此變空的有效 grant 也撤銷。
-/// 回傳（撤銷數, 拿掉隧道但仍保留的數）。
-/// Tunnel deleted: revoke the grants the user picked (`revoke`, already checked by the caller), drop the
+/// 回傳（撤銷的，提交之後要關掉它們的 session；拿掉隧道但仍保留的數）。
+/// Tunnel deleted, in the transaction that does it: revoke the grants the user picked (`revoke`, already checked by the caller), drop the
 /// tunnel from every restriction list and, with `revoke_orphans`, revoke the active grants left with no
-/// tunnel. Returns (revoked, detached).
-pub async fn detach_tunnel(state: &AppState, tunnel: &db::tunnels::Tunnel, by: &Actor, revoke_orphans: bool, revoke: &std::collections::HashSet<i64>) -> sqlx::Result<(usize, usize)> {
-    let now = crate::util::now_db();
+/// tunnel. Returns (those revoked, whose sessions are to be closed once it is committed; how many were detached).
+pub async fn detach_tunnel(
+    state: &AppState,
+    conn: &mut SqliteConnection,
+    lines: &mut Lines,
+    tunnel: &db::tunnels::Tunnel,
+    by: &Actor,
+    revoke_orphans: bool,
+    revoke: &BTreeSet<i64>,
+) -> sqlx::Result<(Vec<i64>, usize)> {
     let name = tunnel.host_friendly_name.as_str();
-    let (mut revoked, mut detached) = (0usize, 0usize);
+    let last = format!("the last tunnel it was for, {name}, was deleted");
+    let (mut revoked, mut detached) = (Vec::new(), 0usize);
     for &id in revoke {
-        if end_grant(state, id, Ended::By(by, Some(name))).await? {
-            revoked = revoked.saturating_add(1);
+        if end_on(state, &mut *conn, &mut *lines, id, Ended::By(by, Some(name))).await? {
+            revoked.push(id);
         }
     }
-    for g in db::oauth::grants_naming_tunnel(&state.db, tunnel.id).await? {
+    let now = crate::util::now_db();
+    for g in db::oauth::grants_naming_tunnel(&mut *conn, tunnel.id).await? {
         let rest = oauth::without_tunnel(&g.tunnel_id_list().unwrap_or_default(), tunnel.id);
-        db::oauth::grant_set_tunnels(&state.db, g.id, &rest).await?;
-        if revoke.contains(&g.id) || !g.is_active(&now) {
+        db::oauth::grant_set_tunnels(&mut *conn, g.id, &rest).await?;
+        if !g.is_active(&now) {
             continue;
         }
         if rest.is_empty() && revoke_orphans {
-            if end_grant(state, g.id, Ended::For(format!("the last tunnel it was for, {name}, was deleted"))).await? {
-                revoked = revoked.saturating_add(1);
+            if end_on(state, &mut *conn, &mut *lines, g.id, Ended::For(&last)).await? {
+                revoked.push(g.id);
             }
         } else {
             detached = detached.saturating_add(1);

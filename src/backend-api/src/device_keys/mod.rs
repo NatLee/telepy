@@ -170,6 +170,13 @@ impl DeviceKeys {
     /// not waiting for another tunnel's remote work on the machine.
     pub async fn lock_device(&self, state: &AppState, tunnel_id: i64) -> anyhow::Result<DeviceLock> {
         identify(state, tunnel_id).await;
+        self.lock_known(state, tunnel_id).await
+    }
+
+    /// 同 [`Self::lock_device`]，但不為了看是哪台機器而登入裝置：只看已經記著的 host key。改 host key 的人用這個——先登入一次，就會先記下一把，再說忘掉了它。
+    /// As [`Self::lock_device`], without logging in to the device to see which machine it is: only the host keys known already count. For whoever changes
+    /// those: a login first would note a key, only for it to be told as forgotten.
+    pub async fn lock_known(&self, state: &AppState, tunnel_id: i64) -> anyhow::Result<DeviceLock> {
         let mut key = machine_key(state, tunnel_id).await?;
         let mut tries = 0u8;
         let machine = loop {
@@ -292,11 +299,11 @@ impl DeviceKeys {
         matches!(db::device_keys::platform_known(&state.db, dev.tunnel_id).await, Ok(None))
     }
 
-    /// 這條通道後面可能換了一台機器（接受了新的 host key、忘掉了釘選）。呼叫的人要拿著這台的鎖（[`Self::lock_device`]），而且
+    /// 這條通道後面可能換了一台機器（接受了新的 host key、忘掉了釘選）。呼叫的人要拿著這台的鎖（[`Self::lock_known`]），而且
     /// 在改釘選之前就拿：跑到一半的同步不能跨過這一刻。探到的平台、檔案位置、快照都不算了；安裝紀錄留著（可能還是同一台，
     /// 撤銷的金鑰要靠它們移除），但每個帳號都標成「還沒對過」，下一次同步逐一核對：新機器缺的裝上、舊的撤銷的照樣拿掉。
     /// The tunnel may now lead to another machine (a new host key accepted, the pin forgotten). The caller holds the
-    /// device's lock ([`Self::lock_device`]), taken before the pin changes, so no sync straddles this moment. The probed
+    /// device's lock ([`Self::lock_known`]), taken before the pin changes, so no sync straddles this moment. The probed
     /// platform, file locations and snapshots no longer hold; the install records stay (it may be the same machine, and
     /// revoked keys are removed through them), but every account is marked unsettled so the next sync checks each file
     /// against them: what a new machine lacks is installed, what was revoked is still removed.
@@ -915,7 +922,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     }
     for (uid, accounts) in owner_removed {
         let who = db::users::by_id(&state.db, uid).await?.map(|u| u.username).unwrap_or_else(|| format!("user #{uid}"));
-        let list = accounts.into_iter().collect::<Vec<_>>().join(", ");
+        let list = accounts.iter().map(|a| crate::util::bare_or_quoted(a)).collect::<Vec<_>>().join(", ");
         state
             .gateway
             .event(
@@ -923,7 +930,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
                 None,
                 u16::try_from(tunnel.reverse_port).ok(),
                 Some(tunnel.id),
-                format!("{who}'s account is disabled: removed the keys Telepy installed for them from {list} on '{}' (keys added by hand stay)", tunnel.host_friendly_name),
+                format!("{who}'s account is disabled: removed the keys Telepy installed for them from {list} on {} (keys added by hand stay)", tunnel.host_friendly_name),
             )
             .await;
     }
@@ -1328,42 +1335,54 @@ pub async fn installed_summary(db: &db::Db, tunnel_id: i64) -> sqlx::Result<Vec<
     Ok(out)
 }
 
-/// 通道刪除前：清掉安裝紀錄；裝置在線時依選項把 Telepy 裝過的金鑰（與服務金鑰）從各帳號移掉。清單留著，跟通道同一筆交易刪
-/// （[`crate::db::device_keys::delete_tunnel`]）。
+/// 通道刪除前：裝置在線時依選項把 Telepy 裝過的金鑰（與服務金鑰）從各帳號移掉。清單和安裝紀錄留著，跟通道同一筆交易刪
+/// （[`crate::db::tunnels::delete_and`]）；動過的帳號標成「還沒對過」，所以最後沒刪成的通道，之後的同步會重讀它們的檔案。
 /// 這要在通道還連著時做（之後裝置就被踢掉、也連不回來了），所以是同步的，結果回報給刪除對話框。
-/// Before a tunnel is deleted: drop its install records and, while the device is still connected, remove what the options
-/// ask for from every account. The key list stays and goes in the transaction that deletes the tunnel
-/// ([`crate::db::device_keys::delete_tunnel`]). Synchronous so the result can be shown.
+/// 每個帳號的金鑰放在哪個檔照樣記著（[`DeviceKeys::forget_tunnel`] 等通道真的刪掉）：清過以後看不出來了，那時服務金鑰可能只剩在伺服器不讀的檔裡。
+/// Before a tunnel is deleted, while the device is still connected: remove what the options ask for from every account. The key
+/// list and the install records stay and go in the transaction that deletes the tunnel ([`crate::db::tunnels::delete_and`]); the
+/// accounts touched are marked unsettled, so when the tunnel isn't deleted after all a later sync reads their files again.
+/// Synchronous so the result can be shown.
+/// Which file each account's keys go to stays remembered ([`DeviceKeys::forget_tunnel`] waits until the tunnel is really deleted): once cleaned nothing shows it any
+/// more, for the service key may then be left only in a file the server doesn't read.
 ///
-/// `seen` 收到拿到鎖之後讀到的金鑰數（不重複，同 [`installed_summary`]）：鎖之前還在跑的同步可能又裝了幾把，刪除流程在
-/// 這裡被叫「跳過裝置」時，報「可能還留著」要用這個數，不能只用拿鎖之前讀的。
-/// `seen` gets the number of distinct keys read once the lock is held (as [`installed_summary`] counts them): a sync
-/// still running before the lock may have installed more, and a delete told to skip the device here must report
-/// that number as possibly left, not only the one read before the lock.
+/// `seen` 進來時是呼叫者拿鎖之前讀到的金鑰數，拿到鎖之後讀到比較多就換成那個（不重複，同 [`installed_summary`]）：鎖之前還在跑的同步可能又裝了
+/// 幾把，刪除流程在這裡被叫「跳過裝置」時，報「可能還留著」要用這個數。
+/// `seen` comes in as the number of keys the caller read before the lock, and becomes the one read once it is held when that is larger (distinct keys, as
+/// [`installed_summary`] counts them): a sync still running before the lock may have installed more, and a delete told to skip the device here must report that number
+/// as possibly left.
+///
+/// Telepy 自己這邊出了錯（分不出是哪台機器、讀不到裝過什麼、記不下「正在清」）：裝置一個檔都沒碰，每個帳號都說沒清成和為什麼，不能說成清好了。
+/// When something is wrong on Telepy's side (which machine it is can't be told, what was installed can't be read, "being cleaned" can't be noted), no file on the device is
+/// touched, and every account is reported as not cleaned, with the reason: never as cleaned.
 pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptions, accounts: &[String], seen: &AtomicUsize) -> Cleanup {
-    // 要動裝置時才排機器的鎖；只清 Telepy 自己的紀錄（跳過裝置）不必等同一台機器上另一條通道的遠端操作。讀不出是哪台
-    // 機器就當成碰不到裝置。/ The machine's lock is taken only to touch the device; clearing Telepy's own rows (the device
-    // skipped) need not wait for another tunnel's remote work on that machine. When the machine cannot be read, the
-    // device counts as out of reach.
-    let mut opts = opts;
+    // 要動裝置時才排機器的鎖；跳過裝置的不必等同一台機器上另一條通道的遠端操作。
+    // The machine's lock is taken only to touch the device; with the device skipped there is no need to wait for another
+    // tunnel's remote work on that machine.
     let mut held: Option<DeviceLock> = None;
     let mut _tunnel_only = None;
+    // 為什麼不能碰裝置（第一個遇到的）。/ Why the device can't be touched (the first reason met).
+    let mut fault: Option<String> = None;
+    let mut at_fault = |what: &str, e: &dyn std::fmt::Display| {
+        tracing::warn!(tunnel_id = tunnel.id, error = %e, "device keys: {what}; leaving the device alone");
+        fault.get_or_insert_with(|| format!("nothing was cleaned here, because {what} ({e})"));
+    };
     if opts.device {
         match state.device_keys.lock_device(state, tunnel.id).await {
             Ok(g) => held = Some(g),
-            Err(e) => {
-                tracing::warn!(tunnel_id = tunnel.id, error = %format!("{e:#}"), "device keys: cannot tell which machine to lock; cleaning Telepy's rows only");
-                opts.device = false;
-            }
+            Err(e) => at_fault("Telepy cannot tell which machine this is", &format!("{e:#}")),
         }
     }
     if held.is_none() {
-        // 只清紀錄：仍跟這條通道自己已經開始的同步互斥（不然它會在清完之後才把金鑰裝上、記下來）。/ Rows only: still
-        // exclusive with a sync of this tunnel already under way (else it could install and record keys after the rows
-        // were cleared).
+        // 不動裝置：仍等這條通道自己已經開始的同步做完（不然它會在報告說完、通道刪掉之後，才把金鑰裝上、記下來）。/ The device is
+        // left alone: a sync of this tunnel already under way is still waited for (else it could install and record keys
+        // after the report was made and the tunnel deleted).
         _tunnel_only = Some(state.device_keys.lock_tunnel(tunnel.id).await);
     }
-    let (installed, mut stranded) = db::device_keys::installed_and_stranded(&state.db, tunnel.id).await.unwrap_or_default();
+    let (installed, mut stranded) = db::device_keys::installed_and_stranded(&state.db, tunnel.id).await.unwrap_or_else(|e| {
+        at_fault("Telepy cannot read which keys it installed", &e);
+        Default::default()
+    });
     let distinct = |stranded: &[db::device_keys::Stranded]| installed.iter().map(|i| i.key_bare.as_str()).chain(stranded.iter().map(|s| s.key_bare.as_str())).collect::<BTreeSet<_>>().len();
     seen.fetch_max(distinct(&stranded), Ordering::Relaxed);
     // Windows 的跡象要在紀錄刪掉之前看。/ Signs of Windows are read before the records go.
@@ -1374,7 +1393,6 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     for i in installed.iter().filter(|i| i.file.as_deref().is_some_and(platform::is_admin_file)) {
         stranded.push(db::device_keys::Stranded { file: i.file.clone().unwrap_or_default(), key_bare: i.key_bare.clone(), username: i.username.clone(), fingerprint: i.fingerprint.clone(), user_id: i.user_id });
     }
-    let _ = db::device_keys::delete_tunnel(&state.db, tunnel.id).await;
     let online = online(state, tunnel.reverse_port);
     // 每把金鑰從 Telepy 記著寫進去的那個檔清（#661 後續）：寫在共用管理員檔的跟著那個檔（上面）；寫在帳號自己檔裡的（還有留在
     // 那裡的），只從那個路徑清——帳號現在是管理員時，那不是它的單位開的檔（升級還沒被同步看到），由它自己的檔那一步清
@@ -1410,23 +1428,46 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     }
     // 這條隧道自己的服務金鑰：刪了隧道就沒用了，每個裝過它的帳號都移掉（不管選項）。
     // The tunnel's own service key is worthless after the delete: it leaves every account it was installed in.
-    let own = tunnel_keys::public_line(state, tunnel.id).await.ok().flatten().map(|l| tunnel_keys::bare(&l));
+    let own = tunnel_keys::public_line(state, tunnel.id).await.unwrap_or_else(|e| {
+        at_fault("Telepy cannot read the tunnel's own key", &format!("{e:#}"));
+        None
+    });
+    let own = own.map(|l| tunnel_keys::bare(&l));
     if let Some(own) = &own {
-        for a in db::tunnel_keys::accounts(&state.db, tunnel.id).await.unwrap_or_default() {
+        let has_it = db::tunnel_keys::accounts(&state.db, tunnel.id).await.unwrap_or_else(|e| {
+            at_fault("Telepy cannot read which accounts have the tunnel's own key", &e);
+            Vec::new()
+        });
+        for a in has_it {
             work.entry(a.username).or_default().insert(own.clone());
         }
         for a in accounts {
             work.entry(a.clone()).or_default().insert(own.clone());
         }
     }
-    if !online || !opts.device || work.is_empty() {
+    // 動之前先標：標不上（資料庫寫不進去）就不動裝置，不然沒刪成的通道會以為金鑰都還在。/ Marked before anything is touched: when that fails (the database can't be
+    // written) the device is left alone, or a tunnel that isn't deleted after all would believe its keys are still there.
+    let touched: Vec<&str> = work.keys().map(String::as_str).collect();
+    let going_in = online && opts.device && !touched.is_empty();
+    if going_in && held.is_some() {
+        if let Err(e) = db::device_keys::sync_unsettled(&state.db, tunnel.id, &touched, true).await {
+            at_fault("Telepy cannot note that this device is being cleaned", &e);
+        }
+    }
+    // 讀不到裝過幾把的話，用先前讀到的數。/ When how many were installed can't be read, the number read before stands.
+    let keys_left = if fault.is_some() { seen.load(Ordering::Relaxed) } else { distinct(&stranded) };
+    if let Some(why) = fault.filter(|_| online && opts.device) {
+        let names: BTreeSet<&str> = touched.into_iter().chain(accounts.iter().map(String::as_str)).collect();
+        let accounts = names.into_iter().map(|name| AccountCleanup { account: name.to_string(), removed: 0, service_key_removed: false, error: Some(why.clone()) }).collect();
+        return Cleanup { online, accounts, keys_left, keys_removed: 0 };
+    }
+    if !going_in {
         // 沒有任何單位要開檔：裝置上 Telepy 的金鑰一把也沒清到。`work` 是空的又要清金鑰時，裝過的紀錄必然是空的，剩下的只會是
         // 留在共用檔裡、沒有帳號開得了的那些——以前這裡報 0。
         // No unit opens a file, so none of Telepy's keys on the device were cleaned. With keys to clean and `work` empty
         // the install records are necessarily empty; what is left are stranded keys no account could reach (this used
         // to report 0).
-        state.device_keys.forget_tunnel(Device::of(tunnel));
-        return Cleanup { online, accounts: Vec::new(), keys_left: distinct(&stranded), keys_removed: 0 };
+        return Cleanup { online, accounts: Vec::new(), keys_left, keys_removed: 0 };
     }
     let dev = Device::of(tunnel);
     // 清理也以檔案為單位（同 [`sync_unit`]）：共用同一個檔的帳號各自同時改寫的話，後寫的那個會把前一個剛移掉的行寫回去。
@@ -1534,8 +1575,6 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     // 只清服務金鑰時，共用檔雖然開過，使用者的金鑰是刻意留下的。/ With only the service key cleaned, the shared file was
     // opened but its users' keys were left on purpose.
     left.extend(stranded.iter().filter(|s| !opts.device_keys || !cleaned.contains(&s.file)).map(|s| s.key_bare.as_str()));
-    // 通道要刪了：記憶體裡它的東西都不要了。/ The tunnel is about to go: drop what memory keeps for it.
-    state.device_keys.forget_tunnel(Device::of(tunnel));
     Cleanup { online, accounts: results, keys_left: left.len(), keys_removed }
 }
 

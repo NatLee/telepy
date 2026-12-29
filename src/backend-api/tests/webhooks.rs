@@ -230,8 +230,7 @@ async fn events_reach_only_their_audience() {
 
     // 限定的隧道刪掉後從清單拿掉。/ A deleted tunnel leaves the webhook's list.
     let id = lab.app.get("/api/webhooks", Some(&alice.token)).await.json["mine"][1]["id"].as_i64().unwrap();
-    telepy_server::access_change::delete_tunnel(&lab.app.state, own.id, || ()).await.unwrap();
-    db::webhooks::forget_tunnel(db, own.id).await.unwrap();
+    common::delete_tunnel(&lab.app.state, own.id).await;
     assert!(db::webhooks::tunnels_of(db, id).await.unwrap().is_empty());
 }
 

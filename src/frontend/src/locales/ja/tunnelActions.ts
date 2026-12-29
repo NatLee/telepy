@@ -3,7 +3,7 @@ import type { tunnelActions as source } from "../en/tunnelActions.ts";
 export const tunnelActions: Record<keyof typeof source, string> = {
     // ── トンネル操作メニュー / Tunnel actions ──────────────────────
     "tunnelActions.aria": "トンネル操作",
-    "tunnelActions.logs": "接続ログ",
+    "tunnelActions.logs": "ログ",
     "tunnelActions.targetServerUsers": "ターゲットサーバーユーザー",
     "tunnelActions.viewTargetUsers": "ターゲットサーバーユーザーを表示",
     "tunnelActions.shareTunnel": "トンネルを共有",
@@ -20,7 +20,7 @@ export const tunnelActions: Record<keyof typeof source, string> = {
     "tunnelActions.installScript": "デバイス用インストールスクリプト",
     "tunnelActions.targetServerUsersHint": "デバイスにログインできる OS アカウント",
     "tunnelActions.shareHint": "他の Telepy ユーザーにアクセスを許可",
-    "tunnelActions.logsHint": "ログイン・切断・拒否された接続",
+    "tunnelActions.logsHint": "ログイン、切断、拒否された接続、誰が何を変更したか",
     "tunnelActions.leaveHint": "共有されたこのトンネルを一覧から外す",
     "tunnelActions.deleteTunnel": "トンネルを削除",
     "tunnelActions.deleteHint": "全員のトンネルと鍵を削除",

@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -183,31 +183,30 @@ pub async fn rejected_by_fingerprint(db: &Db, tunnel_id: i64, fingerprint: &str)
         .await
 }
 
-/// 擁有者確認：被拒絕的那把（依 fingerprint）變成唯一的釘選金鑰，其餘全部清掉。回傳是否找到。
-/// 呼叫前先用 [`claimants`] 確認那把金鑰不屬於別人的機器（`ssh::host_keys` 的規則）。
-/// Owner confirmation: the rejected key with this fingerprint becomes the only pinned key. Returns whether it existed.
-pub async fn accept(db: &Db, tunnel_id: i64, fingerprint: &str) -> sqlx::Result<Option<HostKeyRow>> {
-    let mut tx = db.begin_write().await?;
+/// 擁有者確認：被拒絕的那把（依 fingerprint）變成唯一的釘選金鑰，其餘全部清掉；在呼叫的人開的寫入交易裡，沒有那一把 = None。
+/// 提交之前用 [`claimants`] 確認它不屬於別人的機器（`ssh::host_keys` 的規則）。
+/// Owner confirmation: the rejected key with this fingerprint becomes the only pinned key, in the write transaction of the caller; None when there is no
+/// such key. Before the commit, [`claimants`] says whether it is somebody else's machine (the rule in `ssh::host_keys`).
+pub async fn accept(conn: &mut SqliteConnection, tunnel_id: i64, fingerprint: &str) -> sqlx::Result<Option<HostKeyRow>> {
     let row: Option<HostKeyRow> = sqlx::query_as(&format!("SELECT {COLS} FROM telepy_device_host_key WHERE tunnel_id = ? AND status = 'rejected' AND fingerprint = ?"))
         .bind(tunnel_id)
         .bind(fingerprint)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
     let Some(row) = row else { return Ok(None) };
-    sqlx::query("DELETE FROM telepy_device_host_key WHERE tunnel_id = ? AND id <> ?").bind(tunnel_id).bind(row.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM telepy_device_host_key WHERE tunnel_id = ? AND id <> ?").bind(tunnel_id).bind(row.id).execute(&mut *conn).await?;
     sqlx::query("UPDATE telepy_device_host_key SET status = 'pinned', source = 'accepted', attempts = 0, first_seen = ?, last_seen = ? WHERE id = ?")
         .bind(now_db())
         .bind(now_db())
         .bind(row.id)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
-    tx.commit().await?;
     Ok(Some(row))
 }
 
-/// 全部忘掉（下一次連線重新第一次使用）。回傳刪了幾列。/ Forget everything; the next connection pins again.
-pub async fn forget(db: &Db, tunnel_id: i64) -> sqlx::Result<u64> {
-    Ok(sqlx::query("DELETE FROM telepy_device_host_key WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?.rows_affected())
+/// 全部忘掉（下一次連線重新第一次使用），同上。回有沒有東西可忘。/ Forget everything, likewise; the next connection pins again. Answers whether there was anything.
+pub async fn forget(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query("DELETE FROM telepy_device_host_key WHERE tunnel_id = ?").bind(tunnel_id).execute(conn).await?.rows_affected() > 0)
 }
 
 /// 有待確認（被拒絕）金鑰的隧道（列表用，一次查完）。/ Tunnels with a rejected key waiting for review.

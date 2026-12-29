@@ -114,8 +114,9 @@ async fn live_sessions_can_be_seen_and_ended() {
     let r = lab.app.get("/api/sessions/ended", Some(&bob.token)).await;
     assert_eq!((r.json["ended"][0]["by"].as_str(), r.json["ended"][0]["by_me"].as_bool()), (Some("bob"), Some(true)), "{}", r.text);
 
-    // 每次結束都記一筆。/ Every end is logged.
+    // 結束別人的，每次記一筆，不寫那個人的位址；自己結束自己的，關閉那一行就說完了。
+    // Every end of somebody else's is told, without that person's address; one's own is told by its closing line.
     let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", dev.tunnel_id), Some(&alice.token)).await;
-    let ended = events.json.as_array().unwrap().iter().filter(|e| e["event"] == "session_ended").count();
-    assert_eq!(ended, 3, "{}", events.text);
+    let ended: Vec<&str> = events.json.as_array().unwrap().iter().filter(|e| e["event"] == "session_ended").filter_map(|e| e["message"].as_str()).filter(|m| !m.starts_with("Laptop SSH")).collect();
+    assert_eq!(ended, ["carol ended bob's terminal session on box", "alice ended bob's ssh session on box"], "{}", events.text);
 }

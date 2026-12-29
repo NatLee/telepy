@@ -33,16 +33,27 @@ test("categories", () => {
     assert.equal(categoryOf("something_new"), null);
 });
 
-// 伺服器寫得出來的每一種都要有標籤（名稱由 `TranslationKey` 保證三種語言都有）；這裡多出來的只有舊紀錄裡還看得到的。
-// Every kind the server can write has a badge (its name is in all three languages by `TranslationKey`); the only ones extra here are still seen in old logs.
-test("each kind the server writes has a badge", () => {
-    const rust = readFileSync(new URL("../../../backend-api/src/gateway/kinds.rs", import.meta.url), "utf8");
-    const list = rust.split("pub const KINDS")[1].split("];")[0];
+/** 後端原始碼裡的一份種類清單。/ A list of kinds in the server's source. */
+function kindsIn(file: string, name: string): string[] {
+    const rust = readFileSync(new URL(`../../../backend-api/src/${file}`, import.meta.url), "utf8");
+    const list = rust.split(`pub const ${name}`)[1].split("];")[0];
     const kinds = [...list.matchAll(/^ *"(\w+)",/gm)].map((found) => found[1]);
     // 一行一種，後面有沒有註解都算；讀漏了就在這裡停。/ One kind to a line, with or without a comment after it; one that wasn't read stops here.
     assert.equal(kinds.length, list.replace(/\/\/.*$/gm, "").split('"').length >> 1);
+    return kinds;
+}
+
+// 伺服器寫得出來的每一種都要有標籤（名稱由 `TranslationKey` 保證三種語言都有）；這裡多出來的只有舊紀錄裡還看得到的。
+// Every kind the server can write has a badge (its name is in all three languages by `TranslationKey`); the only ones extra here are still seen in old logs.
+test("each kind the server writes has a badge", () => {
     const old = ["service_key_migrated"];
-    assert.deepEqual(Object.keys(EVENT_KINDS).sort(), [...kinds, ...old].sort());
+    assert.deepEqual(Object.keys(EVENT_KINDS).sort(), [...kindsIn("gateway/kinds.rs", "KINDS"), ...old].sort());
+});
+
+// 健康頁數「有問題的」，跟這裡的「需要注意」是同一份。/ What the health page counts as problems is what needs attention here.
+test("the health page counts the same kinds as problems", () => {
+    const problems = Object.keys(EVENT_KINDS).filter((kind) => categoryOf(kind) === "problem");
+    assert.deepEqual(kindsIn("api/health_stats.rs", "PROBLEM_KINDS").sort(), problems.sort());
 });
 
 test("filter by category and query", () => {

@@ -6,11 +6,11 @@ use std::fmt;
 
 use super::actor::{Actor, Via};
 use super::apply::Change;
-use super::lines::{Line, Shift};
+use super::lines::{Line, Settings, Shift};
 use super::timeline::Timeline;
 use super::world::{Group, Row, Tunnel, World};
 use crate::permissions::Permission;
-use crate::util::{bare_or_quoted, from_to, quoted, utc_minutes};
+use crate::util::{bare_or_quoted, quoted, utc_minutes, went};
 
 /// 從哪裡來。/ The way in.
 impl fmt::Display for Via {
@@ -44,9 +44,15 @@ impl fmt::Display for Actor {
     }
 }
 
-/// 存取申請要的，或暫時給過的：「root, pi and Edit permission」。/ What an access request asks for, or gave for a while: "root, pi and Edit permission".
-pub fn asked(accounts: &[String], level: Option<Permission>) -> String {
-    let mut items: Vec<String> = accounts.to_vec();
+/// 存取申請要的，或暫時給過的：「root, pi and Edit permission」。`gone`：其中後來被刪掉的登入帳號有幾個，它們已經沒有名稱。
+/// What an access request asks for, or gave for a while: "root, pi and Edit permission". `gone`: how many of the login accounts have been deleted since; those have no name any more.
+pub fn asked(accounts: &[String], gone: usize, level: Option<Permission>) -> String {
+    let mut items: Vec<String> = accounts.iter().map(|a| bare_or_quoted(a)).collect();
+    items.extend(match gone {
+        0 => None,
+        1 => Some("a deleted account".to_string()),
+        n => Some(format!("{n} deleted accounts")),
+    });
     items.extend(level.map(|l| format!("{} permission", l.display())));
     match items.split_last() {
         // 要的登入帳號後來都刪掉了。/ Every login account that was asked for has been deleted since.
@@ -101,26 +107,31 @@ fn level(row: &Row) -> String {
 
 /// 「pi, deploy (until …)」，照登記的順序。/ "pi, deploy (until …)", in the order they were registered.
 fn names(row: &Row, tunnel: &Tunnel) -> String {
-    let named = row.accounts.iter().filter_map(|(id, until)| Some((&tunnel.accounts.get(id)?.name, until)));
-    let each = named.map(|(name, until)| until.as_ref().map_or_else(|| name.clone(), |at| format!("{name} (until {})", utc_minutes(at))));
+    let named = row.accounts.iter().filter_map(|(id, until)| Some((bare_or_quoted(&tunnel.accounts.get(id)?.name), until)));
+    let each = named.map(|(name, until)| until.as_ref().map(|at| format!("{name} (until {})", utc_minutes(at))).unwrap_or(name));
     each.collect::<Vec<_>>().join(", ")
 }
 
-/// 設定改了哪幾樣：「permission view → edit; accounts pi → pi, root」。/ Which settings changed: "permission view → edit; accounts pi → pi, root".
+/// 設定改了哪幾樣：「permission view → edit; accounts pi → pi, root」。比的是值（[`Settings`]），不是寫出來的字。
+/// Which settings changed: "permission view → edit; accounts pi → pi, root". The values are compared ([`Settings`]), not how they are written.
 pub(super) fn settings(was: (&Row, &Tunnel), is: (&Row, &Tunnel)) -> String {
-    let side = |(row, t): (&Row, &Tunnel)| {
-        let accounts = match names(row, t) {
-            // 「管理」就是每一個帳號。/ ADMIN is every account.
-            _ if row.level == Permission::Admin => "every".to_string(),
-            none if none.is_empty() => "none".to_string(),
-            some => some,
-        };
-        (level(row), accounts, row.expires_at.as_deref().map_or_else(|| "none".to_string(), utc_minutes))
+    let accounts = |(row, t): (&Row, &Tunnel)| match names(row, t) {
+        _ if row.level == Permission::Admin => "every".to_string(),
+        none if none.is_empty() => "none".to_string(),
+        some => some,
     };
-    let (was, is) = (side(was), side(is));
-    let one = |what: &str, was: &String, is: &String| from_to(what, was, is, String::clone);
-    let accounts = one("accounts", &was.1, &is.1).filter(|_| is.1 != "every");
-    [one("permission", &was.0, &is.0), accounts, one("end", &was.2, &is.2)].into_iter().flatten().collect::<Vec<_>>().join("; ")
+    let end = |(row, _): (&Row, &Tunnel)| row.expires_at.as_deref().map_or_else(|| "none".to_string(), utc_minutes);
+    let (had, has) = (Settings::new(was.0, was.1), Settings::new(is.0, is.1));
+    [
+        (had.level != has.level).then(|| went("permission", &level(was.0), &level(is.0))),
+        // 變成「管理」就是每一個帳號，前一樣已經說了。/ Once it is ADMIN it is every account, which the one before has said.
+        (has.accounts.is_some() && had.accounts != has.accounts).then(|| went("accounts", &accounts(was), &accounts(is))),
+        (had.expires_at != has.expires_at).then(|| went("end", &end(was), &end(is))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 /// 那一筆是哪個群組給的。/ The group that gives a row.
@@ -333,7 +344,7 @@ impl Why<'_> {
     fn did(&self, change: &Change) -> Did {
         let by = self.say.by;
         let group = || change.group(self.say.before).map(|g| self.the_group(g)).unwrap_or_default();
-        let account = |tunnel: &i64, id: &i64| self.say.before.tunnels.get(tunnel).and_then(|t| t.accounts.get(id)).map(|a| a.name.clone()).unwrap_or_default();
+        let account = |tunnel: &i64, id: &i64| self.say.before.tunnels.get(tunnel).and_then(|t| t.accounts.get(id)).map(|a| bare_or_quoted(&a.name)).unwrap_or_default();
         let whole = |what: String| Did { what, whole: true };
         let part = |what: String| Did { what, whole: false };
         match change {
@@ -356,7 +367,7 @@ impl Why<'_> {
             Change::EditGroupShare { .. } => part(format!("{by} changed what {} gets", group())),
             Change::EndGroupShare { .. } => part(format!("{by} stopped sharing it with {}", group())),
             Change::DeleteGroup { .. } => part(format!("{by} deleted {}", group())),
-            Change::RenameAccount { tunnel, account: id, name } => part(format!("{by} renamed the account {} to {name}", account(tunnel, id))),
+            Change::RenameAccount { tunnel, account: id, name } => part(format!("{by} renamed the account {} to {}", account(tunnel, id), bare_or_quoted(name))),
             Change::DeleteAccount { tunnel, account: id } => part(format!("{by} deleted the account {}", account(tunnel, id))),
         }
     }
@@ -546,6 +557,8 @@ mod tests {
             (between, alice(), end(CAROL), DAVE, "dave's access to \"nas\" through the group \"ops\" is now view, accounts pi (it was edit, accounts pi, root through the group \"night-shift\"): alice stopped sharing it with carol, who made the group \"night-shift\"".into()),
             // 登入帳號。/ Login accounts.
             (nas().with_row(BOB, own(View, &[PI])).stored(), alice(), Change::RenameAccount { tunnel: NAS, account: PI, name: "admin".into() }, BOB, "bob's access to \"nas\" is now view, accounts admin (it was view, accounts pi): alice renamed the account pi to admin".into()),
+            // Windows 的帳號可以有逗號和空白：清單裡看得出是一個。/ A Windows account may hold a comma and a space: in a list it still reads as one.
+            (nas().with_row(BOB, own(View, &[PI, SU])).stored(), alice(), Change::RenameAccount { tunnel: NAS, account: PI, name: "Doe, Jane".into() }, BOB, "bob's access to \"nas\" is now view, accounts \"Doe, Jane\", root (it was view, accounts pi, root): alice renamed the account pi to \"Doe, Jane\"".into()),
             (ops(View, &[PI]), alice(), Change::DeleteAccount { tunnel: NAS, account: PI }, DAVE, "dave's access to \"nas\" through the group \"ops\" is now view, no accounts (it was view, accounts pi): alice deleted the account pi".into()),
         ];
         for (w, by, change, person, want) in cases {
@@ -635,9 +648,19 @@ mod tests {
 
     #[test]
     fn what_was_asked_for_reads_as_a_list() {
-        let cases: [(&[&str], Option<Permission>, &str); 4] = [(&["root"], None, "root"), (&["root", "pi"], Some(Admin), "root, pi and Admin permission"), (&[], Some(Edit), "Edit permission"), (&[], None, "nothing that is still there")];
-        for (accounts, level, want) in cases {
-            assert_eq!(asked(&accounts.iter().map(|a| a.to_string()).collect::<Vec<_>>(), level), want);
+        let cases: [(&[&str], usize, Option<Permission>, &str); 8] = [
+            (&["root"], 0, None, "root"),
+            (&["root", "pi"], 0, Some(Admin), "root, pi and Admin permission"),
+            (&["Doe, Jane", "pi"], 0, None, "\"Doe, Jane\" and pi"),
+            (&[], 0, Some(Edit), "Edit permission"),
+            (&[], 0, None, "nothing that is still there"),
+            // 代稱不是名稱，叫這個名字的帳號看得出來是帳號。/ What stands for a missing name is no name, and an account called that is seen to be one.
+            (&[], 1, None, "a deleted account"),
+            (&["a deleted account"], 0, None, "\"a deleted account\""),
+            (&["root"], 2, Some(Admin), "root, 2 deleted accounts and Admin permission"),
+        ];
+        for (accounts, gone, level, want) in cases {
+            assert_eq!(asked(&accounts.iter().map(|a| a.to_string()).collect::<Vec<_>>(), gone, level), want);
         }
     }
 

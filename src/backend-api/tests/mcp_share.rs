@@ -604,13 +604,17 @@ async fn an_app_declines_a_request_only_by_all_of_its_names() {
         assert_eq!((statuses().await, events(&s).await), (before.clone(), logged), "{table}");
     }
 
-    // 別人就在這一刻先答了 / somebody else answers it in that very moment
-    let carol_first = format!("CREATE TRIGGER carol_first BEFORE UPDATE ON telepy_access_request WHEN NEW.status = 'denied' BEGIN UPDATE telepy_access_request SET status = 'approved', decided_by_id = {}, decided_at = '2026-12-27 01:00:00.000000' WHERE id = NEW.id; SELECT RAISE(IGNORE); END", s.carol.id);
-    sql(&s, &carol_first).await;
-    let (error, told) = call(app, &token, "share_decline", one(bobs, "bob")).await;
+    // 別人就在這一刻先答了：那個回答先寫進去，才輪到拒絕。/ Somebody else answers it in that very moment: that answer is written first, and then it is the decline's turn.
+    let mut writer = app.state.db.write.acquire().await.unwrap();
+    let carol_first = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let approved = "UPDATE telepy_access_request SET status = 'approved', decided_by_id = ?, decided_at = '2026-12-27 01:00:00.000000' WHERE id = ?";
+        sqlx::query(approved).bind(s.carol.id).bind(bobs).execute(&mut *writer).await.unwrap();
+        drop(writer);
+    };
+    let ((error, told), ()) = tokio::join!(call(app, &token, "share_decline", one(bobs, "bob")), carol_first);
     assert_eq!((error, told), (true, json!(format!("Nothing was changed: \"carol\" approved request {bobs} already, at 2026-12-27T09:00:00+08:00."))));
     assert_eq!(events(&s).await, logged);
-    sql(&s, "DROP TRIGGER carol_first").await;
     sql(&s, &format!("UPDATE telepy_access_request SET status = 'pending', decided_by_id = NULL, decided_at = NULL WHERE id = {bobs}")).await;
 
     // 拒絕給不了誰什麼：管理員關掉「分享通道」也可以。/ Declining gives nobody anything: it works with "Share tunnels" turned off, too.

@@ -17,14 +17,15 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::serialize::endpoint_json;
-use super::AppJson;
+use super::{tunnel_log, AppJson};
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, lan::LanHost, tunnels::Tunnel, users::User};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::lan::{self, scan::ScanRequest, scan::Trigger, Network};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
-use crate::util::{db_to_iso, json_i64, json_str, opt_db_to_iso};
+use crate::util::{bare_or_quoted, db_to_iso, json_i64, json_str, opt_db_to_iso, quoted};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -237,7 +238,7 @@ pub async fn scan_denied(state: &AppState, eff: permissions::Effective) -> ApiRe
 /// 驗證掃描參數並 `begin`；回傳可交給 `lan::scan::execute` 的請求。網頁與 MCP 共用。
 /// Validate scan parameters and reserve the tunnel's scan slot; shared by the web API and MCP.
 #[allow(clippy::too_many_arguments)]
-pub async fn prepare_scan(state: &AppState, user: &User, tunnel: &Tunnel, eff: permissions::Effective, username: Option<&str>, subnets: Option<Vec<String>>, ports: Option<Vec<i64>>, identify: bool, trigger: Trigger) -> ApiResult<ScanRequest> {
+pub async fn prepare_scan(state: &AppState, Doer(user, by): &Doer, tunnel: &Tunnel, eff: permissions::Effective, username: Option<&str>, subnets: Option<Vec<String>>, ports: Option<Vec<i64>>, identify: bool, trigger: Trigger) -> ApiResult<ScanRequest> {
     if let Some(e) = scan_denied(state, eff).await? {
         return Err(e);
     }
@@ -267,7 +268,7 @@ pub async fn prepare_scan(state: &AppState, user: &User, tunnel: &Tunnel, eff: p
         .lan_scans
         .begin(tunnel.id, user, &ports, trigger)
         .map_err(|running| ApiError::new(StatusCode::CONFLICT, json!({ "error": "A scan of this network is already running.", "code": "lan_scan_running", "scan": running })))?;
-    Ok(ScanRequest { tunnel: tunnel.clone(), username, subnets, ports, user: user.clone(), identify, user_agent, listed, trigger })
+    Ok(ScanRequest { tunnel: tunnel.clone(), username, subnets, ports, user: user.clone(), by: by.clone(), identify, user_agent, listed, trigger })
 }
 
 #[utoipa::path(get, path = "/api/reverse/server/{id}/lan/hosts", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::LanHostList), (status = 404, body = super::schemas::ErrorBody)))]
@@ -372,19 +373,22 @@ async fn editable(state: &AppState, user_id: i64, id: i64) -> ApiResult<Tunnel> 
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/lan/hosts", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::LanHostWrite, responses((status = 201, body = super::schemas::LanHost), (status = 400, body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn add_host(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn add_host(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let mut change = state.gateway.event_log().change().await?;
     let t = editable(&state, user.id, id).await?;
     let address = valid_address(&json_str(&body, "address").unwrap_or_default())?;
     let label = optional_text(&body, "label", 100)?.flatten();
     let username = login_name(&body)?.flatten();
     let port = ssh_port(&body)?.unwrap_or(22);
-    let h = db::lan::create_manual(&state.db, t.id, &address, label.as_deref(), username.as_deref(), port).await.map_err(|e| {
+    let h = db::lan::create_manual(change.conn(), t.id, &address, label.as_deref(), username.as_deref(), port).await.map_err(|e| {
         if is_unique_violation(&e) {
             ApiError::field("address", "This address is already in the list.")
         } else {
             ApiError::from(e)
         }
     })?;
+    change.tell("lan_host", Some(t.id), &tunnel_log::host_added(&by, &t.host_friendly_name, &h)).await?;
+    change.commit().await?;
     notify_updated(&state, &t).await;
     let meta = db::lan::meta(&state.db, t.id).await?;
     Ok((StatusCode::CREATED, Json(host_json(&h, state.config.tz_offset_minutes, &state.oui, meta.as_ref()))))
@@ -395,17 +399,18 @@ async fn own_host(state: &AppState, tunnel_id: i64, host_id: i64) -> ApiResult<L
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/lan/hosts/{host_id}", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("host_id" = i64, Path)), request_body = super::schemas::LanHostPatch, responses((status = 200, body = super::schemas::LanHost), (status = 400, body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_host(State(state): State<AppState>, AuthUser(user): AuthUser, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update_host(State(state): State<AppState>, Doer(user, by): Doer, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let mut change = state.gateway.event_log().change().await?;
     let t = editable(&state, user.id, id).await?;
-    let h = own_host(&state, t.id, host_id).await?;
+    let was = own_host(&state, t.id, host_id).await?;
     let label = optional_text(&body, "label", 100)?;
     let username = login_name(&body)?;
     let port = ssh_port(&body)?;
     let notes = host_notes(&body)?;
     let labels = host_labels(&body)?;
-    db::lan::update(
-        &state.db,
-        h.id,
+    let h = db::lan::update(
+        change.conn(),
+        was.id,
         db::lan::HostPatch {
             label: label.as_ref().map(|o| o.as_deref()),
             username: username.as_ref().map(|o| o.as_deref()),
@@ -415,18 +420,24 @@ async fn update_host(State(state): State<AppState>, AuthUser(user): AuthUser, Pa
         },
     )
     .await?;
+    if let Some(line) = tunnel_log::host_changed(&by, &t.host_friendly_name, &was, &h) {
+        change.tell("lan_host", Some(t.id), &line).await?;
+    }
+    change.commit().await?;
     notify_updated(&state, &t).await;
     let meta = db::lan::meta(&state.db, t.id).await?;
     let watched = db::lan::watched_by(&state.db, user.id, t.id).await?;
-    let h = own_host(&state, t.id, host_id).await?;
     Ok(Json(hosts_json(std::slice::from_ref(&h), state.config.tz_offset_minutes, &state.oui, meta.as_ref(), &watched).remove(0)))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/lan/hosts/{host_id}", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("host_id" = i64, Path)), responses((status = 204, description = "Removed (a later scan finds it again if it is still there)"), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn delete_host(State(state): State<AppState>, AuthUser(user): AuthUser, Path((id, host_id)): Path<(i64, i64)>) -> ApiResult<StatusCode> {
+async fn delete_host(State(state): State<AppState>, Doer(user, by): Doer, Path((id, host_id)): Path<(i64, i64)>) -> ApiResult<StatusCode> {
+    let mut change = state.gateway.event_log().change().await?;
     let t = editable(&state, user.id, id).await?;
     let h = own_host(&state, t.id, host_id).await?;
-    db::lan::delete(&state.db, h.id).await?;
+    db::lan::delete(change.conn(), h.id).await?;
+    change.tell("lan_host", Some(t.id), &tunnel_log::host_removed(&by, &t.host_friendly_name, &h)).await?;
+    change.commit().await?;
     notify_updated(&state, &t).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -443,13 +454,13 @@ async fn notify_updated(state: &AppState, t: &Tunnel) {
     (status = 403, description = "lan_scan_disabled / lan_scan_forbidden", body = super::schemas::LanError),
     (status = 409, description = "lan_scan_running", body = super::schemas::LanError),
 ))]
-async fn start_scan(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
-    let (t, eff) = visible(&state, user.id, id).await?;
-    super::step_up::check(&state, user.id, &t, &headers)?;
+async fn start_scan(State(state): State<AppState>, who: Doer, headers: axum::http::HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let (t, eff) = visible(&state, who.0.id, id).await?;
+    super::step_up::check(&state, who.0.id, &t, &headers)?;
     let subnets = body.get("subnets").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
     let ports = body.get("ports").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_i64().unwrap_or(-1)).collect());
     let identify = body.get("identify").and_then(Value::as_bool).unwrap_or(true);
-    let req = prepare_scan(&state, &user, &t, eff, json_str(&body, "username").as_deref(), subnets, ports, identify, Trigger::Manual).await?;
+    let req = prepare_scan(&state, &who, &t, eff, json_str(&body, "username").as_deref(), subnets, ports, identify, Trigger::Manual).await?;
     let status = state.lan_scans.get(t.id);
     tokio::spawn(crate::lan::scan::execute(state.clone(), req));
     Ok((StatusCode::ACCEPTED, Json(json!(status))))
@@ -491,14 +502,6 @@ fn schedule_body(body: &Value) -> ApiResult<ScheduleBody> {
     Ok(ScheduleBody { every, username: json_str(body, "username"), subnets, ports, identify })
 }
 
-fn every_words(secs: i64) -> String {
-    match secs {
-        s if s % 86_400 == 0 && s / 86_400 == 7 => "every week".into(),
-        s if s % 86_400 == 0 => format!("every {} day(s)", s / 86_400),
-        s => format!("every {} h", s / 3600),
-    }
-}
-
 #[utoipa::path(get, path = "/api/reverse/server/{id}/lan/schedule", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The tunnel's scheduled rescan; null when none", body = super::schemas::LanSchedule), (status = 404, body = super::schemas::ErrorBody)))]
 async fn get_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (t, _) = visible(&state, user.id, id).await?;
@@ -511,7 +514,7 @@ async fn get_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, P
     (status = 403, description = "lan_scan_disabled / lan_scan_forbidden", body = super::schemas::LanError),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
-async fn put_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn put_schedule(State(state): State<AppState>, Doer(user, by): Doer, headers: axum::http::HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (t, eff) = visible(&state, user.id, id).await?;
     super::step_up::check(&state, user.id, &t, &headers)?;
     if let Some(e) = scan_denied(&state, eff).await? {
@@ -521,41 +524,45 @@ async fn put_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, h
     // 帳號要是自己在這條隧道能用的（之後每次跑還會再檢查）。/ The account must be one you may use here (checked again on every run).
     let allowed = permissions::allowed_usernames(&state.db, user.id, &t).await?;
     let username = permissions::choose_username(&allowed, t.default_username_id, username.as_deref(), &t.host_friendly_name).map_err(|e| lan_error(StatusCode::BAD_REQUEST, "username", e))?;
+    let mut change = state.gateway.event_log().change().await?;
+    let was = db::lan::schedule(&state.db, t.id).await?;
     let now = crate::util::now_db();
-    let next = crate::util::db_time(chrono::Utc::now().plus(crate::util::span::seconds(every)));
-    let created = db::lan::schedule(&state.db, t.id).await?.map(|s| s.created_at).unwrap_or_else(|| now.clone());
-    db::lan::save_schedule(
-        &state.db,
-        &db::lan::LanSchedule {
-            tunnel_id: t.id,
-            user_id: user.id,
-            every_secs: every,
-            username: Some(username),
-            subnets: subnets.as_ref().map(|v| json!(v).to_string()),
-            ports: ports.as_ref().map(|v| json!(v).to_string()),
-            identify,
-            next_at: next,
-            last_at: None,
-            last_error: None,
-            created_at: created,
-            updated_at: now,
-        },
-    )
-    .await?;
-    state.gateway.event("lan_schedule", None, None, Some(t.id), format!("{} set a LAN rescan of {} {}", user.username, t.host_friendly_name, every_words(every))).await;
+    let is = db::lan::LanSchedule {
+        tunnel_id: t.id,
+        user_id: user.id,
+        every_secs: every,
+        username: Some(username),
+        subnets: subnets.as_ref().map(|v| json!(v).to_string()),
+        ports: ports.as_ref().map(|v| json!(v).to_string()),
+        identify,
+        next_at: crate::util::db_time(chrono::Utc::now().plus(crate::util::span::seconds(every))),
+        last_at: None,
+        last_error: None,
+        created_at: was.as_ref().map(|s| s.created_at.clone()).unwrap_or_else(|| now.clone()),
+        updated_at: now,
+    };
+    let people = db::users::usernames_for(&state.db, &was.iter().map(|was| was.user_id).chain([user.id]).collect::<Vec<_>>()).await?;
+    // 一樣的不動它：下一次還是原來的時間。/ The same again is left as it is: the next run stays when it was.
+    if let Some(line) = tunnel_log::rescan(&by, &t.host_friendly_name, was.as_ref(), &is, &people) {
+        db::lan::save_schedule(change.conn(), &is).await?;
+        change.tell("lan_schedule", Some(t.id), &line).await?;
+    }
+    change.commit().await?;
     notify_updated(&state, &t).await;
     Ok(Json(schedule_json(&state, t.id).await?))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/lan/schedule", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 204, description = "Stopped (also when there was none)"), (status = 403, body = super::schemas::LanError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn delete_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn delete_schedule(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let (t, eff) = visible(&state, user.id, id).await?;
     // 站台關掉掃描時也能停（只看權限）。/ Stopping works even with scanning turned off (permission only).
     if !eff.satisfies(Permission::Admin) {
         return Err(lan_error(StatusCode::FORBIDDEN, "lan_scan_forbidden", "Only the tunnel owner and ADMIN sharees can change its scans."));
     }
-    if db::lan::delete_schedule(&state.db, t.id).await? {
-        state.gateway.event("lan_schedule", None, None, Some(t.id), format!("{} stopped the LAN rescans of {}", user.username, t.host_friendly_name)).await;
+    let mut change = state.gateway.event_log().change().await?;
+    if db::lan::delete_schedule(change.conn(), t.id).await? {
+        change.tell("lan_schedule", Some(t.id), &format!("{by} stopped the LAN rescans of {}", t.host_friendly_name)).await?;
+        change.commit().await?;
         notify_updated(&state, &t).await;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -586,14 +593,14 @@ pub fn check_ports(h: &LanHost, asked: Option<Vec<i64>>) -> Vec<i64> {
     (status = 404, body = super::schemas::ErrorBody),
     (status = 409, description = "lan_scan_running", body = super::schemas::LanError),
 ))]
-async fn check_host(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
-    let (t, eff) = visible(&state, user.id, id).await?;
-    super::step_up::check(&state, user.id, &t, &headers)?;
+async fn check_host(State(state): State<AppState>, who: Doer, headers: axum::http::HeaderMap, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let (t, eff) = visible(&state, who.0.id, id).await?;
+    super::step_up::check(&state, who.0.id, &t, &headers)?;
     let h = own_host(&state, t.id, host_id).await?;
     let ip: Ipv4Addr = h.address.parse().ok().filter(|ip| lan::is_scannable(*ip)).ok_or_else(|| lan_error(StatusCode::BAD_REQUEST, "lan_check_address", "Only hosts with a private IPv4 address can be checked."))?;
     let asked = body.get("ports").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_i64().unwrap_or(-1)).collect());
     let identify = body.get("identify").and_then(Value::as_bool).unwrap_or(true);
-    let req = prepare_scan(&state, &user, &t, eff, json_str(&body, "username").as_deref(), Some(vec![format!("{ip}/32")]), Some(check_ports(&h, asked)), identify, Trigger::Check(h.id)).await?;
+    let req = prepare_scan(&state, &who, &t, eff, json_str(&body, "username").as_deref(), Some(vec![format!("{ip}/32")]), Some(check_ports(&h, asked)), identify, Trigger::Check(h.id)).await?;
     let status = state.lan_scans.get(t.id);
     tokio::spawn(crate::lan::scan::execute(state.clone(), req));
     Ok((StatusCode::ACCEPTED, Json(json!(status))))
@@ -625,19 +632,19 @@ async fn unwatch_host(State(state): State<AppState>, AuthUser(user): AuthUser, P
     (status = 409, description = "lan_os_running (already checking this host)", body = super::schemas::LanError),
     (status = 502, description = "lan_os_failed (the device could not run the command)", body = super::schemas::LanError),
 ))]
-async fn os_host(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let (t, eff) = visible(&state, user.id, id).await?;
-    super::step_up::check(&state, user.id, &t, &headers)?;
+async fn os_host(State(state): State<AppState>, who: Doer, headers: axum::http::HeaderMap, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let (t, eff) = visible(&state, who.0.id, id).await?;
+    super::step_up::check(&state, who.0.id, &t, &headers)?;
     let h = own_host(&state, t.id, host_id).await?;
     let smb_port = match body.get("smb_port") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or_else(|| lan_error(StatusCode::BAD_REQUEST, "smb_port", "smb_port must be 1–65535."))?),
     };
-    Ok(Json(identify_os(&state, &user, &t, eff, &h, json_str(&body, "username").as_deref(), smb_port).await?))
+    Ok(Json(identify_os(&state, &who, &t, eff, &h, json_str(&body, "username").as_deref(), smb_port).await?))
 }
 
 /// 檢查的共用部分（網頁、CLI、MCP）。/ The shared part (web, CLI, MCP).
-pub async fn identify_os(state: &AppState, user: &User, t: &Tunnel, eff: permissions::Effective, h: &LanHost, username: Option<&str>, smb_port: Option<u16>) -> ApiResult<Value> {
+pub async fn identify_os(state: &AppState, Doer(user, by): &Doer, t: &Tunnel, eff: permissions::Effective, h: &LanHost, username: Option<&str>, smb_port: Option<u16>) -> ApiResult<Value> {
     if let Some(e) = scan_denied(state, eff).await? {
         return Err(e);
     }
@@ -654,10 +661,10 @@ pub async fn identify_os(state: &AppState, user: &User, t: &Tunnel, eff: permiss
     db::lan::save_os_check(&state.db, h.id, &raw).await?;
     let sources: Vec<&str> = check.evidence.iter().filter(|e| e.weight > 0).map(|e| e.source.as_str()).collect();
     let said = match &check.name {
-        Some(n) => format!("{n} ({} confidence)", check.confidence),
+        Some(n) => format!("{} ({} confidence)", quoted(n), check.confidence),
         None => check.family.clone().map(|f| format!("a {f} system ({} confidence)", check.confidence)).unwrap_or_else(|| "nothing conclusive".into()),
     };
-    let msg = format!("{} checked which OS {ip} runs: {said}; clues: {}", user.username, if sources.is_empty() { "none".to_string() } else { sources.join(", ") });
+    let msg = format!("{by} checked which OS {ip} runs: {said}; clues: {}", if sources.is_empty() { "none".to_string() } else { sources.join(", ") });
     state.gateway.event("lan_os", None, u16::try_from(t.reverse_port).ok(), Some(t.id), msg).await;
     let fresh = db::lan::host_by_id(&state.db, h.id).await?.ok_or_else(ApiError::drf_not_found)?;
     let meta = db::lan::meta(&state.db, t.id).await?;
@@ -677,16 +684,16 @@ pub async fn identify_os(state: &AppState, user: &User, t: &Tunnel, eff: permiss
     (status = 404, body = super::schemas::ErrorBody),
     (status = 502, description = "lan_wake_failed (the device had no tool to send it, or the login failed)", body = super::schemas::LanError),
 ))]
-async fn wake_host(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let (t, _) = visible(&state, user.id, id).await?;
-    super::step_up::check(&state, user.id, &t, &headers)?;
+async fn wake_host(State(state): State<AppState>, who: Doer, headers: axum::http::HeaderMap, Path((id, host_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let (t, _) = visible(&state, who.0.id, id).await?;
+    super::step_up::check(&state, who.0.id, &t, &headers)?;
     let h = own_host(&state, t.id, host_id).await?;
-    let out = wake(&state, &user, &t, &h, json_str(&body, "username").as_deref()).await?;
+    let out = wake(&state, &who, &t, &h, json_str(&body, "username").as_deref()).await?;
     Ok(Json(out))
 }
 
 /// 喚醒的共用部分（網頁、CLI、MCP）。/ The shared part of waking (web, CLI, MCP).
-pub async fn wake(state: &AppState, user: &User, t: &Tunnel, h: &LanHost, username: Option<&str>) -> ApiResult<Value> {
+pub async fn wake(state: &AppState, Doer(user, by): &Doer, t: &Tunnel, h: &LanHost, username: Option<&str>) -> ApiResult<Value> {
     let mac = h.mac.as_deref().and_then(lan::wake::parse_mac).ok_or_else(|| lan_error(StatusCode::BAD_REQUEST, "lan_wake_mac", "Telepy doesn't know this machine's MAC address yet: a scan reads it from the device's neighbour table while the machine is on."))?;
     let allowed = permissions::allowed_usernames(&state.db, user.id, t).await?;
     if allowed.is_empty() {
@@ -712,11 +719,10 @@ pub async fn wake(state: &AppState, user: &User, t: &Tunnel, h: &LanHost, userna
     if matches!(sent, Ok(None)) {
         sent = run(lan::wake::windows_command(&mac, broadcast)).await.map(|o| lan::wake::parse_result(&o));
     }
-    let name = h.label.clone().or_else(|| h.hostname.clone()).unwrap_or_else(|| h.address.clone());
     let mac_s = lan::wake::mac_text(&mac);
     match sent {
         Ok(Some((tool, b))) => {
-            state.gateway.event("lan_wake", None, None, Some(t.id), format!("{} sent a wake-up packet to {name} ({mac_s}) through the device, with {tool}", user.username)).await;
+            state.gateway.event("lan_wake", None, None, Some(t.id), format!("{by} sent a wake-up packet to {} (MAC {mac_s}) through the device, with {}", tunnel_log::host(h), bare_or_quoted(&tool))).await;
             Ok(json!({ "tool": tool, "broadcast": if b.is_empty() { Value::Null } else { json!(b) }, "mac": mac_s, "username": username }))
         }
         Ok(None) => Err(lan_error(

@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, words, Acting, Actor, Ask, Asked, Change, Stopped, Unfit};
+use crate::access_change::{self, words, Acting, Actor, Ask, Asked, Change, Doer, Stopped, Unfit};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel, users::User};
@@ -81,14 +81,9 @@ pub fn validate(
 
 /// 一個申請要的。申請之後被刪掉的登入帳號已經沒有名稱，只說有幾個。/ What a request asks for. Login accounts deleted since have no name any more: only how many there were is told.
 fn asked_for(r: &AccessRequest, names: &HashMap<i64, String>) -> String {
-    let (there, deleted): (Vec<_>, Vec<_>) = r.usernames().into_iter().map(|id| names.get(&id).cloned()).partition(Option::is_some);
-    let gone = match deleted.len() {
-        0 => None,
-        1 => Some("a deleted account".to_string()),
-        n => Some(format!("{n} deleted accounts")),
-    };
-    let accounts: Vec<String> = there.into_iter().flatten().chain(gone).collect();
-    words::asked(&accounts, r.permission.as_deref().and_then(Permission::parse))
+    let ids = r.usernames();
+    let there: Vec<String> = ids.iter().filter_map(|id| names.get(id).cloned()).collect();
+    words::asked(&there, ids.len().saturating_sub(there.len()), r.permission.as_deref().and_then(Permission::parse))
 }
 
 /// 看得到這條隧道才行（否則 404）。/ 404 unless the caller can see the tunnel.
@@ -177,6 +172,9 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): P
 /// 被分享的人提出申請（一次一筆等待中的）。/ A sharee asks for more (one pending request at a time).
 #[utoipa::path(post, path = "/api/reverse/server/{id}/access-requests", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::AccessRequestCreate, responses((status = 201, body = super::schemas::AccessRequestItem), (status = 400, description = "{error, code}: bad_duration, permission_not_higher, unknown_account, nothing_requested, bad_permission, reason_too_long, not_sharee", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "request_pending", body = super::schemas::ErrorBody)))]
 async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    // 寫入的鎖從頭拿著：檢查的就是寫下去那一刻的樣子，兩個同時送出的，後面那個看得到前一個。
+    // The write lock is held from the start: what is checked is how things are when it is written, and of two sent at once the later sees the first.
+    let mut change = state.gateway.event_log().change().await?;
     let (t, eff) = access(&state, me.id, id).await?;
     let current = match eff {
         Effective::Shared(p) if p < Permission::Admin => p,
@@ -206,10 +204,13 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     let allowed: Vec<i64> = permissions::allowed_usernames(&state.db, me.id, &t).await?.iter().map(|u| u.id).collect();
     let (ids, permission) = validate(current, permission, &wanted, &tunnel_ids, &allowed, duration).map_err(|(c, m)| coded(StatusCode::BAD_REQUEST, c, m))?;
 
-    let r = db::access_requests::create(&state.db, t.id, me.id, &ids, permission.map(Permission::as_str), duration, &reason).await?;
-    let asked = words::asked(&ids.iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), permission);
-    let details = format!("{} asks for {asked} on \"{}\" for {}", me.username, t.host_friendly_name, human_duration(duration));
     let deciders = deciders(&state, &t).await?;
+    let r = db::access_requests::create(change.conn(), t.id, me.id, &ids, permission.map(Permission::as_str), duration, &reason).await?;
+    let asked = words::asked(&ids.iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), 0, permission);
+    let how_long = human_duration(duration);
+    change.tell("access_request", Some(t.id), &format!("access request #{}: {} asks for {asked} on {} for {how_long}", r.id, me.username, t.host_friendly_name)).await?;
+    change.commit().await?;
+    let details = format!("{} asks for {asked} on \"{}\" for {how_long}", me.username, t.host_friendly_name);
     state.hub.notify_users(
         deciders.clone(),
         &json!({ "action": "ACCESS-REQUEST-CREATED", "details": details, "tunnel_id": t.id, "request_id": r.id, "by": me.username }),
@@ -228,7 +229,6 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
             }))
             .link("/tunnels"),
     );
-    state.gateway.event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {details}", r.id)).await;
     Ok((StatusCode::CREATED, Json(request_json(&state, &r, &names).await?)))
 }
 
@@ -280,7 +280,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
         // 等的時候分享沒了。/ The share went away while the request waited.
         Err(Stopped::Unfit(Unfit::NoShare)) => {
             if !only_asked {
-                db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
+                db::access_requests::decide(&mut *state.db.write.acquire().await?, r.id, "cancelled", None, None).await?;
             }
             return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
         }
@@ -291,7 +291,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
 
     let names = account_names(&state, t.id).await?;
     // 只說給了什麼，跟紀錄那一行一樣：申請之後被刪掉的登入帳號，核可了也沒有。/ Only what was given is told, as in the log: a login account deleted since isn't given, approved or not.
-    let given = words::asked(&r.usernames().iter().filter_map(|id| names.get(id).cloned()).collect::<Vec<_>>(), level);
+    let given = words::asked(&r.usernames().iter().filter_map(|id| names.get(id).cloned()).collect::<Vec<_>>(), 0, level);
     let ends = utc_minutes(&until);
     state.hub.notify_user(
         r.requester_id,
@@ -311,20 +311,19 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     Ok(Json(request_json(&state, &r, &names).await?))
 }
 
-/// 拒絕一個還在等的申請，告訴該知道的人；false = 已經有人答過了。要說的先讀好，寫進去之後就只剩說出去：不會拒絕了卻沒有人知道，也沒有記。
-/// Declines a request that waits and tells those who should know; false = it was answered already. What is told is read first, so that once it is
-/// written only the telling is left: it can't be declined without anybody knowing or a line in the log.
+/// 拒絕一個還在等的申請，連同它的那一行，再告訴該知道的人；false = 已經有人答過了。要說的先讀好，寫進去之後就只剩說出去：不會拒絕了卻沒有人知道。
+/// Declines a request that waits, with its line, and tells those who should know; false = it was answered already. What is told is read first, so that once it is
+/// written only the telling is left: it can't be declined without anybody knowing.
 pub(crate) async fn decline(state: &AppState, me: &User, actor: &Actor, r: &AccessRequest, t: &Tunnel) -> ApiResult<bool> {
     let asked = asked_for(r, &account_names(state, t.id).await?);
     let requester = username_of(state, Some(r.requester_id)).await?.unwrap_or_default();
     let deciders = deciders(state, t).await?;
-    if !db::access_requests::decide(&state.db, r.id, "denied", Some(me.id), None).await? {
+    let mut change = state.gateway.event_log().change().await?;
+    if !db::access_requests::decide(change.conn(), r.id, "denied", Some(me.id), None).await? {
         return Ok(false);
     }
-    state
-        .gateway
-        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {actor} declined {requester}'s request for {asked}", r.id))
-        .await;
+    change.tell("access_request", Some(t.id), &format!("access request #{}: {actor} declined {requester}'s request for {asked}", r.id)).await?;
+    change.commit().await?;
     state.hub.notify_user(
         r.requester_id,
         &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "denied", "tunnel_id": t.id, "request_id": r.id,
@@ -356,15 +355,19 @@ async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, c
 
 /// 申請人收回還在等的申請。/ The requester withdraws a pending request.
 #[utoipa::path(delete, path = "/api/reverse/access-requests/{rid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 204, description = "Cancelled"), (status = 404, body = super::schemas::ErrorBody), (status = 409, body = super::schemas::ErrorBody)))]
-async fn cancel(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>) -> ApiResult<StatusCode> {
+async fn cancel(State(state): State<AppState>, Doer(me, by): Doer, Path(rid): Path<i64>) -> ApiResult<StatusCode> {
     let not_found = || ApiError::not_found("Request not found");
+    // 讀到的就是寫下去那一刻的樣子，所以晚了一步的人看得到是怎麼決定的。/ What is read is how it is when it is written, so that whoever is late sees how it was decided.
+    let mut change = state.gateway.event_log().change().await?;
     let r = db::access_requests::get(&state.db, rid).await?.filter(|r| r.requester_id == me.id).ok_or_else(not_found)?;
-    if !db::access_requests::decide(&state.db, r.id, "cancelled", Some(me.id), None).await? {
+    let t = db::tunnels::by_id(&state.db, r.tunnel_id).await?.ok_or_else(not_found)?;
+    let (asked, deciders) = (asked_for(&r, &account_names(&state, t.id).await?), deciders(&state, &t).await?);
+    if !db::access_requests::decide(change.conn(), r.id, "cancelled", Some(me.id), None).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", format!("This request was already {}.", r.status)));
     }
-    if let Some(t) = db::tunnels::by_id(&state.db, r.tunnel_id).await? {
-        state.hub.notify_users(deciders(&state, &t).await?, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
-    }
+    change.tell("access_request", Some(t.id), &format!("access request #{}: {by} took back the request for {asked}", r.id)).await?;
+    change.commit().await?;
+    state.hub.notify_users(deciders, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
     Ok(StatusCode::NO_CONTENT)
 }
 

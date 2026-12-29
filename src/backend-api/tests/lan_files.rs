@@ -10,10 +10,15 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message;
 
 use common::lab::{sftp_server_bin, Lab, MachineOpts};
+use common::log::{api_token, said, said_of};
+use common::wait::{self, LIMIT};
 use common::TestApp;
 
 const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
@@ -65,6 +70,62 @@ async fn wait_event(lab: &Lab, token: &str, tunnel_id: i64, kind: &str, needle: 
     panic!("no {kind} event with {needle:?}: {:?}", events(lab, token, tunnel_id).await);
 }
 
+/// 還在登入那台主機時，要它的人走了：停在那裡，不留下一個沒有人知道的 session，也不把舊的擠掉。開好的那一刻起就算數：之後人才走，那一行照樣寫。
+/// 用 token 打的，兩次都記著是哪一把打的。
+/// Whoever asked goes away while the host is still being logged in to: it stops there, and no session is left that nobody knows of, nor an older one pushed
+/// out for it. From the moment it is open it counts: when they go after that, its line is written all the same. Asked for with a token, both times are on
+/// record as that token's.
+#[tokio::test]
+async fn files_nobody_waits_for_any_more_are_not_opened() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
+    let nas = lab.machine("nas", &[("admin", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    nas.trust_telepy(&lab.tunnel_service_key(&dev).await);
+    let hosts = format!("/api/reverse/server/{}/lan/hosts", dev.tunnel_id);
+    let host = app.post(&hosts, Some(&alice.token), json!({"address": "127.0.0.1", "username": "admin", "ssh_port": nas.port})).await.json["id"].clone();
+    let path = format!("{hosts}/{host}/files");
+    let ci = api_token(app, &alice.token, "ci", &["ssh:files"]).await;
+    let open_now = || app.state.lan_files.all().len();
+    // 送出去，等到 `there` 就走人。/ Sends it, and goes away once `there`.
+    let ask_and_leave = async |what: &str, there: &dyn Fn() -> bool| {
+        tokio::select! {
+            r = app.post(&path, Some(&ci), json!({})) => panic!("answered before {what}: {} {}", r.status, r.text),
+            () = wait::until(what, LIMIT, there) => {}
+        }
+    };
+
+    nas.hold_next_login("admin");
+    ask_and_leave("the login to be under way", &|| nas.held_logins() == 1).await;
+    nas.release_login();
+    wait::until("that login to end", LIMIT, || nas.dropped_connections() == 1 || open_now() == 1).await;
+    assert_eq!(open_now(), 0);
+    let told = events(&lab, &alice.token, dev.tunnel_id).await;
+    assert!(told.iter().all(|e| e["event"] != "lan_files"), "{told:?}");
+
+    let writer = app.state.db.write.acquire().await.unwrap();
+    ask_and_leave("the files to be open", &|| open_now() == 1).await;
+    drop(writer);
+    wait_event(&lab, &alice.token, dev.tunnel_id, "lan_files", "alice via API token \"ci\" opened the files of admin@127.0.0.1 ").await;
+    let calls = wait::some("both calls to be told", LIMIT, async || {
+        let told: Vec<String> = events(&lab, &alice.token, dev.tunnel_id).await.iter().filter(|e| e["event"] == "token_call").map(|e| e["message"].as_str().unwrap().to_string()).collect();
+        (told.len() >= 2).then_some(told)
+    })
+    .await;
+    assert_eq!(calls, vec![format!("alice via API token \"ci\": POST {path} → nobody waited for the answer"); 2]);
+    app.state.api_calls.flush().await;
+    let r = app.get("/api/auth/tokens/calls", Some(&alice.token)).await;
+    let calls: Vec<(&str, &str, i64, &str)> = r.json["calls"].as_array().unwrap().iter().map(|c| (c["method"].as_str().unwrap(), c["token"]["name"].as_str().unwrap(), c["status"].as_i64().unwrap(), c["error"].as_str().unwrap_or(""))).collect();
+    assert_eq!(calls, [("POST", "ci", 499, "nobody waited for the answer"); 2], "{}", r.text);
+}
+
 #[tokio::test]
 async fn a_lan_hosts_files_are_managed_through_the_device() {
     if sftp_server_bin().is_none() {
@@ -108,7 +169,7 @@ async fn a_lan_hosts_files_are_managed_through_the_device() {
     assert_eq!((r.json["login"].as_str(), r.json["account"].as_str(), r.json["auth"].as_str()), (Some("admin"), Some("ubuntu"), Some("Telepy's key")));
     assert!(r.json["fingerprint"].as_str().unwrap().starts_with("SHA256:"), "{}", r.text);
     assert!(nas.logged_in_bare("admin", &telepy_server::ssh::tunnel_keys::bare(&tunnel_key)));
-    wait_event(&lab, &alice.token, id, "lan_files", "admin@127.0.0.1").await;
+    wait_event(&lab, &alice.token, id, "lan_files", "alice opened the files of admin@127.0.0.1 ").await;
     let url = |op: &str| format!("/api/sftp/{op}/{id}/{sid}");
     let tok = Some(alice.token.as_str());
 
@@ -212,9 +273,43 @@ async fn a_lan_hosts_files_are_managed_through_the_device() {
     assert!(!part.exists(), "the part file went with the session");
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_upload_part").fetch_one(&app.state.db.read).await.unwrap();
     assert_eq!(left, 0, "and its ledger entry");
-    wait_event(&lab, &alice.token, id, "lan_files_close", "backup@127.0.0.1").await;
+    wait_event(&lab, &alice.token, id, "lan_files_close", "alice closed the files of backup@127.0.0.1 ").await;
     let r = app.get(&format!("/api/sftp/list/{id}/{backup_sid}"), tok).await;
     assert_eq!(r.json["code"], "lan_files_gone", "{}", r.text);
+
+    // 用 token 開的，打開的那一行寫是哪一把；關掉它的是誰，關掉的那一行就寫誰。/ Opened with a token: the line of its opening names it. That of its end names whoever closed it.
+    let ci = api_token(app, &alice.token, "ci", &["ssh:files"]).await;
+    let (r, opened) = said(app, &ci, Method::POST, &format!("/api/reverse/server/{id}/lan/hosts/{nas_id}/files"), json!({})).await;
+    let by_token = "alice via API token \"ci\"";
+    let line = format!("{by_token} opened the files of admin@127.0.0.1 (port {}) through ubuntu@device with Telepy's key", nas.port);
+    assert!(opened.contains(&("lan_files".to_string(), line)), "{opened:?}");
+    let one = format!("/api/reverse/server/{id}/lan/files/{}", r.json["session"].as_str().unwrap());
+    let closed = said_of(app, &alice.token, "lan_files_close", Method::DELETE, &one, json!({})).await;
+    assert!(closed.len() == 1 && closed[0].starts_with("alice closed the files of admin@127.0.0.1 "), "{closed:?}");
+    let on_the_web = open(&alice.token, nas_id, json!({})).await.json["session"].as_str().unwrap().to_string();
+    let closed = said_of(app, &ci, "lan_files_close", Method::DELETE, &format!("/api/reverse/server/{id}/lan/files/{on_the_web}"), json!({})).await;
+    assert!(closed.len() == 1 && closed[0].starts_with(&format!("{by_token} closed the files of admin@127.0.0.1 ")), "{closed:?}");
+
+    // 擁有者結束別人開著的：真的斷了，日誌說一次是誰結束誰的。/ The owner ends one somebody else has open: it is really cut, and the log says once who ended whose.
+    let r = open(&bob.token, nas_id, json!({"login": "backup", "auth": "password", "password": "s3cret"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let (mut bobs, _) = connect_async(format!("{}/ws/filemanager/", lab.ws_base().await)).await.unwrap();
+    for sent in [json!({"type": "auth", "token": bob.token, "server_id": id.to_string(), "username": r.json["session"]}), json!({"action": "list_files", "payload": {}})] {
+        bobs.send(Message::Text(sent.to_string().into())).await.unwrap();
+    }
+    let first = tokio::time::timeout(LIMIT, bobs.next()).await.expect("a listing");
+    assert!(matches!(first, Some(Ok(Message::Text(_)))), "{first:?}");
+    let live = app.get("/api/sessions", tok).await.json["sessions"].as_array().unwrap().iter().find(|s| s["user"]["username"] == "bob").unwrap_or_else(|| panic!("bob's is listed")).clone();
+    assert_eq!((live["kind"].as_str(), live["client"].as_str()), (Some("files"), Some("backup@127.0.0.1")), "{live}");
+    let told = said_of(app, &alice.token, "session_ended", Method::DELETE, &format!("/api/sessions/{}", live["id"]), json!({})).await;
+    assert_eq!(told, ["alice ended bob's files session on box"]);
+    let cut = wait::some("bob's to be cut", LIMIT, async || match bobs.next().await {
+        Some(Ok(Message::Close(frame))) => Some(frame.map(|f| u16::from(f.code))),
+        Some(Ok(_)) => None,
+        other => panic!("{other:?}"),
+    })
+    .await;
+    assert_eq!(cut, Some(4009));
 
     // 沒了權限就關：bob 開一個，拿掉他的帳號 → 下一輪檢查就關。/ Lost access closes it.
     let r = open(&bob.token, pam_id, json!({"auth": "password", "password": "kbd-pass"})).await;
@@ -226,7 +321,9 @@ async fn a_lan_hosts_files_are_managed_through_the_device() {
     let r = app.get(&format!("/api/sftp/list/{id}/{bob_sid}"), Some(&bob.token)).await;
     assert_ne!(r.status, StatusCode::OK, "{}", r.text);
     assert!(app.state.lan_files.all().iter().all(|s| s.id != bob_sid), "bob's session was closed");
-    wait_event(&lab, &alice.token, id, "lan_files_close", "no longer allowed").await;
+    // 沒有人關它，是 Telepy 收走的：那一行說的是誰開的、為什麼。/ Nobody closed it, Telepy did: the line says whose it was, and why.
+    let gone = wait_event(&lab, &alice.token, id, "lan_files_close", "The files of ops@localhost ").await["message"].as_str().unwrap().to_string();
+    assert!(gone.starts_with("The files of ops@localhost (port ") && gone.contains("), opened by bob, were closed after ") && gone.ends_with(": the device account is no longer allowed"), "{gone}");
     let _ = pam_sid;
 
     // MCP：lan_files 列 / 讀 / 寫，登入重用；沒有 ssh:files 就說要什麼。/ MCP: list / read / write, the login reused.
@@ -245,6 +342,8 @@ async fn a_lan_hosts_files_are_managed_through_the_device() {
     assert!(!err && v["content"] == "from an agent\n", "{v}");
     let agent_sessions = app.state.lan_files.all().into_iter().filter(|s| s.opener.starts_with("mcp:")).count();
     assert_eq!(agent_sessions, 1, "one login, reused by the three calls");
+    let line = wait_event(&lab, &alice.token, id, "lan_files", "alice via the app \"Agent\" (sign-in ").await;
+    assert!(line["message"].as_str().unwrap().contains(") opened the files of admin@127.0.0.1 (port "), "{line}");
     let r = app.get(&format!("/api/ai/activity?tunnel_id={id}"), Some(&alice.token)).await;
     assert!(r.json.as_array().unwrap().iter().any(|e| e["tool"] == "lan_files" && e["detail"].as_str().unwrap_or("").contains("write admin@127.0.0.1:~/share/agent.txt")), "{}", r.text);
 }

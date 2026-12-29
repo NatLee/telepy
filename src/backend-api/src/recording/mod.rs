@@ -141,22 +141,19 @@ impl Recorder {
     }
 }
 
-/// 刪一筆錄影（檔案 + 索引）。/ Delete one recording, file and row.
-pub async fn remove(state: &AppState, rec: &db::recordings::Recording) -> sqlx::Result<()> {
+/// 刪掉一筆錄影的檔案。列先刪掉、確定了，才輪到它：反過來的話，刪列沒成功就留下一筆放不出來的錄影。
+/// Deletes a recording's file. Only once its row is gone for good: the other way round, a row that could not be deleted would be left with nothing to play.
+pub async fn unlink(state: &AppState, rec: &db::recordings::Recording) {
     if let Some(path) = resolve(&root(state), &rec.file) {
         let _ = tokio::fs::remove_file(path).await;
     }
-    db::recordings::delete(&state.db, rec.id).await
 }
 
-/// 隧道刪除前先拿走它的錄影檔（列會跟著隧道一起刪）。/ Remove a tunnel's recording files before it is deleted.
-pub async fn forget_tunnel(state: &AppState, tunnel_id: i64) {
-    if let Ok(list) = db::recordings::for_tunnel(&state.db, tunnel_id).await {
-        for r in list {
-            if let Some(path) = resolve(&root(state), &r.file) {
-                let _ = tokio::fs::remove_file(path).await;
-            }
-        }
+/// 一條刪掉了的通道的錄影檔。列跟著通道走了，所以 `recordings` 是刪之前讀的。
+/// The files of a deleted tunnel's recordings. Their rows went with it, so `recordings` was read before.
+pub async fn unlink_all(state: &AppState, tunnel_id: i64, recordings: &[db::recordings::Recording]) {
+    for rec in recordings {
+        unlink(state, rec).await;
     }
     let _ = tokio::fs::remove_dir(root(state).join(tunnel_id.to_string())).await;
 }
@@ -170,7 +167,8 @@ pub async fn purge_expired(state: &AppState) -> sqlx::Result<usize> {
     let cutoff = db_time(chrono::Utc::now().minus(crate::util::span::days(days)));
     let old = db::recordings::ended_before(&state.db, &cutoff).await?;
     for r in &old {
-        remove(state, r).await?;
+        db::recordings::delete(&mut *state.db.write.acquire().await?, r.id).await?;
+        unlink(state, r).await;
     }
     Ok(old.len())
 }

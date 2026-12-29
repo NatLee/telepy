@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use common::lab::{Lab, MachineOpts};
 use common::wait;
+use telepy_server::access_change::Actor;
 use telepy_server::operation::{self, Kind};
 
 fn write_exec(path: &Path, content: &str) {
@@ -228,6 +229,10 @@ async fn telepy_runs_the_rejoin_on_the_device_once() {
     let events: Vec<(String, String)> = sqlx::query_as("SELECT event, message FROM telepy_gateway_event WHERE tunnel_id = ?").bind(tunnel_id).fetch_all(&app.state.db.read).await.unwrap();
     let count = |kind: &str| events.iter().filter(|(e, _)| e == kind).count();
     assert_eq!((count("rejoin_started"), count("rejoin_finished"), count("rejoin_failed")), (1, 1, 0), "started once, finished once: {events:?}");
+    // 開始和結束都說是誰要的：中間可能隔了好幾分鐘。/ Its start and its end both say who asked for it: minutes may lie between.
+    for (kind, asked) in [("rejoin_started", "Telepy started the rejoin of rr-lab on its device for alice: "), ("rejoin_finished", "The rejoin of rr-lab that Telepy ran on its device for alice finished and was verified (as ")] {
+        assert!(events.iter().any(|(k, text)| k == kind && text.starts_with(asked)), "{kind}: {events:?}");
+    }
     let launches = execs.iter().filter(|c| c.contains("/runner.sh") && !c.starts_with("umask 077; cat > ")).count();
     assert_eq!(launches, 1, "launched once: {execs:?}");
     assert!(events.iter().all(|(_, m)| !m.contains("tpj_")), "{events:?}");
@@ -297,7 +302,7 @@ async fn while_telepy_runs_a_rejoin_other_commands_wait_and_it_cannot_be_cancell
     let tunnel_id: i64 = reg.text.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
 
     // Telepy 代跑中（就是 `POST …/rejoin/run` 記下的那樣）。/ Telepy running one (as `POST …/rejoin/run` records it).
-    let (_, running) = app.state.join.mint_rejoin(alice.id, tunnel_id, "ssh").unwrap();
+    let (_, running) = app.state.join.mint_rejoin(alice.id, Actor::web(alice.id, "alice"), tunnel_id, "ssh").unwrap();
     app.state.join.start_run(&running.token_hash, telepy_server::join::run::RunInfo::new("pi", "user"), "/tmp/tmp.x");
     let pasted = app.post(&format!("/api/reverse/server/{tunnel_id}/rejoin"), Some(&alice.token), json!({})).await;
     assert_eq!(pasted.status, StatusCode::CREATED, "{}", pasted.text);

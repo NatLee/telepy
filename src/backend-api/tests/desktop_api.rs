@@ -10,7 +10,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -517,7 +517,7 @@ async fn desktop_session_through_the_device() {
     let mut found = false;
     for _ in 0..50 {
         let ev = events(&lab, &alice.token, id).await;
-        if ev.iter().any(|e| e["event"] == "desktop_open" && e["message"].as_str().unwrap_or("").contains("with saved login 'pc vnc'")) {
+        if ev.iter().any(|e| e["event"] == "desktop_open" && e["message"].as_str().unwrap_or("").contains("with saved login \"pc vnc\"")) {
             found = true;
             break;
         }
@@ -551,6 +551,30 @@ async fn desktop_session_through_the_device() {
     let msg = close["message"].as_str().unwrap();
     assert!(msg.contains("closed after") && msg.contains("(stopped,") && msg.contains("to the browser") && msg.contains("frame latency avg"), "{msg}");
     wait::until("presence cleared", LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
+    // 自己停的，關掉的那一行就說完了；管理員停了別人的，日誌說是誰停的。/ One's own is told by its closing line; when an administrator stops somebody else's, the log says who did.
+    assert!(!ev.iter().any(|e| e["event"] == "session_ended"), "{ev:?}");
+    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop})).await;
+    let stop = format!("/api/reverse/server/desktop/{}/stop", r.json["session_id"].as_str().unwrap());
+    assert_eq!(common::log::said_of(app, &lab.admin_token, "session_ended", Method::POST, &stop, json!({})).await, ["admin ended alice's desktop session on pc"]);
+    // 連著的停兩次：結束它的只有先到的那一次，所以日誌只有一行。後到的那一次，它還在收就也算停了，收完了就是沒有這個 session。
+    // One that is connected, stopped twice: only the first ended it, so the log has one line. The other is told that it stopped while it is still winding up, and that there
+    // is no such session once it is gone.
+    let connected = async || {
+        let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop})).await;
+        let mut ws = open_ws(&lab, &r.json).await.unwrap();
+        assert!(recv(&mut ws).await.is_ok());
+        (r.json["session_id"].as_str().unwrap().to_string(), ws)
+    };
+    let (sid, _ws) = connected().await;
+    let ended = [(); 2].map(|()| app.state.desktop.stop(&sid, alice.id, false).unwrap().unwrap().1);
+    assert_eq!(ended, [true, false]);
+    let (sid, _ws) = connected().await;
+    let stop = format!("/api/reverse/server/desktop/{sid}/stop");
+    let ask = || app.post(&stop, Some(&lab.admin_token), json!({}));
+    let ((one, other), mut lines) = common::lines_of(app, async { tokio::join!(ask(), ask()) }).await;
+    assert!(matches!([one.status.min(other.status), one.status.max(other.status)], [StatusCode::OK, StatusCode::OK | StatusCode::NOT_FOUND]), "{} {}", one.text, other.text);
+    lines.retain(|(kind, _)| kind == "session_ended");
+    assert_eq!(lines, common::line("session_ended", "admin ended alice's desktop session on pc"));
 }
 
 /// 瀏覽器那端先結束：按了中斷、關了頁面、連線沒打招呼就沒了（手機鎖定），`desktop_close` 各有各的說法，還有最後一次輸入是多久以前。

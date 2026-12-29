@@ -4,6 +4,7 @@
 
 pub mod lab;
 pub mod leftovers;
+pub mod log;
 pub mod mcp;
 pub mod wait;
 
@@ -55,6 +56,11 @@ pub async fn share(state: &AppState, tunnel: i64, by: i64, person: i64, level: P
 /// 改成「檢視」，帳號和期限不動。/ Down to VIEW, accounts and end as they are.
 pub async fn only_view(state: &AppState, tunnel: i64, by: i64, person: i64) {
     change(state, by, Change::Edit { tunnel, person, level: Some(Permission::View), accounts: None, expires_at: None }).await;
+}
+
+/// 刪掉一條通道（不經過 API，什麼都不說）。/ Deletes a tunnel, not by way of the API and with nothing told.
+pub async fn delete_tunnel(state: &AppState, id: i64) {
+    access_change::delete_tunnel(state, id, async |_, _| Ok(()), || ()).await.unwrap().expect("it was there");
 }
 
 /// 做一件事，回它的結果和稽核日誌多了哪幾行（種類, 那一句）。/ Does something; its result and the lines the audit log gained: (kind, sentence).

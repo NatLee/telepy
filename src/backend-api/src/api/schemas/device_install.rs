@@ -151,7 +151,7 @@ pub struct DeviceInstallReport {
     /// The new service took over and nothing of the old one is left
     pub ok: bool,
     pub steps: Vec<DeviceInstallStep>,
-    /// Failure code: a blocker, survey_failed, login_failed, install_failed, standby_timeout, check_failed, switch_failed, old_left, old_came_back, connection_lost
+    /// Failure code: a blocker, survey_failed, login_failed, install_failed, standby_timeout, check_failed, switch_failed, old_left, old_came_back, extra_left, extra_came_back, connection_lost
     pub code: Option<String>,
     pub error: Option<String>,
     pub method: Option<String>,

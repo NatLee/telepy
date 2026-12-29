@@ -2,7 +2,7 @@
 //! 私鑰只存密文（`ssh::tunnel_keys` 用 vault 封 / 解）。邏輯在 `ssh::tunnel_keys` 與 `device_keys`。
 //! One service key pair per tunnel (private key stored sealed) and the accounts it was installed in / verified at.
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -55,9 +55,10 @@ pub async fn set_verified(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn delete(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM telepy_tunnel_service_key WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?;
-    sqlx::query("DELETE FROM telepy_tunnel_key_account WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?;
+/// 通道刪了，在刪它的那個交易裡。/ The tunnel is deleted; in the transaction that does it.
+pub async fn delete(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM telepy_tunnel_service_key WHERE tunnel_id = ?").bind(tunnel_id).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM telepy_tunnel_key_account WHERE tunnel_id = ?").bind(tunnel_id).execute(conn).await?;
     Ok(())
 }
 

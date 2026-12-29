@@ -689,7 +689,7 @@ async fn the_list_gives_the_accounts_each_tunnel_gives() {
     ] {
         assert!(sqlx::query(sql).bind(PAST).bind(id_of(who)).execute(&db.write).await.unwrap().rows_affected() > 0, "{who}");
     }
-    let machine = machines::create(db, nas.0.id, "backup", owner, "nas-token").await.unwrap();
+    let machine = machines::create(&mut *db.write.acquire().await.unwrap(), nas.0.id, "backup", owner, "nas-token").await.unwrap();
     people.push(("machine", machine.user_id));
 
     let mut told = std::collections::BTreeMap::new();

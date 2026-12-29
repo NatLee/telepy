@@ -62,8 +62,11 @@ pub struct Entry {
     pub since: String,
     /// 同一個時刻，用不會被調整的時鐘記（算「這個 session 活了多久」用）。/ The same moment by a clock nobody can adjust (for "how long did this session live").
     pub started: Instant,
-    /// AI session 的 app 名稱。/ The app behind an AI session.
+    /// AI session 的 app 名稱：agent 開的（連線、遠端瀏覽器）才有，結束它的方式也不一樣（`api::sessions::end_entry`）。
+    /// The app behind an AI session: only what an agent opened (a connection, a remote browser) has one, and it is ended in its own way (`api::sessions::end_entry`).
     pub client: Option<String>,
+    /// 檔案是通道後面哪一台區網主機的（`帳號@位址`）；裝置自己的沒有。/ Which LAN host behind the tunnel the files are on (`account@address`); none for the device's own.
+    pub lan_host: Option<String>,
     /// 網頁終端機斷線保留中：(從何時起, 何時結束)，DB 格式（見 `crate::terminal_detach`）。
     /// A detached web terminal: (since, ends at) in DB format (see `crate::terminal_detach`).
     pub detached: Option<(String, String)>,
@@ -94,7 +97,12 @@ pub struct WatchOf {
 
 impl Entry {
     pub fn new(tunnel_id: i64, user_id: i64, username: &str, kind: Kind, ip: Option<String>) -> Self {
-        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, detached: None, watching: None, account: None, via: None, key: None }
+        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, lan_host: None, detached: None, watching: None, account: None, via: None, key: None }
+    }
+
+    /// 清單上寫在種類旁邊的那個名字：agent 的 app，或是哪一台區網主機。/ The name lists write beside the kind: an agent's app, or which LAN host.
+    pub fn shown_with(&self) -> Option<&str> {
+        self.client.as_deref().or(self.lan_host.as_deref())
     }
 
     /// 帶上走哪個 port 進來的。/ With the port it came in on.
@@ -143,6 +151,18 @@ pub struct EndedSession {
     pub by: String,
     pub why: Option<String>,
     pub at: Instant,
+}
+
+/// 叫一個 session 結束的結果。兩個人同一刻要結束同一個，結束它的只有先到的那個；對後到的來說，它也一樣是結束了。
+/// What came of asking a session to end. When two people ask in the same moment only the first ended it; for the other it is over all the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// 這一次結束了它。/ This call ended it.
+    Now,
+    /// 已經有人結束了它，連線還在收。/ Somebody ended it already; its connection is still closing.
+    Already,
+    /// 沒有這個 session（了）。/ There is no such session (any more).
+    Gone,
 }
 
 /// 誰結束的，以及（有的話）為什麼（例如「終端機功能被關掉了」），寫進結束事件。
@@ -220,23 +240,31 @@ impl Presence {
         PresenceGuard { presence: self.clone(), id, tunnel_id, ended: rx }
     }
 
-    /// 結束一筆（`by` = 誰結束的）；連線自己收掉並 drop guard。找不到回 None。
-    /// End one session (`by` = who ended it); the connection tears itself down. None when unknown.
-    pub fn end(&self, id: u64, by: &str) -> Option<Entry> {
+    /// 結束一筆（`by` = 誰結束的）；連線自己收掉並 drop guard。/ End one session (`by` = who ended it); the connection tears itself down.
+    pub fn end(&self, id: u64, by: &str) -> Ending {
         self.signal(id, by, None)
     }
 
     /// 同 [`end`](Self::end)，再附上為什麼（功能被關掉、權限被拿掉…），連線把它寫進結束事件。
     /// Same as [`end`](Self::end), with why (a feature turned off, access removed…) for the close event.
-    pub fn end_because(&self, id: u64, by: &str, why: &str) -> Option<Entry> {
+    pub fn end_because(&self, id: u64, by: &str, why: &str) -> Ending {
         self.signal(id, by, Some(why.to_string()))
     }
 
-    fn signal(&self, id: u64, by: &str, why: Option<String>) -> Option<Entry> {
-        let slot = self.map.get(&id)?;
-        slot.1.send_replace(Some(Ended { by: by.to_string(), why: why.clone() }));
+    fn signal(&self, id: u64, by: &str, why: Option<String>) -> Ending {
+        let Some(slot) = self.map.get(&id) else { return Ending::Gone };
+        let first = slot.1.send_if_modified(|ended| {
+            let first = ended.is_none();
+            if first {
+                *ended = Some(Ended { by: by.to_string(), why: why.clone() });
+            }
+            first
+        });
         let entry = slot.0.clone();
         drop(slot);
+        if !first {
+            return Ending::Already;
+        }
         let mut ended = self.ended.locked();
         let now = Instant::now();
         while ended.front().is_some_and(|e| now.duration_since(e.at) > ENDED_KEEP) || ended.len() >= ENDED_MAX {
@@ -247,8 +275,8 @@ impl Presence {
                 ended.remove(oldest);
             }
         }
-        ended.push_back(EndedSession { entry: entry.clone(), by: by.to_string(), why, at: now });
-        Some(entry)
+        ended.push_back(EndedSession { entry, by: by.to_string(), why, at: now });
+        Ending::Now
     }
 
     /// 這個人最近（[`ENDED_KEEP`] 內）被結束的 session，新的在前。/ This person's sessions ended within [`ENDED_KEEP`], newest first.
@@ -336,14 +364,16 @@ mod tests {
         assert_eq!(p.get(a.id()).unwrap().detached.unwrap().1, "2026-10-27 01:05:00.000000");
         a.set_detached(None);
         assert!(p.get(a.id()).unwrap().detached.is_none());
-        let ended = p.end(a.id(), "carol").unwrap();
-        assert_eq!(ended.user_id, 10);
+        assert_eq!(p.end(a.id(), "carol"), Ending::Now);
+        // 後到的什麼都不改：誰結束的、為什麼，留的是先到的那一次。/ Whoever comes second changes nothing: who and why stay the first one's.
+        assert_eq!(p.end_because(a.id(), "dave", "too late"), Ending::Already);
         assert_eq!(a.ended().await, "carol");
         assert_eq!(a.why(), None);
-        assert!(p.end(999, "carol").is_none());
+        assert_eq!(p.recently_ended(10).iter().map(|e| (e.entry.id, e.by.as_str(), e.why.as_deref())).collect::<Vec<_>>(), [(a.id(), "carol", None)]);
+        assert_eq!(p.end(999, "carol"), Ending::Gone);
         // 附原因的結束。/ An end with a reason.
         let mut c = p.join(Entry::new(1, 12, "dave", Kind::Terminal, None));
-        p.end_because(c.id(), "admin", "Terminal was turned off for this account").unwrap();
+        assert_eq!(p.end_because(c.id(), "admin", "Terminal was turned off for this account"), Ending::Now);
         assert_eq!(c.ended().await, "admin");
         assert_eq!(c.why().as_deref(), Some("Terminal was turned off for this account"));
         drop(c);
@@ -356,7 +386,7 @@ mod tests {
         // 一個人灌再多筆也只擠掉自己的。/ One person's flood only pushes out their own.
         for _ in 0..ENDED_PER_USER * 3 {
             let g = p.join(Entry::new(1, 12, "dave", Kind::Files, None));
-            p.end(g.id(), "dave").unwrap();
+            assert_eq!(p.end(g.id(), "dave"), Ending::Now);
         }
         assert_eq!(p.recently_ended(12).len(), ENDED_PER_USER);
         assert_eq!(p.recently_ended(10)[0].by, "carol", "someone else's record stays");

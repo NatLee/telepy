@@ -36,6 +36,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::access_change::Doer;
 use crate::ai::{self, shell, AiBrowser, AiSession, AiShell, CloseReason, OpenRequest};
 use crate::client_ip::ClientMeta;
 use crate::command_rules::{self, Action, AgentApproval, Requester, Source};
@@ -98,11 +99,8 @@ async fn require_token(State(state): State<AppState>, mut req: Request, next: Ne
         Ok(mut p) => {
             let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
             p.ip = ClientMeta::from_headers(req.headers(), peer, &state.config).ip;
-            let token_id = p.credential.token_id();
-            if let Some(id) = token_id {
-                state.api_tokens.note_use(&state.db, id, p.ip.as_deref()).await;
-            }
-            let Some(token_id) = token_id else {
+            state.api_tokens.note_use(&state.db, p.credential, p.ip.as_deref()).await;
+            let Some(token_id) = p.credential.token_id() else {
                 req.extensions_mut().insert(p);
                 return next.run(req).await;
             };

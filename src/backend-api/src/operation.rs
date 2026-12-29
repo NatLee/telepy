@@ -19,6 +19,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use tokio::sync::{watch, Notify};
 
+use crate::access_change::Actor;
 use crate::db::{self, tunnels::Tunnel, Db};
 use crate::error::ApiError;
 use crate::util::{Locked, TimeMath};
@@ -57,7 +58,7 @@ type Key = (i64, String);
 struct Running {
     id: u64,
     kind: Kind,
-    skip_device: watch::Sender<bool>,
+    skip_device: watch::Sender<Option<Actor>>,
 }
 
 static RUNNING: LazyLock<Mutex<HashMap<Key, Vec<Running>>>> = LazyLock::new(Default::default);
@@ -75,7 +76,7 @@ fn key(t: &Tunnel) -> Key {
 /// 擁有一條通道的工作；放掉就結束。/ An operation owning a tunnel; dropping it ends it.
 pub struct Operation {
     id: u64,
-    skip_device: watch::Receiver<bool>,
+    skip_device: watch::Receiver<Option<Actor>>,
     /// 拿到之後讀的通道。/ The tunnel as read once it was taken.
     pub tunnel: Tunnel,
 }
@@ -98,13 +99,18 @@ impl Drop for Operation {
 impl Operation {
     /// 刪除被叫去跳過裝置了嗎（[`skip_device`]）。/ Was the delete told to skip the device ([`skip_device`])?
     pub fn skipped(&self) -> bool {
-        *self.skip_device.borrow()
+        self.skip_device.borrow().is_some()
+    }
+
+    /// 誰叫的。/ Who told it.
+    pub fn skipped_by(&self) -> Option<Actor> {
+        self.skip_device.borrow().clone()
     }
 
     /// 等到被叫跳過裝置（沒被叫就一直等）。/ Resolves once it is told to skip the device (never otherwise).
     pub async fn skip_requested(&self) {
         let mut rx = self.skip_device.clone();
-        if rx.wait_for(|skip| *skip).await.is_err() {
+        if rx.wait_for(Option::is_some).await.is_err() {
             std::future::pending::<()>().await;
         }
     }
@@ -134,7 +140,7 @@ impl From<Refused> for ApiError {
 }
 
 /// 登記一件工作；擋著它的那件 = Err。/ Register an operation; Err = the one in its way.
-fn enter(k: &Key, kind: Kind) -> Result<(u64, watch::Receiver<bool>), Kind> {
+fn enter(k: &Key, kind: Kind) -> Result<(u64, watch::Receiver<Option<Actor>>), Kind> {
     let mut running = RUNNING.locked();
     let list = running.entry(k.clone()).or_default();
     // 擋著的不只一件時，先說不能等的那件：等得到的那件結束了也沒用。/ With several in the way, the one that is not waited
@@ -142,7 +148,7 @@ fn enter(k: &Key, kind: Kind) -> Result<(u64, watch::Receiver<bool>), Kind> {
     if let Some(r) = list.iter().filter(|r| !kind.beside(r.kind)).max_by_key(|r| !kind.waits_for(r.kind)) {
         return Err(r.kind);
     }
-    let (skip_device, rx) = watch::channel(false);
+    let (skip_device, rx) = watch::channel(None);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     list.push(Running { id, kind, skip_device });
     Ok((id, rx))
@@ -185,13 +191,18 @@ pub fn changing(t: &Tunnel) -> Option<Kind> {
     RUNNING.locked().get(&key(t)).and_then(|l| l.iter().map(|r| r.kind).find(|k| *k != Kind::HandKey))
 }
 
-/// 叫正在跑的刪除不再等裝置（還沒做完的裝置步驟立刻結束，Telepy 自己的部分照做）；沒有在刪 → false。/ Tell a running
-/// delete to stop waiting for the device (its device steps end at once, Telepy's own part still runs); false when none
-/// runs.
-pub fn skip_device(t: &Tunnel) -> bool {
+/// 叫正在跑的刪除不再等裝置（還沒做完的裝置步驟立刻結束，Telepy 自己的部分照做）；叫了幾次都算第一個叫的人的。沒有在刪 → false。
+/// Tell a running delete to stop waiting for the device (its device steps end at once, Telepy's own part still runs); told more
+/// than once, it was the first one who did. False when none runs.
+pub fn skip_device(t: &Tunnel, by: &Actor) -> bool {
     let running = RUNNING.locked();
     let delete = running.get(&key(t)).and_then(|l| l.iter().find(|r| r.kind == Kind::Delete));
-    delete.map(|r| r.skip_device.send_replace(true)).is_some()
+    let first = |asked: &mut Option<Actor>| {
+        let first = asked.is_none();
+        asked.get_or_insert_with(|| by.clone());
+        first
+    };
+    delete.map(|r| r.skip_device.send_if_modified(first)).is_some()
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ use serde_json::json;
 use super::device_self::{self, Changes};
 use super::fingerprint::{self, Service};
 use super::{parse_avahi, parse_getent, parse_nmblookup, parse_neighbours, parse_networks, targets, web_scheme, Network};
+use crate::access_change::Actor;
 use crate::db::{self, lan::Found, tunnels::Tunnel, users::User};
 use crate::ssh::device::{self, ClientHandler};
 use crate::state::AppState;
@@ -159,6 +160,8 @@ pub struct ScanRequest {
     pub subnets: Option<Vec<Network>>,
     pub ports: Vec<u16>,
     pub user: User,
+    /// 同一個人，和他從哪裡來的，給稽核日誌。/ The same person and by what way in, for the audit log.
+    pub by: Actor,
     /// 網頁 port 送一個 `GET /` 認出它是什麼（預設開；對方的紀錄裡看得到）。/ Send one `GET /` per web port (default on; visible in the host's logs).
     pub identify: bool,
     /// 辨識請求帶的 User-Agent（站台設定 `lan_scan_user_agent`，留空 = 一般瀏覽器的）。
@@ -583,13 +586,13 @@ pub async fn execute(state: AppState, req: ScanRequest) -> ScanSummary {
             "{what} of {} (ports {}) by {}: {} host(s), {} new, {} gone, {} with port changes, in {secs:.1} s",
             if status.networks.is_empty() { "-".to_string() } else { status.networks.join(", ") },
             req.ports.iter().map(u16::to_string).collect::<Vec<_>>().join(","),
-            req.user.username,
+            req.by,
             status.hosts_found,
             inserted,
             changed.as_ref().map_or(0, |c| c.gone.len()),
             changed.as_ref().map_or(0, |c| c.changed.len()),
         ),
-        Some(e) => format!("{what} by {} failed: {e}", req.user.username),
+        Some(e) => format!("{what} by {} failed: {}", req.by, crate::util::quoted_answer(e)),
     };
     state.gateway.event("lan_scan", None, None, Some(tunnel_id), message).await;
     tracing::info!(tunnel_id, user = %req.user.username, hosts = status.hosts_found, inserted, error = ?error, "LAN scan finished");

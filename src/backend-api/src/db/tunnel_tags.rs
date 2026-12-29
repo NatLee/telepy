@@ -5,6 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use sqlx::{SqliteConnection, SqliteExecutor};
+
 use super::Db;
 
 const PIN: &str = "telepy_tunnel_pin";
@@ -84,19 +86,16 @@ pub async fn labels_visible_to(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i6
     Ok(map)
 }
 
-pub async fn labels_of(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as(&format!("SELECT label FROM {LABEL} WHERE tunnel_id = ? ORDER BY label")).bind(tunnel_id).fetch_all(&db.read).await?;
-    Ok(rows.into_iter().map(|(l,)| l).collect())
+pub async fn labels_of(reader: impl SqliteExecutor<'_>, tunnel_id: i64) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(&format!("SELECT label FROM {LABEL} WHERE tunnel_id = ? ORDER BY label")).bind(tunnel_id).fetch_all(reader).await
 }
 
-/// 整組換掉（呼叫前先 [`normalize_labels`]）。/ Replace the whole set (normalise first).
-pub async fn replace_labels(db: &Db, tunnel_id: i64, labels: &[String]) -> sqlx::Result<()> {
-    let mut tx = db.begin_write().await?;
-    sqlx::query(&format!("DELETE FROM {LABEL} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *tx).await?;
+/// 整組換掉（呼叫前先 [`normalize_labels`]），在呼叫的人開的寫入交易裡。/ Replace the whole set (normalise first), in the write transaction of the caller.
+pub async fn replace_labels(conn: &mut SqliteConnection, tunnel_id: i64, labels: &[String]) -> sqlx::Result<()> {
+    sqlx::query(&format!("DELETE FROM {LABEL} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *conn).await?;
     for l in labels {
-        sqlx::query(&format!("INSERT INTO {LABEL} (tunnel_id, label) VALUES (?, ?)")).bind(tunnel_id).bind(l).execute(&mut *tx).await?;
+        sqlx::query(&format!("INSERT INTO {LABEL} (tunnel_id, label) VALUES (?, ?)")).bind(tunnel_id).bind(l).execute(&mut *conn).await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 

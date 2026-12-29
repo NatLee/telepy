@@ -3,7 +3,7 @@
 //! Access requests and the temporary grants an approval creates (sharing `base_permission` / `permission_until`,
 //! allow-list `expires_at`).
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -37,9 +37,10 @@ const COLS: &str = "id, tunnel_id, requester_id, username_ids, permission, durat
 const S: &str = "tunnels_tunnelsharing";
 const A: &str = "tunnels_tunnelsharingallowedusername";
 
-pub async fn create(db: &Db, tunnel_id: i64, requester_id: i64, username_ids: &[i64], permission: Option<&str>, duration_secs: i64, reason: &str) -> sqlx::Result<AccessRequest> {
-    let id = sqlx::query(&format!(
-        "INSERT INTO {R} (tunnel_id, requester_id, username_ids, permission, duration_secs, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)"
+/// 新的一個申請，在呼叫的人的連線上。/ A new request, on the caller's connection.
+pub async fn create(conn: &mut SqliteConnection, tunnel_id: i64, requester_id: i64, username_ids: &[i64], permission: Option<&str>, duration_secs: i64, reason: &str) -> sqlx::Result<AccessRequest> {
+    sqlx::query_as(&format!(
+        "INSERT INTO {R} (tunnel_id, requester_id, username_ids, permission, duration_secs, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?) RETURNING {COLS}"
     ))
     .bind(tunnel_id)
     .bind(requester_id)
@@ -48,10 +49,8 @@ pub async fn create(db: &Db, tunnel_id: i64, requester_id: i64, username_ids: &[
     .bind(duration_secs)
     .bind(reason)
     .bind(now_db())
-    .execute(&db.write)
-    .await?
-    .last_insert_rowid();
-    get(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    .fetch_one(conn)
+    .await
 }
 
 pub async fn get(db: &Db, id: i64) -> sqlx::Result<Option<AccessRequest>> {
@@ -98,15 +97,15 @@ pub async fn pending_counts(db: &Db) -> sqlx::Result<std::collections::HashMap<i
     Ok(rows.into_iter().collect())
 }
 
-/// 只在還是 pending 時改狀態（兩個人同時按也只有一個成功）。/ Decide only while pending (compare-and-set).
-pub async fn decide(db: &Db, id: i64, status: &str, by: Option<i64>, ends_at: Option<&str>) -> sqlx::Result<bool> {
+/// 只在還是 pending 時改狀態（兩個人同時按也只有一個成功），在呼叫的人的連線上。/ Decide only while pending (compare-and-set), on the caller's connection.
+pub async fn decide(conn: &mut SqliteConnection, id: i64, status: &str, by: Option<i64>, ends_at: Option<&str>) -> sqlx::Result<bool> {
     let n = sqlx::query(&format!("UPDATE {R} SET status = ?, decided_by_id = ?, decided_at = ?, ends_at = ? WHERE id = ? AND status = 'pending'"))
         .bind(status)
         .bind(by)
         .bind(now_db())
         .bind(ends_at)
         .bind(id)
-        .execute(&db.write)
+        .execute(conn)
         .await?
         .rows_affected();
     Ok(n == 1)

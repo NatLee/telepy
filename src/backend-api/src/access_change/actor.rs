@@ -135,6 +135,13 @@ impl Actor {
 /// What a route that leaves a line in the audit log takes instead of `AuthUser`: who, and by what way in.
 pub struct Doer(pub User, pub Actor);
 
+impl Doer {
+    /// 一把 token、一個 app 替這個人做的（[`Actor::delegated`]）。/ What a token or an app does for this person ([`Actor::delegated`]).
+    pub fn delegated(p: &McpPrincipal) -> Doer {
+        Doer(p.user.clone(), Actor::delegated(p))
+    }
+}
+
 impl FromRequestParts<AppState> for Doer {
     type Rejection = ApiError;
 

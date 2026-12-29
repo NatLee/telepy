@@ -265,7 +265,7 @@ Windows 電腦請用 [Windows](#一之三windows) 的指令。
 - **launchd**：`com.telepy.tunnel.<代號>`，有 sudo 是 LaunchDaemon，沒有就是 LaunchAgent。
 - **都沒有**：`~/.ssh/telepy-<代號>.sh` 的背景迴圈，加上一筆 `@reboot` crontab。
 
-裝置上不留 log 檔。連不到 Telepy 的裝置每 10 秒重試一次，每次一行、沒有盡頭，路由器的儲存空間就是這樣被吃光的。所以背景迴圈和 launchd 的工作會把 ssh 印的東西丟掉；procd 和 systemd 則交給 `logread` 與 journal，它們自己有容量上限。通道發生過什麼事（連上、斷線、被拒絕的連線）都在 Telepy 的連線日誌頁。
+裝置上不留 log 檔。連不到 Telepy 的裝置每 10 秒重試一次，每次一行、沒有盡頭，路由器的儲存空間就是這樣被吃光的。所以背景迴圈和 launchd 的工作會把 ssh 印的東西丟掉；procd 和 systemd 則交給 `logread` 與 journal，它們自己有容量上限。通道發生過什麼事（連上、斷線、被拒絕的連線）都在 Telepy 的日誌頁。
 
 - **想在背景迴圈的裝置上看 ssh 自己的訊息**：把 `~/.ssh/telepy-<代號>.sh` 裡那一行 ssh 指令拿出來自己跑，看它印什麼。加入時通道沒連上來，腳本就是這樣自己跑一次，把結果印給你看。
 - **在 Mac 上**：`launchctl print system/com.telepy.tunnel.<代號>`（LaunchAgent 是 `gui/<uid>/…`）會顯示工作的狀態與上次的結束碼。

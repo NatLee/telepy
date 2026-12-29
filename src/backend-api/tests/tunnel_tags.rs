@@ -71,5 +71,5 @@ async fn pins_are_per_user_and_labels_are_shared() {
     let r = lab.app.delete(&format!("/api/reverse/server/keys/{}", t.id), Some(&alice.token)).await;
     assert!(r.status.is_success() && r.json["deleted"] == true, "{}", r.text);
     assert!(db::tunnel_tags::pinned_by(&lab.app.state.db, alice.id).await.unwrap().is_empty());
-    assert!(db::tunnel_tags::labels_of(&lab.app.state.db, t.id).await.unwrap().is_empty());
+    assert!(db::tunnel_tags::labels_of(&lab.app.state.db.read, t.id).await.unwrap().is_empty());
 }

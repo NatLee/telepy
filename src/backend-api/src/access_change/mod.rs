@@ -35,6 +35,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::Value;
+use sqlx::SqliteConnection;
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
 pub use actor::{Acting, Actor, Doer, Via};
@@ -72,8 +73,10 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// 給測試用：佔住，讓改動排隊。/ For tests: holds the turn, so changes queue up.
-    #[doc(hidden)]
+    /// 佔住這一輪，放掉之前沒有別的改動。改動自己會排隊；要用它的是寫別的東西、而那個東西靠現在的樣子站著的人（通道的預設帳號指著它的一個登入帳號）。先拿它再拿
+    /// 寫入的鎖，跟改動自己的順序一樣。
+    /// Takes the turn: no other change until it is let go. A change queues by itself; this is for whoever writes something else that stands on how things are now
+    /// (a tunnel's default account is one of its login accounts). Taken before the write lock, in the order the changes themselves take them.
     pub async fn hold(&self) -> MutexGuard<'_, ()> {
         self.turn.lock().await
     }
@@ -177,7 +180,7 @@ async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     if let Some(why) = as_said(state, &ask, &before, &after, &verdict.lines).await? {
         return Err(Stopped::Beyond { why, web_only: only::web_only(&before, &ask.changes) });
     }
-    ending::keep(state, &verdict.go_ahead()?.ending).await?;
+    ending::keep(state, &ask.actor, &verdict.go_ahead()?.ending).await?;
     let after = write(state, &before, &after).await?;
     let lines = lines(&before, &after);
     Round { before: &before, after: &after, lines: &lines, actor: &ask.actor, changes: &ask.changes, told: &ask.told }.follow_up(state).await;
@@ -245,10 +248,10 @@ pub async fn active_shares(state: &AppState, scope: &Scope) -> ApiResult<BTreeSe
 
 /// 刪掉一整條通道：排在正在做的改動後面，所以之後才輪到的改動會發現它不在了。分享跟著通道走，不一人記一行。
 /// Deletes a whole tunnel, after the change being made, so one whose turn comes later finds it gone. Its shares go with it, with
-/// no line for each person. `published`: see [`db::tunnels::delete_and`].
-pub async fn delete_tunnel<P>(state: &AppState, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
+/// no line for each person. `tell` and `published`: see [`db::tunnels::delete_and`].
+pub async fn delete_tunnel<L, P>(state: &AppState, id: i64, tell: impl AsyncFnOnce(&mut SqliteConnection, &db::tunnels::Tunnel) -> sqlx::Result<L>, published: impl FnOnce() -> P) -> sqlx::Result<Option<(L, P)>> {
     let _turn = state.access.turn.lock().await;
-    db::tunnels::delete_and(&state.db, id, published).await
+    db::tunnels::delete_and(&state.db, id, tell, published).await
 }
 
 /// 時間到了的都收掉，把群組給的對齊。/ Ends everything whose time has come and brings what the groups give in line.

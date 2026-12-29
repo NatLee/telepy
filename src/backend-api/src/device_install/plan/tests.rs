@@ -205,6 +205,35 @@ fn nothing_is_extra_while_another_ssh_runs() {
     assert_eq!(extra_services(&parts(&s, &names)), vec!["telepy-natlee.service".to_string()]);
 }
 
+/// 拆過一次之後再看，還在的就是還在，不管盤點把它歸到哪一類：只剩新的 ssh 在跑時，剩下的舊服務會被算成「多出來的」；一個程序都沒看到時，多出來的那份又不算了。
+/// Looked at again after something was taken down, what is there is still there, whatever the survey calls it by then: with only the new ssh running, a leftover
+/// older service counts as an extra copy, and with no process seen at all an extra copy no longer counts as one.
+#[test]
+fn what_is_left_does_not_hang_on_what_it_is_called() {
+    use crate::device_install::Target;
+    let left = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    // 改名之後：舊的 unit 還在，在跑的只有新的。/ After a rename: the old unit is still there and only the new one runs.
+    let names = Names::new("k7m2q9xd");
+    let before = survey_hdre();
+    let p = plan(&before, &names).unwrap();
+    let mut after = survey_hdre();
+    for a in &mut after {
+        a.items.retain(|i| i.what != "process" && i.what != "owner");
+        a.items.push(item("found", "process", "99 /usr/bin/ssh -o UserKnownHostsFile=/home/pi/.ssh/telepy-k7m2q9xd.known_hosts -R 0:localhost:22 telepy@h"));
+        a.items.push(item("found", "systemd", "/etc/systemd/system/telepy-k7m2q9xd.service"));
+    }
+    assert_eq!(Target::Posix { p: &p, names: &names }.still_old(&after), left(&["telepy-natlee.service"]));
+    // 拿掉多出來的那份之後，一個 ssh 都沒看到。/ After an extra copy was removed, with no ssh seen.
+    let names = Names::new("47xzwr2e");
+    let mut after = survey_router();
+    after[0].items.retain(|i| i.what != "process" && i.what != "owner");
+    let p = parts(&after, &names);
+    assert_eq!((extra_services(&p), other_services(&p)), (vec![], left(&["telepy-6m35fshq"])));
+    // 只剩這條通道自己的。/ Only the tunnel's own is left.
+    after[0].items.retain(|i| !i.detail.contains("6m35fshq"));
+    assert_eq!(other_services(&parts(&after, &names)), Vec::<String>::new());
+}
+
 #[test]
 fn ids_in_names_are_only_candidates() {
     assert_eq!(id_in_name("/etc/init.d/telepy-6m35fshq").as_deref(), Some("6m35fshq"));

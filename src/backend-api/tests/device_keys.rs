@@ -1020,15 +1020,21 @@ async fn a_sync_during_a_delete_cannot_put_keys_back() {
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("deleting")), "{}", r.text);
     let file = boxm.authorized_keys("pi");
     assert!(!file.contains(&bare) && !file.contains(&service_bare), "nothing came back: {file}");
-    let installed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
-    assert_eq!(installed, 0, "no install record either");
+    // 裝過什麼的紀錄跟著通道刪，不先刪；這個帳號標成「還沒對過」。/ What was installed is on record until the tunnel itself goes; this account is marked "not checked".
+    let marked: Vec<String> = sqlx::query_scalar("SELECT s.username FROM telepy_device_key_sync s JOIN telepy_device_key_installed i ON i.tunnel_id = s.tunnel_id AND i.username = s.username WHERE s.tunnel_id = ? AND s.unsettled")
+        .bind(dev.tunnel_id)
+        .fetch_all(&lab.app.state.db.read)
+        .await
+        .unwrap();
+    assert_eq!(marked, ["pi"]);
 
-    // 刪除沒做完就結束：通道還在，同步照常把群組的金鑰裝回來（沒擋的時候，刪除中途就是這樣）。/ The delete ends
-    // unfinished: the tunnel is still there and a sync puts the group's key back as usual (what happened mid-delete before).
+    // 刪除沒做完就結束：通道還在，平常的同步（不必有人去按）自己把兩把都裝回來。/ The delete ends unfinished: the tunnel is still there, and an ordinary sync,
+    // which nobody has to ask for, puts both keys back by itself.
     drop(run);
-    wait::until_async("the key to come back once no delete runs", LIMIT, async || {
-        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
-        boxm.authorized_keys("pi").contains(&bare)
+    wait::until_async("the keys to come back once no delete runs", LIMIT, async || {
+        telepy_server::device_keys::sync_tunnel(&lab.app.state, dev.tunnel_id, false).await.unwrap();
+        let file = boxm.authorized_keys("pi");
+        file.contains(&bare) && file.contains(&service_bare)
     })
     .await;
 }

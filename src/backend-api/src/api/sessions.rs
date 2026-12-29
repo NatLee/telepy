@@ -14,14 +14,15 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::ViewScope;
+use crate::access_change::{Actor, Doer};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Permission};
-use crate::presence::{Entry, Kind};
+use crate::presence::{Ending, Entry, Kind};
 use crate::state::AppState;
-use crate::util::db_to_iso_utc_z;
+use crate::util::{bare_or_quoted, db_to_iso_utc_z};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(list)).routes(routes!(ended)).routes(routes!(end))
@@ -79,7 +80,7 @@ fn session_json(state: &AppState, e: &Entry, tunnel_name: Option<&str>, me: i64,
         "ip": e.ip,
         "geo": state.geoip.json(e.ip.as_deref()),
         "since": db_to_iso_utc_z(&e.since),
-        "client": e.client,
+        "client": e.shown_with(),
         "via": e.via,
         "shells": shells,
         "detached": super::serialize::detached_json(e),
@@ -156,61 +157,73 @@ async fn ended(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegat
     Ok(Json(json!({ "ended": out })))
 }
 
-/// 結束一個 session：連線收掉（WebSocket 4009，原因 = 誰），MCP agent 的照「從網頁關閉」收；通知本人、記一筆事件。
+/// 結束一個 session：連線收掉（WebSocket 4009，原因 = 誰），MCP agent 的照「從網頁關閉」收；是別人的就通知本人、記一筆事件。
 /// End a session: the connection closes (WebSocket 4009 with who as the reason); an MCP agent session closes as
-/// "closed from the web". The user is told and a gateway event is written.
+/// "closed from the web". When it is somebody else's, they are told and a gateway event is written.
 #[utoipa::path(delete, path = "/api/sessions/{id}", tag = "Sessions", security(("bearer" = [])), params(("id" = u64, Path, description = "Session id from GET /api/sessions")), responses((status = 204, description = "Ended"), (status = 404, body = super::schemas::ErrorBody)))]
-async fn end(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<u64>) -> ApiResult<StatusCode> {
+async fn end(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<u64>) -> ApiResult<StatusCode> {
     let not_found = || ApiError::not_found("Session not found");
     let entry = state.presence.get(id).ok_or_else(not_found)?;
     let managed = managed(&state, &me).await?;
     if !may_end(entry.user_id, me.id, managed.contains_key(&entry.tunnel_id)) {
         return Err(not_found());
     }
-    if !end_entry(&state, &entry, &me.username, None).await {
-        return Err(not_found());
+    match end_entry(&state, &entry, &me.username, None).await {
+        Ending::Now => {}
+        // 有人先結束了它：日誌和通知，先到的那一次都做了。/ Somebody ended it first: that call wrote the line and told the person.
+        Ending::Already => return Ok(StatusCode::NO_CONTENT),
+        Ending::Gone => return Err(not_found()),
     }
-    let tunnel = db::tunnels::by_id(&state.db, entry.tunnel_id).await?;
-    let name = tunnel.as_ref().map(|t| t.host_friendly_name.clone()).unwrap_or_default();
-    let kind = entry.kind.as_str();
     if entry.user_id != me.id {
+        let kind = entry.kind.as_str();
+        let name = tell_ended(&state, &by, (entry.user_id, &entry.username), entry.kind, entry.tunnel_id).await;
         state.hub.notify_user(
             entry.user_id,
             &json!({ "action": "SESSION-ENDED", "tunnel_id": entry.tunnel_id, "kind": kind, "by": me.username,
                      "details": format!("{} ended your {kind} session on \"{name}\"", me.username) }),
         );
     }
-    let ip = entry.ip.as_deref().unwrap_or("-");
-    let port = tunnel.as_ref().and_then(|t| u16::try_from(t.reverse_port).ok());
-    state
-        .gateway
-        .event("session_ended", None, port, Some(entry.tunnel_id), format!("{} ended {}'s {kind} session on {name} (from {ip})", me.username, entry.username))
-        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 結束一個進行中的 session（MCP agent session、agent 的瀏覽器、或有 socket 迴圈在等的那些）；不在了 = false。
+/// 別人的 session 被誰結束了，寫進那條通道的日誌；回通道的名稱。自己的不寫：它自己關閉的那一行就說完了。那個人從哪裡連來的不寫：讀得到這一行的人，
+/// 不一定看得到那個位址。
+/// Who ended somebody else's session, in that tunnel's log; answers the tunnel's name. One's own isn't told: its own closing line says it. Nor is
+/// where that person came from: not everybody who reads the line may see that address.
+pub(super) async fn tell_ended(state: &AppState, by: &Actor, (user_id, username): (i64, &str), kind: Kind, tunnel_id: i64) -> String {
+    let tunnel = db::tunnels::by_id(&state.db, tunnel_id).await.ok().flatten();
+    let port = tunnel.as_ref().and_then(|t| u16::try_from(t.reverse_port).ok());
+    let name = tunnel.map_or_else(|| format!("#{tunnel_id}"), |t| t.host_friendly_name);
+    if !by.is(user_id) {
+        state.gateway.event("session_ended", None, port, Some(tunnel_id), format!("{by} ended {}'s {} session on {name}", bare_or_quoted(username), kind.as_str())).await;
+    }
+    name
+}
+
+/// 結束一個進行中的 session（MCP agent session、agent 的瀏覽器、或有 socket 迴圈在等的那些）。
 /// 功能權限被關掉時（`features::end_denied_sessions`）也走這裡。
-/// Ends one live session (an MCP agent session, an agent browser, or one with a socket loop); false when it is gone.
+/// Ends one live session (an MCP agent session, an agent browser, or one with a socket loop).
 /// Also used when a feature is turned off (`features::end_denied_sessions`).
 /// `why`：附在結束事件上的原因（網頁終端機寫進 `terminal_close`）。/ `why`: the reason for the close event.
-pub async fn end_entry(state: &AppState, entry: &crate::presence::Entry, by: &str, why: Option<&str>) -> bool {
+pub async fn end_entry(state: &AppState, entry: &Entry, by: &str, why: Option<&str>) -> Ending {
     let id = entry.id;
-    if entry.kind == Kind::Ai {
-        let Some(ai) = state.ai.list().into_iter().find(|s| s.presence_id() == id) else { return false };
-        crate::ai::close(state, &ai.id, crate::ai::CloseReason::ClosedByUser).await;
-    } else if let Some(b) = state.ai.browsers.list().into_iter().find(|b| b.presence_id() == id) {
-        // agent 開的遠端瀏覽器：沒有 WebSocket 迴圈在等，直接收掉並記下是誰。/ An agent browser has no socket loop: close it here.
-        crate::ai::browser::close(state, &b.id, crate::ai::CloseReason::ClosedByUser, Some(by)).await;
-    } else if match why {
+    // agent 開的（連線、遠端瀏覽器）沒有 socket 迴圈在等，直接收掉；把它從清單上拿下來的那一次，就是結束它的那一次。已經不在清單上的，是別人先收的，還在收尾。
+    // What an agent opened (a connection, a remote browser) has no socket loop: it is closed here, and the call that takes it off the list is the one that
+    // ended it. Off the list already, somebody else closed it first and it is still winding up.
+    if entry.client.is_some() {
+        let ended = if let Some(ai) = state.ai.list().into_iter().find(|s| s.presence_id() == id) {
+            crate::ai::close(state, &ai.id, crate::ai::CloseReason::ClosedByUser).await.is_some()
+        } else if let Some(b) = state.ai.browsers.list().into_iter().find(|b| b.presence_id() == id) {
+            crate::ai::browser::close(state, &b.id, crate::ai::CloseReason::ClosedByUser, Some(by)).await.is_some()
+        } else {
+            false
+        };
+        return if ended { Ending::Now } else { Ending::Already };
+    }
+    match why {
         Some(why) => state.presence.end_because(id, by, why),
         None => state.presence.end(id, by),
     }
-    .is_none()
-    {
-        return false;
-    }
-    true
 }
 
 #[cfg(test)]

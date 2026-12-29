@@ -15,7 +15,8 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
-use super::AppJson;
+use super::{sessions, AppJson};
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::auth::extractor::CurrentSession;
 use crate::db;
@@ -304,10 +305,15 @@ async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, h
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/desktop/{sid}/stop", tag = "Remote Desktop", security(("bearer" = [])), params(("sid" = String, Path, description = "Session id")), responses((status = 200, body = super::schemas::Status), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn stop(State(state): State<AppState>, AuthUser(user): AuthUser, Path(sid): Path<String>) -> ApiResult<Json<Value>> {
+async fn stop(State(state): State<AppState>, Doer(user, by): Doer, Path(sid): Path<String>) -> ApiResult<Json<Value>> {
     match state.desktop.stop(&sid, user.id, user.is_superuser) {
-        Ok(true) => Ok(Json(json!({ "status": "success" }))),
-        Ok(false) => Err(ApiError::not_found("Session not found")),
+        Ok(Some((s, ended))) => {
+            if ended {
+                sessions::tell_ended(&state, &by, (s.user_id, &s.user_name), crate::presence::Kind::Desktop, s.tunnel_id).await;
+            }
+            Ok(Json(json!({ "status": "success" })))
+        }
+        Ok(None) => Err(ApiError::not_found("Session not found")),
         Err(crate::rustdesk::NotOwner) => Err(ApiError::forbidden("Permission denied")),
     }
 }

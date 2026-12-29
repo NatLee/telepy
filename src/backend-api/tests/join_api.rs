@@ -186,9 +186,10 @@ async fn one_command_join() {
     .await;
     assert!(phases.contains(&"connected".to_string()) && phases.contains(&"verified".to_string()), "{phases:?}");
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(&alice.token)).await;
-    let joins: Vec<&Value> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "join").collect();
-    assert_eq!(joins.len(), 2, "{}", r.text);
-    assert!(joins[1]["message"].as_str().unwrap().contains("verified"));
+    let told = |kind: &str| r.json.as_array().unwrap().iter().filter(|e| e["event"] == kind).map(|e| e["message"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(told("tunnel_created"), [format!("alice created the tunnel office-pi (reverse port {reverse_port}) with a one-command install, for the login account ubuntu")]);
+    let joins = told("join");
+    assert!(joins.len() == 2 && joins[0].contains("with a one-command install by alice (login ubuntu") && joins[1].contains("verified"), "{joins:?}");
 
     // 同一台再跑一次（新票、同一把金鑰）→ 同一條隧道。/ Re-running on the same machine rejoins the same tunnel.
     let token2 = app.post("/api/reverse/join", Some(&alice.token), json!({})).await.json["token"].as_str().unwrap().to_string();
@@ -233,7 +234,7 @@ async fn one_command_join() {
     assert!(r.text.contains("another Telepy account") && r.text.contains("ssh-keygen -A"), "{}", r.text);
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(&alice.token)).await;
     let attempt = r.json.as_array().unwrap().iter().find(|e| e["event"] == "claim_attempt").expect("alice's tunnel logs the attempt");
-    assert!(attempt["message"].as_str().unwrap().contains("'raspberrypi' of bob"), "{}", attempt["message"]);
+    assert!(attempt["message"].as_str().unwrap().starts_with("The tunnel raspberrypi of bob pointed at this device's SSH server and was refused (same host key "), "{}", attempt["message"]);
     let mut told = false;
     while let Ok(msg) = rx.try_recv() {
         let v: Value = serde_json::from_str(&msg).unwrap();
@@ -278,7 +279,7 @@ async fn one_command_join() {
     assert!(r.text.contains("another Telepy account"), "{}", r.text);
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(&alice.token)).await;
     let attempts: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "claim_attempt").filter_map(|e| e["message"].as_str()).collect();
-    assert!(attempts.iter().any(|m| m.contains("'office-pi-2' of bob")) && !r.text.contains("elsewhere.example"), "{attempts:?}");
+    assert!(attempts.iter().any(|m| m.contains("The tunnel office-pi-2 of bob pointed at")) && !r.text.contains("elsewhere.example"), "{attempts:?}");
 
     // 撤銷與無效 token。/ Revocation and unknown tokens.
     let r = app.post("/api/reverse/join", Some(&alice.token), json!({})).await;
@@ -369,7 +370,7 @@ async fn soft_answers_gateway_info_config_recovery_and_facts() {
     assert_eq!(web.json["facts"]["init"], "procd", "{}", web.text);
     let events = app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(&alice.token)).await;
     let join_msg = events.json.as_array().unwrap().iter().find(|e| e["event"] == "join").unwrap()["message"].as_str().unwrap().to_string();
-    assert!(join_msg.contains("found: ash (BusyBox v1.36.1), OpenSSH_8.9p1 → Dropbear 2022.82, procd, keepalive tcp, compat: no_server_alive"), "{join_msg}");
+    assert!(join_msg.contains("found: \"ash (BusyBox v1.36.1), OpenSSH_8.9p1 → Dropbear 2022.82, procd, keepalive tcp, compat: no_server_alive\")"), "{join_msg}");
     let view = app.get(&format!("/api/reverse/server/{tunnel_id}/device-install"), Some(&alice.token)).await;
     assert_eq!(view.json["join"]["facts"]["client"], "OpenSSH_8.9p1", "{}", view.text);
     assert!(view.json["join"]["summary"].as_str().unwrap().contains("compat: no_server_alive"));
@@ -555,7 +556,7 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
         assert_eq!((ticket.json["service"].as_str(), view.json["service"].as_str()), (kind, kind), "tunnel {tunnel}: {} {}", ticket.text, view.json["service"]);
         assert_eq!(app.delete(&format!("/api/reverse/join/{}", ticket.json["id"].as_str().unwrap()), Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
     }
-    telepy_server::access_change::delete_tunnel(&app.state, pc, || ()).await.unwrap();
+    common::delete_tunnel(&app.state, pc).await;
     let install = telepy_server::db::device_install::ensure(&app.state.db, a).await.unwrap();
     telepy_server::db::device_install::record_join_facts(&app.state.db, a, r#"{"os": "OpenWrt 23.05.5", "init": "procd"}"#).await.unwrap();
     let seen = json!([{"account": "ubuntu", "platform": "posix", "os": "Linux", "error": null, "items": [{"kind": "found", "what": "systemd", "detail": format!("telepy-{install}.service")}]}]).to_string();
@@ -624,9 +625,12 @@ async fn join_commands_survive_a_restart_and_keep_the_token_out_of_urls() {
     let st = device_call(&app, "/api/join/status", json!({"token": token})).await;
     assert_eq!((st.status, one(&kv(&st.text), "PHASE")), (StatusCode::OK, "waiting".to_string()), "{}", st.text);
     let key = common::device_key("kept-device");
-    let reg = device_call(&app, "/api/join/register", json!({"token": token, "public_key": key, "hostname": "kept", "username": "pi", "facts": {"transport": "ssh"}})).await;
+    let (reg, lines) = common::lines_of(&app, device_call(&app, "/api/join/register", json!({"token": token, "public_key": key, "hostname": "kept", "username": "pi", "facts": {"transport": "ssh"}}))).await;
     assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
     let tunnel = one(&kv(&reg.text), "TUNNEL_ID");
+    // 登記的是裝置，要它來的是拿指令的那個人：那一行說的是那個人。/ The device registers; whoever took the command had it do so, and the line names them.
+    let made = common::line("tunnel_created", format!("admin created the tunnel kept (reverse port {}) with a one-command install, for the login account pi", one(&kv(&reg.text), "REVERSE_PORT")));
+    assert!(lines.contains(&made[0]), "{lines:?}");
     let cfg = device_call(&app, "/api/join/config", json!({"token": token})).await;
     assert_eq!((cfg.status, one(&kv(&cfg.text), "TUNNEL_ID")), (StatusCode::OK, tunnel.clone()), "{}", cfg.text);
     assert_eq!(device_call(&app, "/api/join/register", json!({"token": token, "public_key": key, "username": "pi"})).await.status, StatusCode::CONFLICT, "still single use");
@@ -677,7 +681,7 @@ async fn a_known_public_key_changes_an_existing_tunnel_only_once_verified() {
 
     // 通道被刪了（port 可能給了別人）：這張票不再驗證，設定也作廢。/ The tunnel deleted (its port may go to
     // someone else): the command is not checked any more and its settings are dropped.
-    telepy_server::access_change::delete_tunnel(&app.state, tunnel_id, || ()).await.unwrap();
+    common::delete_tunnel(&app.state, tunnel_id).await;
     let st = app.get(&format!("/api/join/{second}/status"), None).await;
     let m = kv(&st.text);
     assert_eq!(one(&m, "PHASE"), "failed", "{}", st.text);

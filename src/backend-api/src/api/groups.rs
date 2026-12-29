@@ -188,7 +188,7 @@ async fn create_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer
     let name = name_from(&body)?;
     let meta = meta_from(&body, g::Meta::default())?;
     let tunnels = ids_from(&body, "tunnel_ids")?.unwrap_or_default();
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     if g::tunnel_groups(&state.db, user.id).await?.len() >= g::MAX_GROUPS {
         return Err(ApiError::field("name", format!("You can have at most {} tunnel groups.", g::MAX_GROUPS)));
     }
@@ -198,7 +198,7 @@ async fn create_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer
     check_tunnels(&state, user.id, &tunnels).await?;
     let grp = g::create_tunnel_group(change.tx(), user.id, &name, &meta).await?;
     let (moved, _) = g::replace_tunnel_group_members(change.tx(), user.id, grp.id, &tunnels).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(moved);
     Ok((StatusCode::CREATED, tunnel_groups_reply(&state, user.id, Some(grp.id)).await?))
 }
@@ -212,7 +212,7 @@ async fn reorder_tunnel_groups(State(state): State<AppState>, AuthUser(user): Au
 
 #[utoipa::path(patch, path = "/api/reverse/tunnel-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel group id")), request_body = super::schemas::TunnelGroupUpdate, responses((status = 200, body = super::schemas::TunnelGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     let grp = own_tunnel_group(&state, user.id, id).await?;
     let name = name_or(&body, &grp.name)?;
     let meta = meta_from(&body, g::Meta { description: grp.description.clone(), labels: g::parse_labels(&grp.labels) })?;
@@ -228,7 +228,7 @@ async fn update_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer
     }
     // 只寫請求給的欄位（[`meta_patch`]）。/ Only the fields the request gave are written ([`meta_patch`]).
     let (involved, changed) = g::save_tunnel_group(change.tx(), user.id, id, meta_patch(&body, &name, &meta), tunnels.as_deref()).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(involved);
     Ok((super::notify::unchanged_if(!changed), tunnel_groups_reply(&state, user.id, Some(id)).await?))
 }
@@ -236,10 +236,10 @@ async fn update_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer
 /// 刪掉群組：通道回到未分組，授予給這組的金鑰群組從這些裝置移除。/ Delete: tunnels become ungrouped; grants to it end.
 #[utoipa::path(delete, path = "/api/reverse/tunnel-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel group id")), responses((status = 200, body = super::schemas::TunnelGroups), (status = 404, body = super::schemas::ErrorBody)))]
 async fn delete_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     own_tunnel_group(&state, user.id, id).await?;
     let members = g::delete_tunnel_group(change.tx(), user.id, id).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(members);
     tunnel_groups_reply(&state, user.id, None).await
 }
@@ -247,12 +247,12 @@ async fn delete_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer
 /// 整組成員換掉（給的通道從別組移過來，沒給的回到未分組）。/ Replace the members (moved from other groups; the rest ungrouped).
 #[utoipa::path(put, path = "/api/reverse/tunnel-groups/{id}/tunnels", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel group id")), request_body = super::schemas::TunnelGroupMembers, responses((status = 200, body = super::schemas::TunnelGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_tunnel_group_members(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     own_tunnel_group(&state, user.id, id).await?;
     let tunnels = ids_from(&body, "tunnel_ids")?.ok_or_else(|| ApiError::field("tunnel_ids", "This field is required."))?;
     check_tunnels(&state, user.id, &tunnels).await?;
     let (involved, changed) = g::replace_tunnel_group_members(change.tx(), user.id, id, &tunnels).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(involved);
     Ok((super::notify::unchanged_if(!changed), tunnel_groups_reply(&state, user.id, Some(id)).await?))
 }
@@ -261,7 +261,7 @@ async fn set_tunnel_group_members(State(state): State<AppState>, Doer(user, by):
 /// Move one tunnel to a group (`group_id: null` = ungroup). Anyone who sees the tunnel may (it only affects them).
 #[utoipa::path(put, path = "/api/reverse/server/{id}/group", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::TunnelGroupChoice, responses((status = 200, body = super::schemas::TunnelGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Device(id)).await?;
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
     if permissions::effective_for(&state.db, user.id, &t).await?.is_none() {
         return Err(ApiError::drf_not_found());
@@ -276,7 +276,7 @@ async fn set_tunnel_group(State(state): State<AppState>, Doer(user, by): Doer, P
         }
     };
     let (_, changed) = g::set_tunnel_group(change.tx(), user.id, t.id, group).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     if changed {
         state.device_keys.kick(t.id);
     }
@@ -349,7 +349,7 @@ async fn create_key_group(State(state): State<AppState>, Doer(user, by): Doer, A
     let name = name_from(&body)?;
     let meta = meta_from(&body, g::Meta::default())?;
     let keys = ids_from(&body, "key_ids")?.unwrap_or_default();
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     if g::key_groups(&state.db, user.id).await?.len() >= g::MAX_GROUPS {
         return Err(ApiError::field("name", format!("You can have at most {} key groups.", g::MAX_GROUPS)));
     }
@@ -360,13 +360,13 @@ async fn create_key_group(State(state): State<AppState>, Doer(user, by): Doer, A
     // 新群組還沒授予任何地方，不必同步。/ A new group is not given anywhere yet: nothing to sync.
     let grp = g::create_key_group(change.tx(), user.id, &name, &meta).await?;
     g::replace_key_group_members(change.tx(), grp.id, &keys).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     Ok((StatusCode::CREATED, key_groups_reply(&state, user.id, Some(grp.id)).await?))
 }
 
 #[utoipa::path(patch, path = "/api/reverse/user/key-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), request_body = super::schemas::KeyGroupUpdate, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update_key_group(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     let grp = own_key_group(&state, user.id, id).await?;
     let name = name_or(&body, &grp.name)?;
     let meta = meta_from(&body, g::Meta { description: grp.description.clone(), labels: g::parse_labels(&grp.labels) })?;
@@ -380,7 +380,7 @@ async fn update_key_group(State(state): State<AppState>, Doer(user, by): Doer, P
         check_keys(&state, user.id, keys).await?;
     }
     let changed = g::save_key_group(change.tx(), id, meta_patch(&body, &name, &meta), keys.as_deref()).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     if keys.is_some() {
         kick_key_groups(&state, [id]).await?;
     }
@@ -391,11 +391,11 @@ async fn update_key_group(State(state): State<AppState>, Doer(user, by): Doer, P
 /// Delete a key group: the keys stay; what it granted leaves the devices (directly listed keys are untouched).
 #[utoipa::path(delete, path = "/api/reverse/user/key-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), responses((status = 200, body = super::schemas::KeyGroups), (status = 404, body = super::schemas::ErrorBody)))]
 async fn delete_key_group(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     own_key_group(&state, user.id, id).await?;
     let reach = g::key_group_reach(&state.db, id).await?;
     g::delete_key_group(change.tx(), user.id, id).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(reach);
     key_groups_reply(&state, user.id, None).await
 }
@@ -404,12 +404,12 @@ async fn delete_key_group(State(state): State<AppState>, Doer(user, by): Doer, P
 /// Replace the keys: added keys go to every device the group is granted to, removed ones leave them.
 #[utoipa::path(put, path = "/api/reverse/user/key-groups/{id}/keys", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), request_body = super::schemas::KeyGroupMembers, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_key_group_members(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     own_key_group(&state, user.id, id).await?;
     let keys = ids_from(&body, "key_ids")?.ok_or_else(|| ApiError::field("key_ids", "This field is required."))?;
     check_keys(&state, user.id, &keys).await?;
     let changed = g::replace_key_group_members(change.tx(), id, &keys).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     // 只有這組授予的裝置會變（金鑰不會離開別的群組）。/ Only this group's devices change (keys do not leave other groups).
     kick_key_groups(&state, [id]).await?;
     Ok((super::notify::unchanged_if(!changed), key_groups_reply(&state, user.id, Some(id)).await?))
@@ -473,7 +473,7 @@ fn grant_targets(body: &Value) -> ApiResult<Vec<g::Target>> {
 /// granted gets this request's accounts.
 #[utoipa::path(post, path = "/api/reverse/user/key-groups/{id}/grants", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), request_body = super::schemas::KeyGroupGrantWrite, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn add_grant(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     own_key_group(&state, user.id, id).await?;
     let targets = grant_targets(&body)?;
     let single = body.get("targets").is_none_or(Value::is_null);
@@ -499,7 +499,7 @@ async fn add_grant(State(state): State<AppState>, Doer(user, by): Doer, Path(id)
         return Err(ApiError::bad_request(format!("A key group can be granted to at most {} places.", g::MAX_GRANTS)));
     }
     let (ids, changed) = g::upsert_grants(change.tx(), id, &targets, accounts.as_deref()).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     let mut reach: BTreeSet<i64> = BTreeSet::new();
     for gid in ids {
         if let Some(gr) = g::grant(&state.db, id, gid).await? {
@@ -517,22 +517,22 @@ async fn own_grant(state: &AppState, user_id: i64, id: i64, grant_id: i64) -> Ap
 
 #[utoipa::path(patch, path = "/api/reverse/user/key-groups/{id}/grants/{grant_id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id"), ("grant_id" = i64, Path, description = "Grant id")), request_body = super::schemas::KeyGroupGrantAccounts, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update_grant(State(state): State<AppState>, Doer(user, by): Doer, Path((id, grant_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     let gr = own_grant(&state, user.id, id, grant_id).await?;
     let accounts = grant_accounts(&body)?;
     let changed = g::set_grant_accounts(change.tx(), gr.id, accounts.as_deref()).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(g::grant_reach(&state.db, &gr).await?);
     Ok((super::notify::unchanged_if(!changed), key_groups_reply(&state, user.id, Some(id)).await?))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/user/key-groups/{id}/grants/{grant_id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id"), ("grant_id" = i64, Path, description = "Grant id")), responses((status = 200, body = super::schemas::KeyGroups), (status = 404, body = super::schemas::ErrorBody)))]
 async fn delete_grant(State(state): State<AppState>, Doer(user, by): Doer, Path((id, grant_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     let gr = own_grant(&state, user.id, id, grant_id).await?;
     let reach = g::grant_reach(&state.db, &gr).await?;
     g::delete_grant(change.tx(), gr.id).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(reach);
     key_groups_reply(&state, user.id, Some(id)).await
 }

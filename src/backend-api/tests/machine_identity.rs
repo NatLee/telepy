@@ -56,7 +56,7 @@ async fn another_account_cannot_reach_your_machine_through_its_own_tunnel() {
     assert_eq!(alice_events.iter().filter(|e| *e == "claim_attempt").count(), 1, "{alice_events:?}");
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={}", a.tunnel_id), Some(&alice.token)).await;
     let attempt = r.json.as_array().unwrap().iter().find(|e| e["event"] == "claim_attempt").unwrap();
-    assert!(attempt["message"].as_str().unwrap().contains("'bob-box' of bob"), "{}", attempt["message"]);
+    assert!(attempt["message"].as_str().unwrap().contains("The tunnel bob-box of bob "), "{}", attempt["message"]);
     let notices = drain(&mut alice_rx);
     let claim = notices.iter().find(|m| m["action"] == "DEVICE-CLAIM-ATTEMPT").expect("alice is told");
     assert_eq!((claim["tunnel_id"].as_i64(), claim["by"].as_str(), claim["by_tunnel"].as_str()), (Some(a.tunnel_id), Some("bob"), Some("bob-box")));
@@ -107,7 +107,8 @@ async fn another_account_cannot_reach_your_machine_through_its_own_tunnel() {
     assert_eq!(r.json["same_machine"], serde_json::json!([{"id": a2.tunnel_id, "name": "alice-box-2"}]), "{}", r.text);
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={}", a2.tunnel_id), Some(&alice.token)).await;
     let pinned = r.json.as_array().unwrap().iter().find(|e| e["event"] == "host_key_pinned").unwrap();
-    assert!(pinned["message"].as_str().unwrap().contains("the same machine as 'alice-box'"), "{}", pinned["message"]);
+    // 日誌只說幾條：被分享到的人也看得到這一行。/ The log says how many only: whoever it is shared with reads this line too.
+    assert!(pinned["message"].as_str().unwrap().ends_with(" — the same machine as 1 other tunnel of its owner"), "{}", pinned["message"]);
 
     // Alice 刪掉兩條隧道 → 機器沒有主人了，Bob 的連線第一次使用就釘選。/ Alice deletes hers → the machine is free; Bob pins it.
     for id in [a.tunnel_id, a2.tunnel_id] {

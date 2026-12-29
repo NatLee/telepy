@@ -265,7 +265,7 @@ Windows の PC では [Windows](#1c-windows) のコマンドを使ってくだ�
 - **launchd**：`com.telepy.tunnel.<id>`。sudo ありなら LaunchDaemon、なしなら LaunchAgent です。
 - **どれもない場合**：`~/.ssh/telepy-<id>.sh` のループと、`@reboot` の crontab エントリです。
 
-デバイスにログファイルは残しません。Telepy に届かないデバイスは 10 秒ごとに再試行し、そのたびに 1 行ずつ際限なく書けば、ルーターのストレージはそうやって埋まります。そのためループと launchd のジョブは ssh の出力を捨て、procd と systemd は `logread` とジャーナルに渡します。どちらも自分で容量を抑えます。トンネルに何が起きたか（接続、切断、拒否された接続）は Telepy の接続ログのページにあります。
+デバイスにログファイルは残しません。Telepy に届かないデバイスは 10 秒ごとに再試行し、そのたびに 1 行ずつ際限なく書けば、ルーターのストレージはそうやって埋まります。そのためループと launchd のジョブは ssh の出力を捨て、procd と systemd は `logread` とジャーナルに渡します。どちらも自分で容量を抑えます。トンネルに何が起きたか（接続、切断、拒否された接続）は Telepy のログのページにあります。
 
 - **ループのデバイスで ssh 自身のメッセージを見たいとき**：`~/.ssh/telepy-<id>.sh` にある ssh の 1 行を自分で実行して、出力を見てください。参加時にトンネルがつながらなければ、スクリプトが同じことを 1 回行い、結果を表示します。
 - **Mac の場合**：`launchctl print system/com.telepy.tunnel.<id>`（LaunchAgent は `gui/<uid>/…`）でジョブの状態と最後の終了コードが分かります。

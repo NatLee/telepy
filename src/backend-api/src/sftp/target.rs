@@ -103,7 +103,7 @@ impl Target {
     /// 日誌裡怎麼叫它：`alice` 或 `pi@192.168.1.20`。/ How the log names it.
     pub fn label(&self) -> String {
         match self {
-            Self::Device { username, .. } => username.clone(),
+            Self::Device { username, .. } => crate::util::bare_or_quoted(username),
             Self::Lan(f) => format!("{}@{}", f.login, f.address),
         }
     }

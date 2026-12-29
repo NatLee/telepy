@@ -42,7 +42,7 @@ use crate::ssh::terminal::{Output, PtySession, WindowSize};
 use crate::state::AppState;
 use crate::terminal_detach::{self, Backlog, Refusal, ShellKey, Takeover};
 use crate::terminal_watch::{self as watching, Change, Cmd as WatchCmd, Frame, Joined, Watchers};
-use crate::util::{db_time, now_db};
+use crate::util::{bare_or_quoted, db_time, now_db};
 
 /// 指令規則停住的那個 Enter。/ The Enter that a command rule holds.
 enum Hold {
@@ -977,7 +977,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                     match crate::api::credentials::unseal_for(state, user.id, cid, tunnel_id, Some(host.id), "ssh").await {
                         Ok((row, plain)) => {
                             let secret = crate::api::credentials::SshSecret::parse(&plain);
-                            (LanAuth::Credential { private_key: secret.private_key, password: secret.password }, format!("saved login '{}'", row.label))
+                            (LanAuth::Credential { private_key: secret.private_key, password: secret.password }, crate::session_audit::saved_login(&row.label))
                         }
                         Err(e) => {
                             tracing::warn!(user = %user.username, lan_host = host.id, credential = cid, error = ?e, "LAN terminal: saved login unusable");
@@ -1000,7 +1000,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                     (LanAuth::Telepy, "Telepy's key".to_string())
                 }
             };
-            lan_audit = Some(format!("Web terminal by {} to {}@{}:{} through {}@device with {}", user.username, login, host.address, host.ssh_port, username, auth_note));
+            lan_audit = Some(format!("Web terminal by {} to {}@{}:{} through {}@device with {}", bare_or_quoted(&user.username), login, host.address, host.ssh_port, bare_or_quoted(username), auth_note));
             // 區網主機那一跳的 shell 不知道是什麼：不打任何東西，但要說清楚這裡不算。/ The hop's shell is unknown: say it isn't covered.
             if crate::shell_history::effective_for(state, user.id, tunnel_id).await.0 == crate::shell_history::Mode::Skip {
                 history = Some(crate::shell_history::Applied::Unsupported { shell: "a LAN host's shell".into() });

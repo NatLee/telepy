@@ -60,7 +60,7 @@ impl Round<'_> {
         for line in self.lines {
             let t = tunnels.get(&line.tunnel);
             if let Some((t, (accounts, level))) = t.zip(self.ran_out(line)) {
-                let asked = words::asked(&accounts, level);
+                let asked = words::asked(&accounts, 0, level);
                 if let Err(e) = access_requests::tell_ended(state, t, line.person, &self.after.name(line.person), &asked).await {
                     tracing::warn!(error = ?e, "access: cannot tell that temporary access ended");
                 }

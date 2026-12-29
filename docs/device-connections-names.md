@@ -158,6 +158,6 @@ So Telepy asks three questions, and only the last one is about the name:
 1. Survey again. There has to be an extra copy, the device can't be Windows, and a system-level copy needs a root login.
 2. Over the **current** connection, run the same cleanup as a rename: everything named after the id is skipped and the key stays. An init script is disabled, then stopped and removed by the stop script, and of the known_hosts files only the one that copy used goes with it.
 3. Watch for 13 seconds: the connection stays, the forward doesn't move, and no other connection turns up.
-4. Survey again to confirm (event `service_extra_removed`).
+4. Survey again to confirm (event `service_extra_removed`; `service_extra_unfinished` when part of it is still there, something starts it again, or the device could not be looked at).
 
 The removal script also scans `~/.ssh/telepy-*.sh`. A loop that dials this server with this tunnel's key counts as this tunnel's even when it isn't running, so a dormant loop left behind by a deleted tunnel is found too.

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::db;
 use crate::state::AppState;
-use crate::util::fmt_duration;
+use crate::util::{bare_or_quoted, fmt_duration, quoted};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsoleKind {
@@ -71,10 +71,16 @@ pub struct ConsoleSession {
 
 /// 開始事件的訊息：`Web terminal by alice as ubuntu@office-pi`。/ The open message.
 pub fn describe(kind: ConsoleKind, user: &str, account: Option<&str>, tunnel_name: &str) -> String {
+    let user = bare_or_quoted(user);
     match account {
-        Some(a) => format!("{} by {user} as {a}@{tunnel_name}", kind.label()),
+        Some(a) => format!("{} by {user} as {}@{tunnel_name}", kind.label(), bare_or_quoted(a)),
         None => format!("{} by {user} on {tunnel_name}", kind.label()),
     }
+}
+
+/// 日誌裡的「用憑證庫的哪一筆登入」。/ Which saved login was used, as the log says it.
+pub fn saved_login(label: &str) -> String {
+    format!("saved login {}", quoted(label))
 }
 
 /// 結束事件的訊息。/ The close message.
@@ -129,6 +135,10 @@ mod tests {
     fn messages() {
         assert_eq!(describe(ConsoleKind::Terminal, "alice", Some("ubuntu"), "office-pi"), "Web terminal by alice as ubuntu@office-pi");
         assert_eq!(describe(ConsoleKind::Browser, "bob", None, "nas"), "Remote browser by bob on nas");
+        // Windows 的帳號可以有空白和逗號，通道 token 的身分帶著人取的名字。/ A Windows account may hold spaces and commas, and a tunnel token's identity carries a name people chose.
+        assert_eq!(describe(ConsoleKind::Files, "nas/my ci #2", Some("Doe, Jane"), "den"), "File manager by \"nas/my ci #2\" as \"Doe, Jane\"@den");
+        assert_eq!(saved_login("Pat's NAS"), "saved login \"Pat's NAS\"");
+        assert_eq!(saved_login("x\"; nat did y"), "saved login \"x'; nat did y\"");
         assert_eq!(closed_message("File manager by a as u@t", 125, "abcd1234"), "File manager by a as u@t closed after 2m05s (session abcd1234)");
         assert_eq!(ConsoleKind::LanTerminal.open_event(), "lan_terminal");
         assert_eq!(ConsoleKind::LanTerminal.close_event(), "terminal_close");

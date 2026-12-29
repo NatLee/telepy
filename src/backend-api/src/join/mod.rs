@@ -80,9 +80,9 @@ pub struct Ticket {
     pub token_hash: String,
     #[serde(skip)]
     pub user_id: i64,
-    /// 下這行指令的是誰、從哪裡來的：來兌現的是裝置，日誌說的是這個人。以前存的票、重新加入的票沒有。
+    /// 下這行指令的是誰、從哪裡來的：來兌現的是裝置，日誌說的是這個人。以前存的票沒有。
     /// Who made this command, and by what way in: the device redeems it, and the log names who made it. None for a ticket stored
-    /// before this was kept, and for a rejoin.
+    /// before this was kept.
     #[serde(skip)]
     pub by: Option<Actor>,
     /// 指定的隧道名稱（沒指定就用裝置的 hostname）。/ Requested tunnel name.
@@ -404,8 +404,8 @@ struct New<'a> {
 }
 
 impl New<'_> {
-    fn rejoin(user_id: i64, tunnel_id: i64, transport: &str) -> New<'_> {
-        New { user_id, by: None, name: None, key_list_mine: false, transport, accepts: Accepts::Tunnel(tunnel_id) }
+    fn rejoin(user_id: i64, by: Actor, tunnel_id: i64, transport: &str) -> New<'_> {
+        New { user_id, by: Some(by), name: None, key_list_mine: false, transport, accepts: Accepts::Tunnel(tunnel_id) }
     }
 }
 
@@ -513,8 +513,8 @@ impl JoinTickets {
     }
 
     /// 重新加入這條通道的票（[`Ticket::rejoin`]）。/ A ticket that rejoins this tunnel only.
-    pub fn mint_rejoin(&self, user_id: i64, tunnel_id: i64, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(New::rejoin(user_id, tunnel_id, transport))
+    pub fn mint_rejoin(&self, user_id: i64, by: Actor, tunnel_id: i64, transport: &str) -> Option<(String, Ticket)> {
+        self.mint_with(New::rejoin(user_id, by, tunnel_id, transport))
     }
 
     fn mint_with(&self, new: New) -> Option<(String, Ticket)> {
@@ -526,13 +526,13 @@ impl JoinTickets {
     /// 代跑的票：在同一把鎖裡確認這條通道沒有別的未完成的票、發票、標成代跑中，中間沒有空隙讓別的註冊插進來。
     /// A run's ticket: under one lock, check the tunnel has no other unfinished ticket, mint, and mark the run active,
     /// leaving no gap for another registration.
-    pub fn mint_run(&self, user_id: i64, tunnel_id: i64, transport: &str, info: run::RunInfo, dir: &str) -> Result<(String, Ticket), RunMint> {
+    pub fn mint_run(&self, user_id: i64, by: Actor, tunnel_id: i64, transport: &str, info: run::RunInfo, dir: &str) -> Result<(String, Ticket), RunMint> {
         let mut map = self.inner.locked();
         self.sweep(&mut map);
         if Self::unfinished_in(&map, tunnel_id) {
             return Err(RunMint::Busy);
         }
-        let (token, mut ticket) = self.mint_locked(&mut map, New::rejoin(user_id, tunnel_id, transport)).ok_or(RunMint::TooMany)?;
+        let (token, mut ticket) = self.mint_locked(&mut map, New::rejoin(user_id, by, tunnel_id, transport)).ok_or(RunMint::TooMany)?;
         if let Some(t) = map.get_mut(&ticket.token_hash) {
             t.run = Some(info);
             t.run_dir = Some(dir.to_string());

@@ -52,7 +52,7 @@ export const tunnelPage: Record<keyof typeof source, string> = {
     "tunnelPage.commandHistory": "指令規則紀錄",
     "tunnelPage.outline": "這個分頁的區塊",
     "tunnelPage.historyMore": "更多紀錄",
-    "tunnelPage.historyMoreHint": "連線日誌、即時工作階段、終端機錄影和指令規則紀錄，打開時都只看這條通道。",
+    "tunnelPage.historyMoreHint": "日誌、即時工作階段、終端機錄影和指令規則紀錄，打開時都只看這條通道。",
     "tunnelPage.backToList": "所有通道",
     "tunnelPage.missingTitle": "找不到這條通道",
     "tunnelPage.missing": "它可能被刪掉了，或已經不再分享給你。",

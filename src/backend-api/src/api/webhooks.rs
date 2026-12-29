@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
+use crate::access_change::{Actor, Doer};
 use crate::auth::AuthUser;
 use crate::db::{self, users::User, webhooks::{DeliveryRow, Fields, OptOut, WebhookRow, MODE_DEFAULT, MODE_ENFORCED}};
 use crate::error::{ApiError, ApiResult};
@@ -642,12 +643,12 @@ async fn summary_for(state: &AppState, me: &User, row: &WebhookRow) -> ApiResult
 }
 
 /// 退出 / 回來寫進那條隧道的 Logs。/ Opting out / back in goes to that tunnel's Logs.
-async fn log_optouts(state: &AppState, me: &User, row: &WebhookRow, names: &HashMap<i64, String>, added: &[i64], removed: &[i64]) {
+async fn log_optouts(state: &AppState, by: &Actor, row: &WebhookRow, names: &HashMap<i64, String>, added: &[i64], removed: &[i64]) {
     let hook = if row.name.is_empty() { host_of(&row.url) } else { row.name.clone() };
     for (list, direction) in [(added, "out of"), (removed, "back into")] {
         for t in list {
             let tunnel = names.get(t).cloned().unwrap_or_else(|| format!("#{t}"));
-            let msg = format!("{} opted {tunnel} {direction} the site webhook {}", me.username, quoted(&hook));
+            let msg = format!("{by} opted {tunnel} {direction} the site webhook {}", quoted(&hook));
             state.gateway.event("webhook_optout", None, None, Some(*t), msg).await;
         }
     }
@@ -664,7 +665,7 @@ async fn log_optouts(state: &AppState, me: &User, row: &WebhookRow, names: &Hash
 /// as it is, unchecked when sent and undeleted when not. This used to replace the whole set and require every id to
 /// be manageable, so one such old opt-out made every later save fail, for a row the screen never showed.
 #[utoipa::path(put, path = "/api/webhooks/{id}/optout", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::WebhookOptOutInput, responses((status = 200, body = super::schemas::SiteWebhookSummary), (status = 400, description = "{tunnel_ids: [message]} or {error, code: enforced}", body = Object), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_optout(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_optout(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let row = site_hook(&state, id).await?;
     if row.is_enforced() {
         return Err(coded(StatusCode::BAD_REQUEST, "enforced", "This site-wide webhook is enforced: tunnels can't be opted out of it."));
@@ -685,10 +686,10 @@ async fn set_optout(State(state): State<AppState>, AuthUser(me): AuthUser, Path(
         Some(OptOutRefusal::NotCovered) => return Err(field_coded("tunnel_ids", "not_covered", "This webhook doesn't cover one of these tunnels.")),
         None => {}
     }
+    let names = tunnel_names(&state).await?;
     let (added, removed) = db::webhooks::set_optouts(&state.db, id, me.id, &next).await?;
     state.webhooks.invalidate();
-    let names = tunnel_names(&state).await?;
-    log_optouts(&state, &me, &row, &names, &added, &removed).await;
+    log_optouts(&state, &by, &row, &names, &added, &removed).await;
     Ok(Json(summary_for(&state, &me, &row).await?))
 }
 
@@ -721,12 +722,12 @@ fn optout_change(asked: &[i64], stored: &[i64], manages: impl Fn(i64) -> bool, c
 
 /// 拿掉我對這個全站 webhook 的所有退出（強制的也可以清）。/ Remove all my opt-outs of a site webhook (works on enforced ones too).
 #[utoipa::path(delete, path = "/api/webhooks/{id}/optout", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), responses((status = 204), (status = 404, body = super::schemas::ErrorBody)))]
-async fn clear_optout(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn clear_optout(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let row = site_hook(&state, id).await?;
+    let names = tunnel_names(&state).await?;
     let (_, removed) = db::webhooks::set_optouts(&state.db, id, me.id, &[]).await?;
     state.webhooks.invalidate();
-    let names = tunnel_names(&state).await?;
-    log_optouts(&state, &me, &row, &names, &[], &removed).await;
+    log_optouts(&state, &by, &row, &names, &[], &removed).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

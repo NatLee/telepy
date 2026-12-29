@@ -108,7 +108,7 @@ async fn the_list_it_was_worked_out_from_comes_first() {
     assert!(matches!(beyond(run(&s, &s.alice, s.end(&s.bob), of(s.nas, &now)).await), Beyond::StillIn { .. }));
 
     // 通道不在了：說的是這個。/ The tunnel is gone: that is what is told.
-    access_change::delete_tunnel(&s.lab.app.state, s.nas, || ()).await.unwrap();
+    common::delete_tunnel(&s.lab.app.state, s.nas).await;
     assert!(matches!(run(&s, &s.alice, share(), of(s.nas, &now)).await, Err(Stopped::Unfit(Unfit::NoTunnel))));
 }
 

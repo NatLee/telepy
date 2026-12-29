@@ -901,7 +901,6 @@ mod tests {
             // 整條通道一起刪掉。/ The whole tunnel goes.
             ("db/tunnels.rs", "delete_and"),
             // `{table}` 是另外幾張表。/ `{table}` stands for other tables.
-            ("db/device_keys.rs", "delete_tunnel"),
             ("secret_key.rs", "reseal_all"),
         ];
         let left: BTreeSet<(String, String)> = every_write()

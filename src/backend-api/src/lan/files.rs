@@ -26,12 +26,14 @@ use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::Channel;
 use russh_sftp::client::SftpSession;
 
+use crate::access_change::{Actor, Doer};
 use crate::db::lan::LanHost;
 use crate::db::tunnels::Tunnel;
 use crate::ssh::device::{open_sftp, start_sftp_watched};
 use crate::ssh::pool::Lease;
 use crate::ssh::sftp_watch::Watch;
 use crate::state::AppState;
+use crate::util::bare_or_quoted;
 
 /// 閒置這麼久就關。/ Idle sessions close after this long.
 pub const IDLE: Duration = Duration::from_secs(10 * 60);
@@ -98,7 +100,7 @@ pub struct LanFiles {
     /// 怎麼登入的（給事件紀錄）。/ How it logged in (for the events).
     pub auth_note: String,
     pub fingerprint: String,
-    /// 開它的人（事件用）。/ Who opened it (for the events).
+    /// 誰用什麼方式開的，照日誌的寫法。/ Who opened it and by what way in, as the log writes it.
     pub by: String,
     /// 誰開的：`web`（網頁 / CLI 的 REST）或 MCP 的那個憑證；agent 只重用自己開的。
     /// Opened by: `web` (the web / CLI REST) or an MCP credential; an agent only reuses its own.
@@ -295,10 +297,11 @@ async fn authenticate(state: &AppState, handle: &mut Handle<Seen>, tunnel_id: i6
     }
 }
 
-/// 打開一個區網檔案 session。呼叫端已檢查權限（VIEW、帳號、功能、step-up）。
-/// Open a LAN file session; the caller has checked access (VIEW, account, features, step-up).
+/// 登入那台主機、開好 SFTP；放進清單是 [`register`] 的事，在那之前丟掉就什麼都沒發生。呼叫端已檢查權限（VIEW、帳號、功能、step-up）。
+/// Logs in to the host and opens SFTP; putting it on the list is for [`register`], and dropped before that nothing has happened. The caller has checked access
+/// (VIEW, account, features, step-up).
 #[allow(clippy::too_many_arguments)]
-pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, account: &str, host: &LanHost, login: &str, how: HostLogin, auth_note: String, opener: &str) -> anyhow::Result<Arc<LanFiles>> {
+pub async fn open(state: &AppState, Doer(user, by): &Doer, t: &Tunnel, account: &str, host: &LanHost, login: &str, how: HostLogin, auth_note: String, opener: &str) -> anyhow::Result<LanFiles> {
     let run = async {
         let port = u16::try_from(host.ssh_port).context("invalid SSH port")?;
         let lease = state.pool.acquire(state, crate::ports::Device::of(t), account).await.with_context(|| format!("cannot log in to the device as {account}"))?;
@@ -330,7 +333,7 @@ pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, a
             login: login.to_string(),
             auth_note,
             fingerprint,
-            by: user.username.clone(),
+            by: by.to_string(),
             opener: opener.to_string(),
             opened: Instant::now(),
             handle,
@@ -340,18 +343,30 @@ pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, a
             _lease: lease,
         })
     };
-    let files = Arc::new(tokio::time::timeout(CONNECT_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("timed out connecting to the LAN host"))??);
+    tokio::time::timeout(CONNECT_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("timed out connecting to the LAN host"))?
+}
+
+/// 開好的放進清單：從這裡起檔案管理找得到它。這個人開太多的話，最久沒用的那個讓位。
+/// Puts an opened one on the list: from here on the file manager finds it. When this person has too many, the one unused for longest gives way.
+pub fn register(state: &AppState, files: LanFiles) -> Arc<LanFiles> {
+    let files = Arc::new(files);
     for old in state.lan_files.insert(files.clone()) {
         let state = state.clone();
-        tokio::spawn(async move { finish(&state, &old, "replaced by a newer one").await });
+        tokio::spawn(async move { finish(&state, &old, Ended::Because("replaced by a newer one")).await });
     }
-    Ok(files)
+    files
+}
+
+/// 一個 session 怎麼結束的：有人關掉它，或者 Telepy 收掉它、為什麼。/ How a session ended: somebody closed it, or Telepy did, and why.
+pub enum Ended<'a> {
+    By(&'a Actor),
+    Because(&'a str),
 }
 
 /// 關掉一個 session：先把它沒傳完的暫存檔從那台主機刪掉（帳本裡記的，只刪一般檔案），再斷線、記事件。
 /// Close a session: first remove its unfinished part files from the host (recorded ones, regular files only), then
 /// disconnect and write the event.
-pub async fn finish(state: &AppState, s: &LanFiles, why: &str) {
+pub async fn finish(state: &AppState, s: &LanFiles, ended: Ended<'_>) {
     use crate::db::upload_parts;
     if let Ok(rows) = upload_parts::for_account(&state.db, s.tunnel_id, &s.id).await {
         for (row, _) in rows {
@@ -366,23 +381,20 @@ pub async fn finish(state: &AppState, s: &LanFiles, why: &str) {
         }
     }
     s.close().await;
-    let msg = format!(
-        "{} closed the files of {}@{} (port {}, through {}) after {} ({why})",
-        s.by,
-        s.login,
-        s.address,
-        s.ssh_port,
-        s.account,
-        crate::util::fmt_duration(s.opened.elapsed())
-    );
+    let files = format!("files of {}@{} (port {}, through {})", s.login, s.address, s.ssh_port, bare_or_quoted(&s.account));
+    let after = crate::util::fmt_duration(s.opened.elapsed());
+    let msg = match ended {
+        Ended::By(by) => format!("{by} closed the {files} after {after}"),
+        Ended::Because(why) => format!("The {files}, opened by {}, were closed after {after}: {why}", s.by),
+    };
     state.gateway.event("lan_files_close", None, u16::try_from(s.reverse_port).ok(), Some(s.tunnel_id), msg).await;
 }
 
-/// 開它的人自己關。/ Closed by the person who opened it.
-pub async fn close_by_owner(state: &AppState, id: &str, user_id: i64) -> bool {
-    let Some(s) = state.lan_files.get(id, user_id) else { return false };
+/// 開它的人自己關，不管這次是用哪個登入。/ Closed by the person who opened it, whichever sign-in they use this time.
+pub async fn close_by_owner(state: &AppState, id: &str, Doer(user, by): &Doer) -> bool {
+    let Some(s) = state.lan_files.get(id, user.id) else { return false };
     let Some(s) = state.lan_files.take(&s.id) else { return false };
-    finish(state, &s, "closed").await;
+    finish(state, &s, Ended::By(by)).await;
     true
 }
 
@@ -399,12 +411,12 @@ pub async fn run(state: AppState) {
 pub async fn reap_once(state: &AppState) {
     for s in state.lan_files.take_idle(IDLE) {
         let why = if s.closed() { "the connection ended" } else { "idle" };
-        finish(state, &s, why).await;
+        finish(state, &s, Ended::Because(why)).await;
     }
     for s in state.lan_files.all() {
         if let Some(why) = lost(state, &s).await {
             if let Some(s) = state.lan_files.take(&s.id) {
-                finish(state, &s, why).await;
+                finish(state, &s, Ended::Because(why)).await;
             }
         }
     }

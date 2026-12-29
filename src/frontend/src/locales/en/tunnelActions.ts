@@ -2,7 +2,7 @@
 export const tunnelActions = {
     // ── Tunnel 動作選單 / Tunnel actions ───────────────────────────
     "tunnelActions.aria": "Tunnel actions",
-    "tunnelActions.logs": "Connection logs",
+    "tunnelActions.logs": "Logs",
     "tunnelActions.targetServerUsers": "Target Server Users",
     "tunnelActions.viewTargetUsers": "View Target Server Users",
     "tunnelActions.shareTunnel": "Share Tunnel",
@@ -19,7 +19,7 @@ export const tunnelActions = {
     "tunnelActions.installScript": "Device install script",
     "tunnelActions.targetServerUsersHint": "OS accounts you can log in as on the device",
     "tunnelActions.shareHint": "Give other Telepy users access",
-    "tunnelActions.logsHint": "Logins, disconnects and refused attempts",
+    "tunnelActions.logsHint": "Logins, disconnects, refused attempts, and who changed what",
     "tunnelActions.leaveHint": "Remove this shared tunnel from your list",
     "tunnelActions.deleteTunnel": "Delete tunnel",
     "tunnelActions.deleteHint": "Removes the tunnel and its key for everyone",

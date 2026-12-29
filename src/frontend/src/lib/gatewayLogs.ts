@@ -32,6 +32,7 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     carrier_updated: { key: "logs.event.carrier_updated", tone: "outline", category: "change" },
     carrier_update_failed: { key: "logs.event.carrier_update_failed", tone: "warning", category: "problem" },
     service_extra_removed: { key: "logs.event.service_extra_removed", tone: "outline", category: "change" },
+    service_extra_unfinished: { key: "logs.event.service_extra_unfinished", tone: "warning", category: "problem" },
     // Telepy 在裝置上代跑重新加入（`telepy rejoin --now`）。/ Telepy running a rejoin on the device (`telepy rejoin --now`).
     rejoin_started: { key: "logs.event.rejoin_started", tone: "outline", category: "change" },
     rejoin_finished: { key: "logs.event.rejoin_finished", tone: "success", category: "change" },
@@ -152,6 +153,12 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     service_key_migrated: { key: "logs.event.service_key_migrated", tone: "success", category: "change" },
     device_key_owner_disabled: { key: "logs.event.device_key_owner_disabled", tone: "warning", category: "change" },
     device_keys: { key: "logs.event.device_keys", tone: "outline", category: "change" },
+    // 通道自己、它的登入帳號、它後面的區網主機；整條刪掉值得多看一眼。/ The tunnel itself, its login accounts, the LAN hosts behind it; all of it deleted is worth a second look.
+    tunnel_created: { key: "logs.event.tunnel_created", tone: "outline", category: "change" },
+    tunnel_changed: { key: "logs.event.tunnel_changed", tone: "outline", category: "change" },
+    tunnel_deleted: { key: "logs.event.tunnel_deleted", tone: "warning", category: "change" },
+    login_account: { key: "logs.event.login_account", tone: "outline", category: "change" },
+    lan_host: { key: "logs.event.lan_host", tone: "outline", category: "change" },
     host_key_accepted: { key: "logs.event.host_key_accepted", tone: "warning", category: "change" },
     host_key_forgotten: { key: "logs.event.host_key_forgotten", tone: "secondary", category: "change" },
     device_key_changed: { key: "logs.event.device_key_changed", tone: "warning", category: "change" },

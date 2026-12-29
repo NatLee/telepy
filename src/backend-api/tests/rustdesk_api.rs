@@ -8,7 +8,7 @@ use crate::common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -183,6 +183,31 @@ async fn rustdesk_session_is_bridged_through_the_device() {
     let msg = close["message"].as_str().unwrap();
     assert!(msg.contains("closed after") && msg.contains("(stopped,") && msg.contains("to the browser") && msg.contains("to the device"), "{msg}");
     wait::until("presence cleared", RELAY_LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "rustdesk")).await;
+    // 自己停的，關掉的那一行就說完了；管理員停了別人的，日誌說是誰停的。/ One's own is told by its closing line; when an administrator stops somebody else's, the log says who did.
+    assert!(!ev.iter().any(|e| e["event"] == "session_ended"), "{ev:?}");
+    let r = app.post(&format!("/api/reverse/server/{id}/rustdesk/start"), Some(&alice.token), json!({"username": "ubuntu", "port": rd_port})).await;
+    let stop = format!("/api/reverse/server/rustdesk/{}/stop", r.json["session_id"].as_str().unwrap());
+    assert_eq!(common::log::said_of(app, &lab.admin_token, "session_ended", Method::POST, &stop, json!({})).await, ["admin ended alice's rustdesk session on pc"]);
+    // 連著的停兩次：結束它的只有先到的那一次，所以日誌只有一行。後到的那一次，它還在收就也算停了，收完了就是沒有這個 session。
+    // One that is connected, stopped twice: only the first ended it, so the log has one line. The other is told that it stopped while it is still winding up, and that there
+    // is no such session once it is gone.
+    let connected = async || {
+        let r = app.post(&format!("/api/reverse/server/{id}/rustdesk/start"), Some(&alice.token), json!({"username": "ubuntu", "port": rd_port})).await;
+        let mut relay = open_ws(&lab, &r.json).await;
+        relay.send(Message::Binary(rendezvous_with_id(REQUEST_RELAY, "telepy").into())).await.unwrap();
+        assert!(recv(&mut relay).await.is_ok());
+        (r.json["session_id"].as_str().unwrap().to_string(), relay)
+    };
+    let (sid, _relay) = connected().await;
+    let ended = [(); 2].map(|()| app.state.rustdesk.stop(&sid, alice.id, false).unwrap().unwrap().1);
+    assert_eq!(ended, [true, false]);
+    let (sid, _relay) = connected().await;
+    let stop = format!("/api/reverse/server/rustdesk/{sid}/stop");
+    let ask = || app.post(&stop, Some(&lab.admin_token), json!({}));
+    let ((one, other), mut lines) = common::lines_of(app, async { tokio::join!(ask(), ask()) }).await;
+    assert!(matches!([one.status.min(other.status), one.status.max(other.status)], [StatusCode::OK, StatusCode::OK | StatusCode::NOT_FOUND]), "{} {}", one.text, other.text);
+    lines.retain(|(kind, _)| kind == "session_ended");
+    assert_eq!(lines, common::line("session_ended", "admin ended alice's rustdesk session on pc"));
 }
 
 #[tokio::test]
@@ -247,7 +272,7 @@ async fn rustdesk_start_with_a_saved_password() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["password"], "rd-secret", "the saved password is handed to the browser");
     let sid = r.json["session_id"].as_str().unwrap().to_string();
-    assert!(app.state.rustdesk.get(&sid).unwrap().describe().contains("with saved login 'office box'"));
+    assert!(app.state.rustdesk.get(&sid).unwrap().describe().contains("with saved login \"office box\""));
     let r = app.get("/api/credentials", Some(&alice.token)).await;
     assert!(r.json.as_array().unwrap().iter().any(|c| c["id"] == saved && !c["last_used_at"].is_null()), "{}", r.text);
 
@@ -441,7 +466,7 @@ async fn rustdesk_file_operations_are_relayed_and_audited() {
     let deletes = of("rustdesk_file_delete");
     assert_eq!(deletes, vec![
         format!("RustDesk deleted folder /home/ubuntu/photos (2 files) by alice (session {short})"),
-        format!("RustDesk could not delete file /root/denied.txt: Permission denied (os error 13) by alice (session {short})"),
+        format!("RustDesk could not delete file /root/denied.txt: \"Permission denied (os error 13)\" by alice (session {short})"),
     ], "{ev:?}");
     assert_eq!(of("rustdesk_file_rename"), vec![format!("RustDesk renamed /home/ubuntu/notes.txt to ../shared/notes.txt by alice (session {short})")]);
     assert!(ev.iter().all(|e| !e["message"].as_str().unwrap_or("").contains("/home/ubuntu/new")), "creating a folder is not an audit event");

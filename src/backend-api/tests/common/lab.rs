@@ -466,6 +466,12 @@ impl Machine {
     pub fn set_drops(&self, users: &[&str]) {
         std::fs::write(self.home.join(DROPS_FILE), users.join("\n")).unwrap();
     }
+    /// 同上，寫成裝置自己跑的一道指令：跑到它，這個帳號的連線才開始斷。放進測試的假 crontab，就是「拆到一半網路斷了」。
+    /// The same as a command for the device itself: this account's connections begin to drop when it runs. In a test's stub crontab it is
+    /// a network that goes half way through a removal.
+    pub fn drops_command(&self, user: &str) -> String {
+        format!("echo {user} > '{}'", self.home.join(DROPS_FILE).display())
+    }
     pub fn set_windows_admins(&self, names: &[&str]) {
         std::fs::write(self.home.join(WINDOWS_ADMINS_FILE), names.join("\n")).unwrap();
     }

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use super::answers::coded;
 use super::lines::Line;
 use super::world::World;
-use super::Ask;
+use super::{Actor, Ask, Doer};
 use crate::api::machine_tokens;
 use crate::db;
 use crate::db::api_tokens::ApiToken;
@@ -67,11 +67,11 @@ pub(super) fn cannot_keep(ending: &[Ending]) -> Option<ApiError> {
 
 /// 留下該留的。要在寫之前：寫完到留下之間，別處的清理可能就把它們撤銷了。
 /// Keeps the ones to keep. Before the write: between it and this, a clean-up elsewhere could revoke them.
-pub(super) async fn keep(state: &AppState, ending: &[Ending]) -> ApiResult<()> {
+pub(super) async fn keep(state: &AppState, by: &Actor, ending: &[Ending]) -> ApiResult<()> {
     for e in ending.iter().filter(|e| e.to_keep) {
         let Some(keeper) = e.keeper else { continue };
         if let Some(keeper) = db::users::by_id(&state.db, keeper).await? {
-            machine_tokens::adopt(state, &e.tunnel, &e.token, &e.made_by, &keeper).await?;
+            machine_tokens::adopt(state, &e.tunnel, &e.token, &e.made_by, &Doer(keeper, by.clone())).await?;
         }
     }
     Ok(())

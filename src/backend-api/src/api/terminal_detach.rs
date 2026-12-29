@@ -7,10 +7,11 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{mfa, notify, AppJson};
-use crate::auth::AuthUser;
+use super::{mfa, notify, tunnel_log, AppJson};
+use crate::access_change::Doer;
 use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::permissions;
@@ -22,7 +23,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 }
 
 #[utoipa::path(put, path = "/api/reverse/server/{id}/terminal-detach", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::TerminalDetachPolicy, responses((status = 200, body = super::schemas::TerminalDetachPolicy), (status = 400, description = "{policy: [msg]}", body = super::schemas::ErrorBody), (status = 403, description = "Needs owner / ADMIN, or reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_policy(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_policy(State(state): State<AppState>, Doer(user, by): Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let nf = || ApiError::not_found("Tunnel not found");
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(nf)?;
     let eff = permissions::effective_for(&state.db, user.id, &t).await?.ok_or_else(nf)?;
@@ -41,20 +42,11 @@ async fn set_policy(State(state): State<AppState>, AuthUser(user): AuthUser, hea
     if policy == Policy::User {
         mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     }
-    db::tunnels::set_terminal_detach_policy(&state.db, t.id, policy.as_str()).await?;
+    let t = tunnel_log::set(&state, &by, id, async |conn: &mut SqliteConnection| db::tunnels::set_terminal_detach_policy(conn, id, policy.as_str()).await).await?.ok_or_else(nf)?;
     // 改成 never：這條隧道上斷線保留中的 shell 立刻結束。/ Now `never`: detached shells on this tunnel end at once.
     if policy == Policy::Never {
         crate::access_recheck::kick(&state, Some(t.id), None);
     }
-    let t = db::tunnels::by_id(&state.db, t.id).await?.unwrap_or(t);
     notify::tunnel_updated(&state, &t).await?;
-    let what = match policy {
-        Policy::Never => "web terminal shells now end as soon as the browser drops",
-        Policy::User => "web terminal shells are kept after a drop for each person's chosen time",
-    };
-    state
-        .gateway
-        .event("terminal_detach_setting", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("{} changed tunnel {}: {what}", user.username, t.host_friendly_name))
-        .await;
     Ok(Json(json!({ "policy": policy.as_str() })))
 }

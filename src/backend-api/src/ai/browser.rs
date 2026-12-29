@@ -17,13 +17,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::{audit, clamp_request, expiry, CloseReason, Limits};
+use crate::access_change::Actor;
 use crate::auth::mcp::McpPrincipal;
 use crate::db;
 use crate::permissions::{self, Permission};
 use crate::presence::{Entry, Kind, PresenceGuard};
 use crate::session_audit::{ConsoleKind, ConsoleSession};
 use crate::state::AppState;
-use crate::util::{db_time, now_db};
+use crate::util::{bare_or_quoted, db_time, now_db};
 
 /// 一個 CDP 動作最多等多久（session-manager 那邊也有同樣的上限）。/ How long one CDP action may take.
 pub const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -175,7 +176,7 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenBrowserRequest) -
         .map_err(|e| format!("Cannot start a remote browser through '{}': {e}", tunnel.host_friendly_name))?;
     let rb_session_id = started.get("session_id").and_then(Value::as_str).unwrap_or_default().to_string();
     let now = Instant::now();
-    let what = format!("Remote browser by MCP app \"{}\" ({}) as {username}@{}", p.client_name, p.user.username, tunnel.host_friendly_name);
+    let what = format!("Remote browser by {} as {}@{}", Actor::delegated(p), bare_or_quoted(&username), tunnel.host_friendly_name);
     let console = ConsoleSession::open(state, ConsoleKind::Browser, tunnel.id, what).await;
     crate::session_audit::webhook_started(state, tunnel.id, p.user.id, &p.user.username, "browser", Some(&username)).await;
     let browser = Arc::new(AiBrowser {
@@ -387,15 +388,11 @@ pub async fn recheck(state: &AppState, in_scope: &impl Fn(i64, i64) -> bool) -> 
     n
 }
 
+/// 一起關，同 `super::close_where`。/ All at once, as `super::close_where`.
 pub async fn close_where(state: &AppState, pick: impl Fn(&AiBrowser) -> bool, reason: CloseReason) -> usize {
     let ids: Vec<String> = state.ai.browsers.list().iter().filter(|b| pick(b)).map(|b| b.id.clone()).collect();
-    let mut n: usize = 0;
-    for id in ids {
-        if close(state, &id, reason, None).await.is_some() {
-            n = n.saturating_add(1);
-        }
-    }
-    n
+    let closing = ids.iter().map(|id| async move { close(state, id, reason, None).await.is_some() });
+    futures::future::join_all(closing).await.into_iter().filter(|closed| *closed).count()
 }
 
 /// 跟 AI SSH session 同一組通知（`AI-SESSION-OPENED` / `-CLOSED`），多一個 `kind: "browser"`；webhook 同樣沿用。

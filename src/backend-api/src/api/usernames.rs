@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use super::notify;
 use super::serialize::username_json;
-use super::AppJson;
-use crate::access_change::{self, Acting, Actor, Ask, Asked, Change, Stopped, Unfit};
+use super::{tunnel_log, AppJson};
+use crate::access_change::{self, Acting, Actor, Ask, Asked, Change, Doer, Stopped, Unfit};
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::{Tunnel, Username}};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
@@ -46,7 +46,8 @@ async fn visible_username(state: &AppState, user_id: i64, id: i64) -> ApiResult<
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/usernames", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::UsernameWrite, responses((status = 201, body = super::schemas::Username), (status = 400, description = "Validation error or duplicate ([message] or {field: [message]})", body = Object), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody)))]
-async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create(State(state): State<AppState>, Doer(user, by): Doer, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let mut change = state.gateway.event_log().change().await?;
     // serializer 驗證：reverse_server 必填且存在、username 必填非空。
     let mut errors = serde_json::Map::new();
     let tunnel_id = json_i64(&body, "reverse_server");
@@ -89,7 +90,9 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     if db::tunnels::username_taken(&state.db, tunnel.id, &username, None).await? {
         return Err(duplicate(&username));
     }
-    let u = db::tunnels::username_create(&state.db, user.id, tunnel.id, &username).await.map_err(|e| if is_unique_violation(&e) { duplicate(&username) } else { ApiError::from(e) })?;
+    let u = db::tunnels::username_added(change.conn(), user.id, tunnel.id, &username).await.map_err(|e| if is_unique_violation(&e) { duplicate(&username) } else { ApiError::from(e) })?;
+    change.tell("login_account", Some(tunnel.id), &tunnel_log::account_added(&by, &tunnel.host_friendly_name, &u.username)).await?;
+    change.commit().await?;
     notify::tunnel_users(&state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await?;
     state.device_keys.kick(tunnel.id);
     Ok((StatusCode::CREATED, Json(username_json(&u, state.config.tz_offset_minutes))))

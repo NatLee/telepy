@@ -3,9 +3,12 @@
 //! LAN hosts behind a tunnel (the jump-host table): scanned and manual entries; scans upsert without
 //! overwriting the user's label, username or SSH port.
 
-use sqlx::FromRow;
+use std::collections::BTreeSet;
+
+use sqlx::{FromRow, SqliteConnection, SqliteExecutor};
 
 use super::Db;
+use crate::lan::parse_cidr;
 use crate::util::now_db;
 
 #[derive(Debug, Clone, FromRow)]
@@ -111,10 +114,14 @@ pub async fn hosts_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<LanHo
 }
 
 pub async fn host_by_id(db: &Db, id: i64) -> sqlx::Result<Option<LanHost>> {
-    sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&db.read).await
+    host_on(&db.read, id).await
 }
 
-pub async fn create_manual(db: &Db, tunnel_id: i64, address: &str, label: Option<&str>, username: Option<&str>, ssh_port: i64) -> sqlx::Result<LanHost> {
+async fn host_on(reader: impl SqliteExecutor<'_>, id: i64) -> sqlx::Result<Option<LanHost>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(reader).await
+}
+
+pub async fn create_manual(conn: &mut SqliteConnection, tunnel_id: i64, address: &str, label: Option<&str>, username: Option<&str>, ssh_port: i64) -> sqlx::Result<LanHost> {
     let now = now_db();
     let id = sqlx::query(&format!(
         "INSERT INTO {T} (tunnel_id, address, open_ports, label, username, ssh_port, source, created_at, updated_at) VALUES (?, ?, '[]', ?, ?, ?, 'manual', ?, ?)"
@@ -126,10 +133,10 @@ pub async fn create_manual(db: &Db, tunnel_id: i64, address: &str, label: Option
     .bind(ssh_port)
     .bind(&now)
     .bind(&now)
-    .execute(&db.write)
+    .execute(&mut *conn)
     .await?
     .last_insert_rowid();
-    host_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    host_on(conn, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub struct HostPatch<'a> {
@@ -141,34 +148,33 @@ pub struct HostPatch<'a> {
     pub labels: Option<&'a str>,
 }
 
-pub async fn update(db: &Db, id: i64, p: HostPatch<'_>) -> sqlx::Result<()> {
-    let mut tx = db.begin_write().await?;
+/// 改完的樣子。寫在呼叫的人開的寫入交易裡，新增和刪除也是。/ What it is afterwards. Written in the write transaction of the caller, as adding and removing one are.
+pub async fn update(conn: &mut SqliteConnection, id: i64, p: HostPatch<'_>) -> sqlx::Result<LanHost> {
     if let Some(v) = p.label {
-        sqlx::query(&format!("UPDATE {T} SET label = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {T} SET label = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *conn).await?;
     }
     if let Some(v) = p.username {
-        sqlx::query(&format!("UPDATE {T} SET username = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {T} SET username = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *conn).await?;
     }
     if let Some(v) = p.ssh_port {
-        sqlx::query(&format!("UPDATE {T} SET ssh_port = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {T} SET ssh_port = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *conn).await?;
     }
     if let Some(v) = p.notes {
-        sqlx::query(&format!("UPDATE {T} SET notes = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {T} SET notes = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *conn).await?;
     }
     if let Some(v) = p.labels {
-        sqlx::query(&format!("UPDATE {T} SET labels = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {T} SET labels = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *conn).await?;
     }
-    sqlx::query(&format!("UPDATE {T} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
-    tx.commit().await
+    sqlx::query(&format!("UPDATE {T} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *conn).await?;
+    host_on(conn, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.begin_write().await?;
+pub async fn delete(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<()> {
     // 存給這台主機的登入一起刪。/ Saved logins for this host go too.
-    sqlx::query("DELETE FROM telepy_credential WHERE lan_host_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_lan_watch WHERE host_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
-    tx.commit().await
+    sqlx::query("DELETE FROM telepy_credential WHERE lan_host_id = ?").bind(id).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM telepy_lan_watch WHERE host_id = ?").bind(id).execute(&mut *conn).await?;
+    sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(conn).await?;
+    Ok(())
 }
 
 /// 合併一次掃描的結果：新的插入（source = scan），已知的更新「看到的」欄位（名稱 / MAC / port / banner / 服務 / last_seen），
@@ -283,6 +289,17 @@ impl LanSchedule {
     pub fn port_list(&self) -> Option<Vec<i64>> {
         self.ports.as_deref().and_then(|s| serde_json::from_str(s).ok())
     }
+
+    /// 要看哪些 port，照掃描讀它的方式：順序、寫了兩次都不算。/ The ports to look at, the way a scan reads them: neither their order nor one written twice counts.
+    pub fn ports_asked(&self) -> Option<BTreeSet<i64>> {
+        self.port_list().map(|ports| ports.into_iter().collect())
+    }
+
+    /// 要看哪些網段，同上；寫成網段裡的哪個位址也不算。/ The subnets to look at, likewise; nor does which address of one was written.
+    pub fn subnets_asked(&self) -> Option<BTreeSet<String>> {
+        let network = |written: &String| parse_cidr(written).map_or_else(|_| written.clone(), |n| n.cidr());
+        self.subnet_list().map(|list| list.iter().map(network).collect())
+    }
 }
 
 const SCHED: &str = "tunnel_id, user_id, every_secs, username, subnets, ports, identify, next_at, last_at, last_error, created_at, updated_at";
@@ -296,8 +313,8 @@ pub async fn due_schedules(db: &Db, now: &str) -> sqlx::Result<Vec<LanSchedule>>
     sqlx::query_as(&format!("SELECT {SCHED} FROM telepy_lan_schedule WHERE next_at <= ? ORDER BY next_at")).bind(now).fetch_all(&db.read).await
 }
 
-/// 新增或整組換掉（`last_at` / `last_error` 留著）。/ Insert or replace the settings (last run kept).
-pub async fn save_schedule(db: &Db, s: &LanSchedule) -> sqlx::Result<()> {
+/// 新增或整組換掉（`last_at` / `last_error` 留著），在呼叫的人開的寫入交易裡。/ Insert or replace the settings (last run kept), in the write transaction of the caller.
+pub async fn save_schedule(conn: &mut SqliteConnection, s: &LanSchedule) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO telepy_lan_schedule (tunnel_id, user_id, every_secs, username, subnets, ports, identify, next_at, last_at, last_error, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?) \
@@ -314,25 +331,37 @@ pub async fn save_schedule(db: &Db, s: &LanSchedule) -> sqlx::Result<()> {
     .bind(&s.next_at)
     .bind(&s.created_at)
     .bind(&s.updated_at)
-    .execute(&db.write)
+    .execute(conn)
     .await?;
     Ok(())
 }
 
+/// 還是讀到的那一個（之後有人重新設定過的不是）。排程器動的只有它讀到的，人剛設好的那個不歸它。
+/// Still the one that was read (not so once somebody set it anew). The scheduler touches only what it read: one a person has just set isn't its.
+const THIS_ONE: &str = "tunnel_id = ? AND user_id = ? AND updated_at = ?";
+
 /// 跑完一次：下次時間、結果。/ After a run: the next time and how it went.
-pub async fn schedule_ran(db: &Db, tunnel_id: i64, at: &str, next_at: &str, error: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query("UPDATE telepy_lan_schedule SET last_at = ?, next_at = ?, last_error = ? WHERE tunnel_id = ?").bind(at).bind(next_at).bind(error).bind(tunnel_id).execute(&db.write).await?;
+pub async fn schedule_ran(db: &Db, s: &LanSchedule, at: &str, next_at: &str, error: Option<&str>) -> sqlx::Result<()> {
+    let sql = format!("UPDATE telepy_lan_schedule SET last_at = ?, next_at = ?, last_error = ? WHERE {THIS_ONE}");
+    sqlx::query(&sql).bind(at).bind(next_at).bind(error).bind(s.tunnel_id).bind(s.user_id).bind(&s.updated_at).execute(&db.write).await?;
     Ok(())
 }
 
 /// 只把下次往後挪（裝置離線、有別的掃描在跑）。/ Only move the next run (device offline, another scan running).
-pub async fn postpone_schedule(db: &Db, tunnel_id: i64, next_at: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE telepy_lan_schedule SET next_at = ? WHERE tunnel_id = ?").bind(next_at).bind(tunnel_id).execute(&db.write).await?;
+pub async fn postpone_schedule(db: &Db, s: &LanSchedule, next_at: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE telepy_lan_schedule SET next_at = ? WHERE {THIS_ONE}")).bind(next_at).bind(s.tunnel_id).bind(s.user_id).bind(&s.updated_at).execute(&db.write).await?;
     Ok(())
 }
 
-pub async fn delete_schedule(db: &Db, tunnel_id: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query("DELETE FROM telepy_lan_schedule WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?.rows_affected() > 0)
+/// 刪掉讀到的那一個，在呼叫的人開的寫入交易裡；已經不是它了 = false。/ Deletes the one that was read, in the write transaction of the caller; false when it is another by now.
+pub async fn drop_schedule(conn: &mut SqliteConnection, s: &LanSchedule) -> sqlx::Result<bool> {
+    let r = sqlx::query(&format!("DELETE FROM telepy_lan_schedule WHERE {THIS_ONE}")).bind(s.tunnel_id).bind(s.user_id).bind(&s.updated_at).execute(conn).await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// 刪掉通道的排程，不管是哪一個；同上。/ Deletes a tunnel's schedule, whichever it is; likewise.
+pub async fn delete_schedule(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query("DELETE FROM telepy_lan_schedule WHERE tunnel_id = ?").bind(tunnel_id).execute(conn).await?.rows_affected() > 0)
 }
 
 // ── 注意的主機 / Watched hosts ─────────────────────────────────────────────

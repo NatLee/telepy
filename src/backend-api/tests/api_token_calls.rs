@@ -35,6 +35,29 @@ async fn calls(app: &TestApp, web: &str, query: &str) -> Vec<Value> {
     r.json["calls"].as_array().unwrap().clone()
 }
 
+/// 一把 token、一個登入第一次用，記下「最後使用」還在等著寫的時候，要它的人就走了：呼叫紀錄裡一樣有這一次。
+/// The first use of a token or of a sign-in, and whoever asked goes away while that use is still waiting to be noted: the call is on record all the same.
+#[tokio::test]
+async fn a_credentials_first_call_nobody_waits_for_is_on_record() {
+    let app = common::spawn().await;
+    let (_, bob) = app.admin_and_user("nat", "bob").await;
+    let nas = tunnel(&app, &bob, "nas", 42001).await;
+    let (ci, _) = token(&app, &bob, json!({"name": "ci", "scopes": ["ssh:files"], "confirm": ["ssh:files"], "expires_at": in_days(30)})).await;
+    let (notes, _) = common::mcp::oauth_token(&app, &bob, "ssh:files", Value::Null).await;
+    // 剛接上的就算剛用過，不會再記一次：換成很久沒用的。/ One just connected counts as just used and is not noted again: this one wasn't used for long.
+    sqlx::query("UPDATE telepy_oauth_grant SET last_used_at = '2026-01-01 00:00:00.000000'").execute(&app.state.db.write).await.unwrap();
+    let files = format!("/api/reverse/server/{nas}/lan/hosts/1/files");
+    for credential in [&ci, &notes] {
+        let writer = app.state.db.write.acquire().await.unwrap();
+        let asked = app.post(&files, Some(credential), json!({}));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), asked).await.is_err(), "it waits for its turn to write");
+        drop(writer);
+    }
+    let told: Vec<Value> = calls(&app, &bob, "").await.into_iter().map(|c| json!([c["client_name"], c["route"], c["status"]])).collect();
+    let once = |by: &str| json!([by, "/api/reverse/server/{id}/lan/hosts/{host_id}/files", 499]);
+    assert_eq!(told, [once("Test Agent"), once("API token \"ci\"")]);
+}
+
 #[tokio::test]
 async fn token_calls_are_logged_and_scoped() {
     let app = common::spawn().await;

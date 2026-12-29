@@ -128,14 +128,6 @@ pub async fn verified(state: &AppState, tunnel_id: i64, username: &str) {
     }
 }
 
-/// 隧道刪除：金鑰列與快取都丟掉。/ Tunnel deleted: drop the row and the cache.
-pub async fn forget(state: &AppState, tunnel_id: i64) {
-    if let Err(e) = db::tunnel_keys::delete(&state.db, tunnel_id).await {
-        tracing::warn!(tunnel_id, error = %e, "cannot delete the tunnel's service key");
-    }
-    state.tunnel_keys.forget(tunnel_id);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

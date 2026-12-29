@@ -281,6 +281,8 @@ const FAILURE_KEY: Record<string, TranslationKey> = {
     switch_failed: "deviceInstall.fail.switch_failed",
     old_left: "deviceInstall.fail.old_left",
     old_came_back: "deviceInstall.fail.old_came_back",
+    extra_left: "deviceInstall.fail.extra_left",
+    extra_came_back: "deviceInstall.fail.extra_came_back",
     device_offline: "deviceInstall.fail.device_offline",
     connection_lost: "deviceInstall.fail.connection_lost",
     no_carrier: "deviceInstall.fail.no_carrier",

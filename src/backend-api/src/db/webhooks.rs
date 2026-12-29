@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -177,10 +177,10 @@ pub async fn set_tunnels(db: &Db, webhook_id: i64, tunnel_ids: &[i64]) -> sqlx::
     tx.commit().await
 }
 
-/// 隧道刪了：從每個 webhook 的限定清單拿掉。/ A deleted tunnel leaves every webhook's list.
-pub async fn forget_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?;
-    sqlx::query("DELETE FROM telepy_webhook_optout WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?;
+/// 隧道刪了：從每個 webhook 的限定清單拿掉，在刪它的那個交易裡。/ A deleted tunnel leaves every webhook's list, in the transaction that deletes it.
+pub async fn forget_tunnel(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE tunnel_id = ?").bind(tunnel_id).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM telepy_webhook_optout WHERE tunnel_id = ?").bind(tunnel_id).execute(conn).await?;
     Ok(())
 }
 

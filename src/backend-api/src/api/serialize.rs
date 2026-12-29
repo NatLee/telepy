@@ -116,7 +116,7 @@ pub fn presence_json(entries: &[Entry], details: bool, geo: &GeoIp) -> Value {
                     "ip": e.ip,
                     "geo": geo.json(e.ip.as_deref()),
                     "since": db_to_iso_utc_z(&e.since),
-                    "client": e.client,
+                    "client": e.shown_with(),
                     "detached": detached_json(e),
                 })
             })

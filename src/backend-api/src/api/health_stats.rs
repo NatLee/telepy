@@ -31,13 +31,11 @@ pub const HOURS: u16 = 24;
 /// 目錄走訪最多看幾個項目（檔案 + 資料夾），超過就停、回報已算到的。/ Directory walks stop after this many entries.
 pub const WALK_CAP: usize = 20_000;
 
-/// 算成「有問題」的閘道事件種類 = Logs 頁「需要注意」那一類（前端 `lib/gatewayLogs.ts` 的 `problem`）：
-/// 被拒的連線 / forward / direct-tcpip / PROXY header、沒列為來源的 PROXY header、金鑰認證失敗、未知帳號、過期金鑰、主機金鑰不符、
-/// 別的帳號宣稱這台機器、裝置警示、降級、需要再次驗證、被擋下的指令。
-/// Gateway event kinds counted as problems = the Logs page's "needs attention" category (`problem` in
-/// `lib/gatewayLogs.ts`): refused connections / forwards / direct-tcpip / PROXY headers, PROXY headers from unlisted sources, failed public keys,
-/// unknown users, expired keys, host-key mismatches, claims on someone else's machine, device warnings,
-/// degraded tunnels, step-up required and blocked commands.
+/// 算成「有問題」的閘道事件種類 = Logs 頁「需要注意」那一類（前端 `lib/gatewayLogs.ts` 的 `problem`；兩邊一不一樣由
+/// `gatewayLogs.test.ts` 比對）：被拒或認證失敗的連線、被擋下的、裝置與通道的警示，和做了卻沒做完的（更新、改名、重新加入）。
+/// Gateway event kinds counted as problems = the Logs page's "needs attention" category (`problem` in `lib/gatewayLogs.ts`;
+/// `gatewayLogs.test.ts` compares the two): connections refused or not authenticated, what was blocked, warnings about a
+/// device or a tunnel, and what was begun and not finished (an update, a removal, a rejoin).
 pub const PROBLEM_KINDS: &[&str] = &[
     "refused_forward",
     "refused_direct",
@@ -53,6 +51,12 @@ pub const PROBLEM_KINDS: &[&str] = &[
     "degraded",
     "step_up_required",
     "command_blocked",
+    "sign_in_reused",
+    "rejoin_failed",
+    "service_extra_unfinished",
+    "carrier_update_failed",
+    "carriers_update_failed",
+    "datasets_update_failed",
 ];
 
 /// 每種在線 session，固定順序（JSON 裡每種都有，沒有就是 0）。/ Every presence kind, in a fixed order.
