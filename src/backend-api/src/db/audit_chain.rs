@@ -132,6 +132,33 @@ pub struct AuditChains {
     /// The latest full verification and when it ran (the background loop verifies after every checkpoint; the
     /// Server health page reuses it instead of walking every chain on each visit).
     verified: RwLock<Option<Verified>>,
+    /// 正等著忙碌的資料庫的每一列，各自從什麼時候等起（[`writing`]）。/ Each row that waits for a busy database now, with the moment it began to ([`writing`]).
+    waiting: std::sync::Mutex<Vec<Began>>,
+}
+
+/// 一列開始等的那一刻：算等了多久用的，和牆上的時間（哪一次等待，給確認用）。/ The moment a row began to wait: for how long it has, and by the clock (which wait this is, for an acknowledgement).
+type Began = (std::time::Instant, i64);
+
+/// 等著寫的一列；丟掉 = 不等了（寫進去了，或呼叫的人走了）。/ A row waiting to be written; dropped = no longer waiting (written, or its caller left).
+struct Waits<'a>(&'a AuditChains, Began);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        let mut waiting = self.0.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mine) = waiting.iter().position(|began| *began == self.1) {
+            waiting.swap_remove(mine);
+        }
+    }
+}
+
+/// 現在等著的那幾列。/ The rows that wait now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptWaiting {
+    pub rows: usize,
+    /// 等最久的那一列等了多久。/ For how long the one that has waited longest has.
+    pub long: Duration,
+    /// 它從什麼時候等起（unix 秒）：同一次等待是同一個數字。/ Since when it has (unix seconds): one and the same wait is one and the same number.
+    pub since: i64,
 }
 
 /// 一次完整驗證的結果。/ One full verification's result.
@@ -157,6 +184,18 @@ impl AuditChains {
             *g = None;
         }
     }
+    fn waits(&self, began: Began) -> Waits<'_> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).push(began);
+        Waits(self, began)
+    }
+    /// 現在有幾列等著忙碌的資料庫，等最久的等了多久；None = 沒有。它們都還在這個程序的記憶體裡：伺服器這時候停下來，就沒了。
+    /// How many rows wait for a busy database now, and for how long the one that has waited longest has; None = none. They are in
+    /// this process's memory only: were the server to stop now, they would be gone.
+    pub fn waiting(&self) -> Option<KeptWaiting> {
+        let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let (began, since) = waiting.iter().min_by_key(|(began, _)| *began)?;
+        Some(KeptWaiting { rows: waiting.len(), long: began.elapsed(), since: *since })
+    }
     pub fn set_anchors_file(&self, path: PathBuf) {
         if let Ok(mut g) = self.anchors_file.write() {
             *g = Some(path);
@@ -180,15 +219,30 @@ fn now_rfc3339() -> String {
 /// be linked to it, and the chain would never verify again. Nor may the look come before the lock: a row slipping in between
 /// would be missed.
 async fn writing(db: &Db) -> sqlx::Result<Transaction<'static, Sqlite>> {
+    writing_for(db, false).await
+}
+
+/// 同 [`writing`]；`a_row` = 等著的是一列新的紀錄（不是修剪、checkpoint、重新封存）：只有那種算在「等著的幾列」裡。
+/// As [`writing`]; `a_row` = what waits is a new row (not a pruning, a checkpoint or a re-seal): only those count among the rows kept waiting.
+async fn writing_for(db: &Db, a_row: bool) -> sqlx::Result<Transaction<'static, Sqlite>> {
     // 等不到就再等：連線池等 30 秒、SQLite 等 20 秒就放棄，重新封存一張很長的表可能更久，要記的那一列不能因此不見。
     // Wait again when it takes too long: the pool gives up after 30 seconds and SQLite after 20, and re-sealing a long table can
     // take longer. The row to be recorded must not be lost for it.
-    let mut told = false;
+    // 等著的那一列算在 `AuditChains::waiting`，伺服器狀態頁看得到：等多久都不放棄，所以要有人看得到它在等。
+    // A row that waits is counted in `AuditChains::waiting`, which the Server health page shows: it never gives up, so somebody
+    // has to be able to see it waiting.
+    // 從開始等的那一刻算起，不是從第一次聽到「忙」算起：那已經是二三十秒之後了。/ Counted from the moment the wait began, not from the first
+    // "busy" it heard: that comes twenty or thirty seconds later.
+    let began = (std::time::Instant::now(), chrono::Utc::now().timestamp());
+    let (mut told, mut waits) = (false, None);
     loop {
         match db.begin_write().await {
             Err(e) if busy(&e) => {
                 if !std::mem::replace(&mut told, true) {
                     tracing::warn!(error = %e, "audit chain: the database is busy; still waiting for it");
+                }
+                if a_row && waits.is_none() {
+                    waits = Some(db.audit.waits(began));
                 }
             }
             done => return done,
@@ -238,7 +292,7 @@ pub async fn keep_newest(db: &Db, table: Table, newest: i64, keep: i64) -> sqlx:
 /// 寫入一列並接上鏈（同一個 transaction 裡算好 prev_hash / hash）。回傳新列 id。
 /// Insert one row and chain it (prev_hash / hash stored in the same transaction). Returns the new id.
 pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Result<i64> {
-    let mut tx = writing(db).await?;
+    let mut tx = writing_for(db, true).await?;
     let id = append_on(&mut tx, table, values).await?;
     tx.commit().await?;
     Ok(id)
@@ -1382,17 +1436,39 @@ mod tests {
             let server = server.clone();
             tokio::spawn(async move { append(&server, Table::Gateway, &[("at", Field::text(now_db())), ("event", Field::text("x")), ("message", Field::text("late"))]).await })
         };
+        // 等到它真的碰過一次忙碌的資料庫才放手（不是睡一下再猜），那時它也算在「等著的」裡，伺服器狀態頁靠這個數字說話。
+        // Let go only once it has really met the busy database (a sleep would only guess); by then it also counts among those
+        // waiting, the number the Server health page tells.
+        let wait = async |rows: usize| {
+            let end = tokio::time::Instant::now() + Duration::from_secs(30);
+            while server.audit.waiting().map(|kept| kept.rows) != Some(rows) {
+                assert!(tokio::time::Instant::now() < end, "{rows} rows never met the busy database: {:?}", server.audit.waiting());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
         let taken = server.write.acquire().await.unwrap();
         let waiting = row();
-        tokio::time::sleep(Duration::from_millis(1300)).await;
+        wait(1).await;
+        // 修剪也在等，但它不是一列新的紀錄，不算在裡面。/ A pruning waits as well, and is no new row: it does not count.
+        let pruning = tokio::spawn({
+            let server = server.clone();
+            async move { prune_through(&server, Table::Gateway, 0).await }
+        });
+        // 沒有東西會說「修剪也碰到忙碌了」（它正是不算的那個），所以這裡只能等：連線池一秒放棄一次，等它放棄過兩次。
+        // Nothing says "the pruning has met the busy database too" (it is the very thing that is not counted), so this can only
+        // wait: the pool gives up once a second, and it is given time to give up twice.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(server.audit.waiting().map(|kept| kept.rows), Some(1));
         drop(taken);
-        assert_eq!(waiting.await.unwrap().unwrap(), 1, "the connection was taken");
+        assert_eq!((waiting.await.unwrap().unwrap(), pruning.await.unwrap().unwrap(), server.audit.waiting()), (1, 0, None), "the connection was taken");
         let mut elsewhere = command.write.begin().await.unwrap();
         sqlx::query("DELETE FROM telepy_audit_anchor").execute(&mut *elsewhere).await.unwrap();
-        let waiting = row();
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let (waiting, too) = (row(), row());
+        wait(2).await;
         elsewhere.rollback().await.unwrap();
-        assert_eq!(waiting.await.unwrap().unwrap(), 2, "another process held the lock");
+        let mut ids = [waiting.await.unwrap().unwrap(), too.await.unwrap().unwrap()];
+        ids.sort_unstable();
+        assert_eq!((ids, server.audit.waiting()), ([2, 3], None), "another process held the lock");
     }
 
     /// 別的程序寫到一半時，checkpoint 等它寫完才看鏈頭：先看了再等的話，記到檔案裡的是舊的鏈頭；對方那時要是在重新封存，

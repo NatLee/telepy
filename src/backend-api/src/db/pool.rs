@@ -102,10 +102,13 @@ pub(super) async fn begin_write_on(writer: &mut SqliteConnection) -> sqlx::Resul
 }
 
 /// 這一句什麼都不改，但 SQLite 要拿到寫入鎖才執行它。不用 `begin_with("BEGIN IMMEDIATE")`：sqlx 0.8 在交易開始之後還要再等一步，
-/// 在那一步被丟掉（請求的人走了）的話，沒有人收回那個交易，唯一的寫入連線從此就卡在裡面。
+/// 在那一步被丟掉（請求的人走了）的話，沒有人收回那個交易，唯一的寫入連線從此就卡在裡面。這是讀 sqlx-sqlite 0.8.6 得到的
+/// （`TransactionManager::begin` 在 worker 回覆之後還要等 `conn.lock_handle()`）：升級 sqlx 時，先重讀那個函式再決定要不要改這裡。
 /// This changes nothing, but SQLite takes the write lock to run it. Not `begin_with("BEGIN IMMEDIATE")`: once the transaction
 /// has begun sqlx 0.8 waits for one more step, and dropped there (the caller left) nobody ends that transaction: the only
-/// write connection would stay inside it for good.
+/// write connection would stay inside it for good. Read in sqlx-sqlite 0.8.6 (`TransactionManager::begin` awaits
+/// `conn.lock_handle()` after the worker has answered, and the worker rolls back only a begin nobody waited for the answer of):
+/// when sqlx is upgraded, read that function again before changing this.
 async fn take_write_lock(conn: &mut SqliteConnection) -> sqlx::Result<()> {
     sqlx::query("UPDATE telepy_audit_anchor SET id = id WHERE FALSE").execute(conn).await?;
     Ok(())
