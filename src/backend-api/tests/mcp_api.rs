@@ -24,8 +24,9 @@ use tokio::process::Command;
 use common::lab::{free_port, Lab, MachineOpts};
 use common::mcp::{call, mcp_raw, oauth_token, oauth_token_picking};
 use common::wait::{self, LIMIT};
-use common::TestApp;
+use common::{line, lines_of, share, TestApp};
 use telepy_server::db;
+use telepy_server::permissions::Permission;
 
 const SFTP_SERVERS: [&str; 3] = ["/usr/libexec/sftp-server", "/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server"];
 
@@ -237,8 +238,10 @@ async fn start_kasm(log: KasmLog) -> u16 {
     use axum::routing::{delete, post};
     use axum::Json;
     async fn create(State(log): State<KasmLog>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
-        log.lock().unwrap().push(json!({"op": "create", "proxy": body["proxy"], "clipboard": body["clipboard"]}));
-        (StatusCode::CREATED, Json(json!({"session_id": "kasm-1", "ws_port": 18443})))
+        let mut log = log.lock().unwrap();
+        log.push(json!({"op": "create", "proxy": body["proxy"], "clipboard": body["clipboard"]}));
+        let nth = log.iter().filter(|e| e["op"] == "create").count();
+        (StatusCode::CREATED, Json(json!({"session_id": format!("kasm-{nth}"), "ws_port": 18443})))
     }
     async fn cdp(State(log): State<KasmLog>, UrlPath(sid): UrlPath<String>, Json(a): Json<Value>) -> (StatusCode, Json<Value>) {
         log.lock().unwrap().push(json!({"op": "cdp", "session": sid, "action": a.clone()}));
@@ -255,6 +258,10 @@ async fn start_kasm(log: KasmLog) -> u16 {
     }
     async fn stop(State(log): State<KasmLog>, UrlPath(sid): UrlPath<String>) -> Json<Value> {
         log.lock().unwrap().push(json!({"op": "stop", "session": sid}));
+        // `hold` 還在就不回答。/ No answer while `hold` is there.
+        while log.lock().unwrap().iter().any(|e| e["op"] == "hold") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         Json(json!({"status": "stopped"}))
     }
     let app = axum::Router::new()
@@ -648,7 +655,8 @@ async fn sharees_agents_notify_the_owner_and_can_be_closed_by_them() {
     assert!(app.get("/api/ai/activity", Some(&carol)).await.json.as_array().unwrap().is_empty());
     assert_eq!(app.get("/api/ai/sessions?scope=all", Some(&carol)).await.json[0]["user"]["username"], "bob");
     assert!(!app.get("/api/ai/activity?scope=all", Some(&carol)).await.json.as_array().unwrap().is_empty());
-    assert_eq!(app.delete(&format!("/api/ai/sessions/{sid}"), Some(&s.web)).await.status, StatusCode::NO_CONTENT);
+    let ended = common::log::said_of(app, &s.web, "session_ended", Method::DELETE, &format!("/api/ai/sessions/{sid}"), json!({})).await;
+    assert_eq!(ended, ["admin ended bob's ai session on box-a"]);
     let (err, _) = call(app, &bob_token, "ssh_exec", json!({"session_id": sid, "command": "true"})).await;
     assert!(err);
 
@@ -1021,6 +1029,9 @@ async fn agent_browsers_are_remote_browser_sessions() {
     let events = app.get(&format!("/api/log/ssh/events?tunnel_id={}", s.tunnel_id), Some(&s.web)).await.json;
     let kinds: Vec<&str> = events.as_array().unwrap().iter().map(|e| e["event"].as_str().unwrap_or("")).collect();
     assert!(kinds.contains(&"browser_open") && kinds.contains(&"browser_close"), "{kinds:?}");
+    // 誰、從哪裡進來的，跟別的紀錄同一個寫法：app 的名稱是它自己取的。/ Who and by what way in, as in every other line: an app chooses its own name.
+    let opened = events.as_array().unwrap().iter().find(|e| e["event"] == "browser_open").unwrap()["message"].as_str().unwrap().to_string();
+    assert!(opened.starts_with("Remote browser by admin via the app \"Test Agent\" (sign-in ") && opened.contains(") as "), "{opened}");
 
     // 撤銷 grant → 開著的瀏覽器立刻關。/ Revoking the grant closes its browsers at once.
     // 這個瀏覽器也受網站的剪貼簿上限限制。/ The site's clipboard limit applies to this browser too.
@@ -1035,6 +1046,66 @@ async fn agent_browsers_are_remote_browser_sessions() {
     }
     assert_eq!(app.delete(&format!("/api/oauth/grants/{grant2}"), Some(&s.web)).await.status, StatusCode::NO_CONTENT);
     assert!(app.state.ai.browsers.get(&bid2).is_none());
+}
+
+/// agent 開的（遠端瀏覽器、ssh 連線）被兩個人同一刻結束：收掉它要一會兒，那段時間它還在即時 session 的清單上，可是結束它的只有先到的那個，那一行也只說
+/// 那個人。後到的那個得到一樣的回答：它已經結束了。
+/// What an agent opened (a remote browser, an ssh connection) is ended by two people in the same moment: closing it takes a while and it stays in the list of
+/// live sessions meanwhile, but whoever was first ended it, and the one line names them. The other gets the same answer: it has ended.
+#[tokio::test]
+async fn what_an_agent_opened_is_ended_once() {
+    let Some(s) = setup().await else { return };
+    let app = &s.app;
+    let (lee, kim) = (s.lab.user("lee").await, s.lab.user("kim").await);
+    for person in [&lee, &kim] {
+        share(&app.state, s.tunnel_id, s.admin_id, person.id, Permission::Admin, &[]).await;
+    }
+    for (scope, tool, kind) in [("browser:use", "browser_open", "browser"), ("ssh:exec", "ssh_session_open", "ai")] {
+        let (token, _) = oauth_token(app, &s.web, scope, json!(null)).await;
+        let (err, v) = call(app, &token, tool, json!({"tunnel_id": s.tunnel_id})).await;
+        assert!(!err, "{v}");
+        let path = format!("/api/sessions/{}", app.state.presence.for_tunnel(s.tunnel_id).iter().find(|e| e.client.is_some()).unwrap().id);
+        // 收到一半停在那裡：它的結束要寫下來的東西，等著輪到它寫。/ Held halfway through closing: what its end writes down waits for its turn to write.
+        let writer = app.state.db.write.acquire().await.unwrap();
+        let ((first, second), lines) = lines_of(app, async {
+            tokio::join!(app.delete(&path, Some(&lee.token)), async {
+                wait::until("the first to close it", LIMIT, || app.state.ai.list().is_empty() && app.state.ai.browsers.list().is_empty()).await;
+                let release = async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    drop(writer);
+                };
+                tokio::join!(app.delete(&path, Some(&kim.token)), release).0
+            })
+        })
+        .await;
+        let told: Vec<(String, String)> = lines.into_iter().filter(|(event, _)| event == "session_ended").collect();
+        assert_eq!(told, line("session_ended", format!("lee ended admin's {kind} session on box-a")));
+        assert_eq!([first.status, second.status], [StatusCode::NO_CONTENT; 2], "{kind}: {} {}", first.text, second.text);
+    }
+}
+
+/// 刪掉的通道馬上斷，不等 agent 開的瀏覽器一個一個收完：放瀏覽器的那個容器不回答時，每一個都要等 10 秒。
+/// A deleted tunnel is cut at once, without waiting for the browsers agents opened to be closed one after another: with the container they are in not
+/// answering, each takes 10 seconds.
+#[tokio::test]
+async fn a_deleted_tunnel_is_cut_while_agents_browsers_are_still_closing() {
+    let Some(mut s) = setup().await else { return };
+    let (token, _) = oauth_token(&s.app, &s.web, "browser:use", json!(null)).await;
+    for _ in 0..2 {
+        let (err, v) = call(&s.app, &token, "browser_open", json!({"tunnel_id": s.tunnel_id})).await;
+        assert!(!err, "{v}");
+    }
+    let Setup { lab, web, tunnel_id, kasm, _tunnel: device, .. } = &mut s;
+    kasm.lock().unwrap().push(json!({"op": "hold"}));
+    let path = format!("/api/reverse/server/keys/{tunnel_id}");
+    let meanwhile = async {
+        let being_closed = || kasm.lock().unwrap().iter().filter(|e| e["op"] == "stop").count();
+        wait::until("the device to be cut, and both browsers to be closing", Duration::from_secs(5), || device.try_wait().unwrap().is_some() && being_closed() == 2).await;
+        kasm.lock().unwrap().retain(|e| e["op"] != "hold");
+    };
+    let (r, ()) = tokio::join!(lab.app.delete(&path, Some(web.as_str())), meanwhile);
+    let told = (r.json["ai_sessions_closed"].as_i64(), r.json["device_disconnected"].as_bool());
+    assert_eq!((r.status, told), (StatusCode::OK, (Some(2), Some(true))), "{}", r.text);
 }
 
 /// REST 版的瀏覽器動作（`/api/browser/*`）：個人 API token（`browser:use`）與網頁登入都能用；跟 MCP 同一套上限、稽核、

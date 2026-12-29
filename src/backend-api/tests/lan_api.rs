@@ -625,8 +625,11 @@ async fn schedules_checks_and_watched_hosts() {
     assert_eq!((note["count"].as_u64(), note["hosts"][0]["address"].as_str()), (Some(1), Some("127.0.0.1")), "{note}");
     assert!(hub_wait(&mut bob_hub, "LAN-NEW-HOSTS", 1).await.is_none(), "new machines go to managers only");
     let events = app.get(&format!("/api/log/ssh/events?tunnel_id={id}"), Some(&alice.token)).await.json;
-    let kinds: Vec<&str> = events.as_array().unwrap().iter().filter_map(|e| e["event"].as_str()).collect();
-    assert!(kinds.contains(&"lan_new_hosts") && kinds.contains(&"lan_schedule"), "{kinds:?}");
+    let told = |kind: &str, words: &str| events.as_array().unwrap().iter().any(|e| e["event"] == kind && e["message"].as_str().unwrap().starts_with(words));
+    assert!(told("lan_new_hosts", "") && told("lan_schedule", "alice set a LAN rescan of box "), "{events}");
+    for what in ["Scheduled LAN scan", "LAN check", "LAN scan"] {
+        assert!(told("lan_scan", &format!("{what} of 127.0.0.1/32 (ports ")), "{what}: {events}");
+    }
 
     // 7) 停掉排程。/ Stop the schedule.
     let r = app.delete(&sched, Some(&alice.token)).await;
@@ -976,7 +979,7 @@ async fn lan_hop_logs_in_with_the_chosen_key() {
     assert!(nas.logged_in("backup", &own_key));
     t.close().await;
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={id}"), Some(&alice.token)).await;
-    assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == "lan_terminal" && e["message"].as_str().unwrap().contains("saved login 'backup key'")), "{}", r.text);
+    assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == "lan_terminal" && e["message"].as_str().unwrap().contains("saved login \"backup key\"")), "{}", r.text);
 
     // 不存在 / 別人的 / 別台主機的憑證 → 4010。/ A missing or foreign saved login → 4010.
     assert_eq!(lab.terminal_with(&alice, &dev, "ubuntu", json!({"lan_host_id": nas_id, "lan_auth": "credential", "lan_credential_id": 999})).await.err(), Some(4010));
@@ -1115,7 +1118,8 @@ async fn identifying_one_hosts_os_on_request() {
     let h = r.json["hosts"].as_array().unwrap().iter().find(|h| h["id"] == hid).unwrap().clone();
     assert_eq!(h["os_check"]["name"], "Windows 11 23H2 (build 22631)");
     let events = app.get(&format!("/api/log/ssh/events?tunnel_id={id}"), Some(&alice.token)).await.json;
-    assert!(events.as_array().unwrap().iter().any(|e| e["event"] == "lan_os" && e["message"].as_str().unwrap().contains("Windows 11 23H2")), "{events}");
+    // 系統的名稱是那台機器自己說的：放在引號裡。/ What the system calls itself is that machine's own word: it goes in quotes.
+    assert!(events.as_array().unwrap().iter().any(|e| e["event"] == "lan_os" && e["message"].as_str().unwrap().contains(" runs: \"Windows 11 23H2 (build 22631)\" (high confidence); clues: ")), "{events}");
 
     // 能 sudo 時也跑 nmap；它的線索最重。/ With sudo, nmap runs too and weighs most.
     write_exec(&bin.join("sudo"), "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = true ] && exit 0\nexec \"$@\"\n");

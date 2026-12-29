@@ -599,7 +599,7 @@ async fn chosen_accounts(state: &AppState, t: &Tunnel, body: &Value) -> ApiResul
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceKeysAdd, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Missing ids, a key that is not yours, or bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn add(State(state): State<AppState>, Doer(me, by): Doer, delegated: Delegated, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Device(id)).await?;
     let (t, _) = access(&state, me.id, id).await?;
     let ids: Vec<i64> = match body.get("user_key_ids") {
         Some(Value::Array(a)) if !a.is_empty() => a.iter().filter_map(Value::as_i64).collect(),
@@ -619,7 +619,7 @@ async fn add(State(state): State<AppState>, Doer(me, by): Doer, delegated: Deleg
         let changed = added || (body.get("accounts").is_some() && db::device_keys::set_entry_accounts(change.tx(), t.id, kid, accounts.as_deref()).await?);
         same &= !changed;
     }
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     if !same {
         state.device_keys.kick(t.id);
     }
@@ -628,7 +628,7 @@ async fn add(State(state): State<AppState>, Doer(me, by): Doer, delegated: Deleg
 
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), request_body = super::schemas::DeviceKeyAccounts, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_accounts(State(state): State<AppState>, Doer(me, by): Doer, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Device(id)).await?;
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
@@ -637,7 +637,7 @@ async fn set_accounts(State(state): State<AppState>, Doer(me, by): Doer, delegat
     }
     let accounts = chosen_accounts(&state, &t, &body).await?;
     let same = !db::device_keys::set_entry_accounts(change.tx(), t.id, key_id, accounts.as_deref()).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     if !same {
         state.device_keys.kick(t.id);
     }
@@ -646,7 +646,7 @@ async fn set_accounts(State(state): State<AppState>, Doer(me, by): Doer, delegat
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn remove(State(state): State<AppState>, Doer(me, by): Doer, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
-    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Device(id)).await?;
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
@@ -654,7 +654,7 @@ async fn remove(State(state): State<AppState>, Doer(me, by): Doer, delegated: De
         require_manager(eff)?;
     }
     db::device_keys::delete_entry(change.tx(), t.id, key_id).await?;
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     state.device_keys.kick(t.id);
     Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }

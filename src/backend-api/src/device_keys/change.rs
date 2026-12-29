@@ -1,39 +1,31 @@
-//! 改裝置的金鑰清單。一個請求一次 [`KeyChange`]，也就是一個寫入交易：開始時拿到寫入的鎖、讀一次清單，提交時再讀一次，差在哪裡就在那條
-//! 通道的日誌寫一行（[`super::told`]）。寫那些表的函式都要一個 [`KeyTx`]，只有這裡開得出來，所以沒有哪條路能改了清單卻不說。那幾行也在這個
-//! 交易裡：先改的先說，伺服器停在哪裡都不會改了卻沒說。
+//! 改裝置的金鑰清單。一個請求一次 [`KeyChange`]，也就是一個 [`LoggedChange`]（改動和它的幾行同一個寫入交易；先開再檢查，拿著它的時候什麼不能用，
+//! 都寫在那裡）：開始時讀一次清單，提交時再讀一次，差在哪裡就在那條通道的日誌寫一行（[`super::told`]）。寫那些表的函式都要一個 [`KeyTx`]，
+//! 只有這裡開得出來，所以沒有哪條路能改了清單卻不說。自己剛寫的用 [`KeyTx::conn`] 看；這個請求自己的那一行交給 [`KeyChange::tell`]。
 //!
-//! 先開再檢查：輪到它寫了才問這個人能不能改、群組還在不在，答案到提交為止都不會變。這段時間 `db.read` 讀到的是已經提交的；要看自己剛
-//! 寫的用 [`KeyTx::conn`]。拿著它的時候不能用 `db.write`，也不能用 `Gateway::event`：都會等自己。這個請求自己的那一行交給 [`KeyChange::tell`]。
-//!
-//! Changing the devices' key lists. One [`KeyChange`] for one request, which is one write transaction: it takes the write lock and reads
-//! the lists when it begins, reads them again to commit, and what differs becomes a line in that tunnel's log
-//! ([`super::told`]). Every function that writes those tables asks for a [`KeyTx`], and only this file can open one, so there is no
-//! way to change a list without telling. Those lines are in the same transaction: who changed first is told first, and wherever the
-//! server stops, nothing is changed without a word.
-//!
-//! Opened first, checked after: whether this person may and whether the group is still there is asked once it is this change's turn
-//! to write, and the answer holds until it commits. Meanwhile `db.read` reads what is committed; what this change wrote is read
-//! through [`KeyTx::conn`]. Neither `db.write` nor `Gateway::event` may be used while it is held: both would wait for it. A line of
-//! this request's own goes to [`KeyChange::tell`].
+//! Changing the devices' key lists. One [`KeyChange`] for one request, which is a [`LoggedChange`] (a change and its lines in one write
+//! transaction; why it is opened before anything is checked, and what may not be used while it is held, is told there): it reads the lists
+//! when it begins and again to commit, and what differs becomes a line in that tunnel's log ([`super::told`]). Every function that
+//! writes those tables asks for a [`KeyTx`], and only this file can open one, so there is no way to change a list without telling. What this
+//! change wrote is read through [`KeyTx::conn`]; a line of this request's own goes to [`KeyChange::tell`].
 
 use std::collections::HashMap;
 
-use sqlx::{Sqlite, SqliteConnection, Transaction};
+use sqlx::SqliteConnection;
 
 use super::told;
 use crate::access_change::Actor;
 pub use crate::db::device_keys::Of;
 use crate::db::device_keys::{effective_entries, Entry};
-use crate::db::{tunnels::Tunnel, Db};
-use crate::gateway::event_log::Within;
+use crate::db::tunnels::Tunnel;
+use crate::gateway::event_log::{Lines, LoggedChange};
 use crate::state::AppState;
 
 /// 還沒提交就丟掉的話，什麼都沒改。/ Dropped without a commit, nothing has changed.
-pub struct KeyTx(Transaction<'static, Sqlite>);
+pub struct KeyTx(LoggedChange);
 
 impl KeyTx {
     pub fn conn(&mut self) -> &mut SqliteConnection {
-        &mut self.0
+        self.0.conn()
     }
 }
 
@@ -41,64 +33,54 @@ pub struct KeyChange {
     tx: KeyTx,
     of: Of,
     was: Vec<Entry>,
-    own: Option<(&'static str, String)>,
 }
 
 const KIND: &str = "device_keys";
 
 impl KeyChange {
     /// `of`：這個請求可能改到誰在哪裡的金鑰。/ `of`: whose keys, and where, this request may change.
-    pub async fn begin(db: &Db, of: Of) -> sqlx::Result<KeyChange> {
-        let mut tx = KeyTx(db.begin_write().await?);
+    pub async fn begin(state: &AppState, of: Of) -> sqlx::Result<KeyChange> {
+        let mut tx = KeyTx(state.gateway.event_log().change().await?);
         let was = effective_entries(tx.conn(), of).await?;
-        Ok(KeyChange { tx, of, was, own: None })
+        Ok(KeyChange { tx, of, was })
     }
 
     pub fn tx(&mut self) -> &mut KeyTx {
         &mut self.tx
     }
 
-    /// 這個請求自己的那一行（一把金鑰加了、改了、刪了）：和清單的那幾行一起寫，排在前面。
-    /// This request's own line (a key was added, changed, removed): written together with those about the lists, and before them.
-    pub fn tell(&mut self, kind: &'static str, line: String) {
-        self.own = Some((kind, line));
+    /// 這個請求自己的那一行（一把金鑰加了、改了、刪了）；清單的那幾行等提交時才寫，所以排在它後面。
+    /// This request's own line (a key was added, changed, removed). Those about the lists are written by the commit, so they come after it.
+    pub async fn tell(&mut self, kind: &str, line: &str) -> sqlx::Result<()> {
+        self.tx.0.tell(kind, None, line).await
     }
 
-    pub async fn commit(mut self, state: &AppState, by: &Actor) -> sqlx::Result<()> {
-        let conn = self.tx.conn();
+    pub async fn commit(self, by: &Actor) -> sqlx::Result<()> {
+        let KeyTx(mut change) = self.tx;
+        let conn = change.conn();
         let is = effective_entries(&mut *conn, self.of).await?;
         let moves = told::moves(&self.was, &is);
         let logins = named(&mut *conn, "SELECT id, username FROM authorized_keys_reverseserverusernames", told::logins(&moves)).await?;
         let lists = told::lines(&moves, by, &logins);
         let tunnels = named(&mut *conn, "SELECT id, host_friendly_name FROM authorized_keys_reverseserverauthorizedkeys", lists.keys().copied()).await?;
-        let mut lines: Vec<(&str, Option<i64>, String)> = self.own.into_iter().map(|(kind, line)| (kind, None, line)).collect();
         for (id, what) in &lists {
-            if let Some(tunnel) = tunnels.get(id) {
-                lines.extend(what.iter().map(|what| (KIND, Some(*id), line(by, tunnel, what))));
+            let Some(tunnel) = tunnels.get(id) else { continue };
+            for what in what {
+                change.tell(KIND, Some(*id), &line(by, tunnel, what)).await?;
             }
         }
-        let log = state.gateway.event_log();
-        let mut written = Vec::with_capacity(lines.len());
-        for (kind, tunnel_id, line) in lines {
-            written.push(log.within(&mut *conn, kind, tunnel_id, &line).await?);
-        }
-        self.tx.0.commit().await?;
-        log.committed(written).await;
-        Ok(())
+        change.commit().await
     }
 }
 
-/// 新的通道一建好，清單上就有主人的金鑰。寫在建它的那個交易裡（`conn`，[`crate::db::tunnels::create_and`]）；提交之後把回傳的交給
-/// `EventLog::committed`。
-/// A new tunnel has its owner's keys on its list from the start. Written in the transaction that makes it (`conn`,
-/// [`crate::db::tunnels::create_and`]); after the commit, what this returns goes to `EventLog::committed`.
-pub async fn came_with(state: &AppState, by: &Actor, conn: &mut SqliteConnection, tunnel: &Tunnel) -> sqlx::Result<Vec<Within>> {
+/// 新的通道一建好，清單上就有主人的金鑰。寫在建它的那個交易裡（`conn`，[`crate::db::tunnels::create_and`]）。
+/// A new tunnel has its owner's keys on its list from the start. Written in the transaction that makes it (`conn`, [`crate::db::tunnels::create_and`]).
+pub async fn came_with(by: &Actor, conn: &mut SqliteConnection, lines: &mut Lines, tunnel: &Tunnel) -> sqlx::Result<()> {
     let list = effective_entries(&mut *conn, Of::Device(tunnel.id)).await?;
-    let mut written = Vec::new();
     for what in told::lines(&told::moves(&[], &list), by, &HashMap::new()).values().flatten() {
-        written.push(state.gateway.event_log().within(&mut *conn, KIND, Some(tunnel.id), &line(by, &tunnel.host_friendly_name, what)).await?);
+        lines.tell(&mut *conn, KIND, Some(tunnel.id), &line(by, &tunnel.host_friendly_name, what)).await?;
     }
-    Ok(written)
+    Ok(())
 }
 
 fn line(by: &Actor, tunnel: &str, what: &str) -> String {

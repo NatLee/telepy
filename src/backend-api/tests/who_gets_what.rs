@@ -771,7 +771,7 @@ async fn an_approval_that_makes_someone_admin_brings_their_group_back() {
     assert_eq!(
         said,
         [
-            format!("access request #{request}: carol asks for Admin permission on \"nas\" for 1 hour").as_str(),
+            format!("access request #{request}: carol asks for Admin permission on nas for 1 hour").as_str(),
             "dave can use \"nas\" through the group \"night-shift\" (view, accounts pi): alice approved the request of carol, who made the group",
             "temporary access for carol ended: Admin permission",
             "dave can no longer use \"nas\" through the group \"night-shift\": the temporary access of carol, who made the group, ended",

@@ -96,21 +96,26 @@ pub fn overdue(raw: &World, settled: &World) -> Vec<Line> {
     changed.map(line).collect()
 }
 
-/// 一個人自己的設定裡看得到的部分；經由群組的人沒有。/ What shows of someone's own settings; whoever has it through a group has none.
+/// 一筆分享的設定裡看得到的部分：有沒有變、變了哪幾樣（`words::settings`），都照它比。
+/// What shows of a share's settings: whether they changed, and which of them did (`words::settings`), both go by this.
 #[derive(PartialEq)]
-struct Settings<'a> {
-    level: Permission,
-    raise: Option<&'a Raise>,
-    accounts: BTreeMap<&'a str, Option<&'a str>>,
-    expires_at: Option<&'a str>,
+pub(super) struct Settings<'a> {
+    pub level: (Permission, Option<&'a Raise>),
+    /// None = 每一個：「管理」本來就能用全部，名單有沒有都一樣。/ None = every one: ADMIN is all of them to begin with, so the list makes no difference.
+    pub accounts: Option<BTreeMap<&'a str, Option<&'a str>>>,
+    pub expires_at: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
+    pub fn new(row: &'a Row, tunnel: &'a Tunnel) -> Self {
+        let accounts = (row.level != Permission::Admin).then(|| named(row, tunnel));
+        Self { level: (row.level, row.raise.as_ref()), accounts, expires_at: row.expires_at.as_deref() }
+    }
+
+    /// 一個人自己的；經由群組的人沒有。/ Somebody's own; whoever has it through a group has none.
     fn of(w: &'a World, tunnel: i64, person: i64) -> Option<Self> {
         let row = w.rows.get(&(tunnel, person)).filter(|r| r.group_share.is_none())?;
-        // 「管理」本來就能用每一個帳號，名單有沒有都一樣。/ ADMIN is every account, so the list makes no difference.
-        let accounts = if row.level == Permission::Admin { BTreeMap::new() } else { named(row, w.tunnels.get(&tunnel)?) };
-        Some(Self { level: row.level, raise: row.raise.as_ref(), accounts, expires_at: row.expires_at.as_deref() })
+        Some(Self::new(row, w.tunnels.get(&tunnel)?))
     }
 }
 

@@ -144,6 +144,16 @@ Their browser ─ Telepy ─ device, with your browser branching off Telepy. You
 
 ![Watching someone's terminal and asking for control](images/en/watch-flow.png)
 
+### Who changed what
+
+Find it: a tunnel's page → **Logs**. For the whole site: **Admin → Audit log**.
+
+Every change leaves a line: who made it, and whether in the browser, with an API token, an app or the `telepy` command line. A tunnel's log covers the tunnel itself (made, renamed, deleted), its login accounts, the LAN hosts behind it, its settings, its keys and who it's shared with, next to its connections and sessions. Pressing Save without changing anything leaves nothing.
+
+Changes to the tunnel itself, its login accounts, its key list and the LAN hosts behind it can be read only by the tunnel's owner, its ADMIN sharees and administrators. The rest, such as who opened a terminal and as which account, is for everyone the tunnel is shared with. A deleted tunnel's log stays, but from then on only administrators can open it, in the Audit log.
+
+![A tunnel's log: who changed what, and by which way in](images/en/tunnel-log.png)
+
 ## Keys and SSH configs
 
 ### Device key lists

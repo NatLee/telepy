@@ -170,8 +170,8 @@ async fn own_key(state: &AppState, user_id: i64, id: i64) -> ApiResult<UserKey> 
 /// 個人金鑰進得了這個人連得到的每台裝置：加了、換了、改名、改期限、刪了，稽核日誌各有一行。
 /// A personal key opens every device its owner reaches: adding, replacing, renaming it, another end and removing it each have a
 /// line in the audit log.
-fn tell(change: &mut KeyChange, by: &Actor, did: &str, k: &UserKey, tail: String) {
-    change.tell("user_key", format!("{by} {did} the personal SSH key {}{tail}", quoted(&k.host_friendly_name)));
+async fn tell(change: &mut KeyChange, by: &Actor, did: &str, k: &UserKey, tail: String) -> sqlx::Result<()> {
+    change.tell("user_key", &format!("{by} {did} the personal SSH key {}{tail}", quoted(&k.host_friendly_name))).await
 }
 
 fn fingerprint(k: &UserKey) -> String {
@@ -276,15 +276,15 @@ pub async fn insert_new(conn: &mut SqliteConnection, user_id: i64, k: &NewKey) -
 
 #[utoipa::path(post, path = "/api/reverse/user/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::UserKeyWrite, responses((status = 201, body = super::schemas::UserKey), (status = 400, description = "Validation error {field: [message]}", body = Object)))]
 async fn create(State(state): State<AppState>, Doer(user, by): Doer, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
-    let mut change = KeyChange::begin(&state.db, Of::Person(user.id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Person(user.id)).await?;
     let new = prepare_new(&state.db, &body, user.id).await?;
     let groups = group_choice(&state, user.id, None, &body).await?.unwrap_or_default();
     let k = insert_new(change.tx().conn(), user.id, &new).await?;
     // 放進金鑰群組：那些群組授予的裝置都會裝上它。/ Into key groups: every device those groups are granted to gets it.
     db::groups::set_key_groups(change.tx(), k.id, &groups).await?;
     let until = if k.expires_at.is_some() { "until " } else { "" };
-    tell(&mut change, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k.expires_at)));
-    change.commit(&state, &by).await?;
+    tell(&mut change, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k.expires_at))).await?;
+    change.commit(&by).await?;
     kick_groups(&state, &[], &groups).await?;
     state.hub.notify_user(
         user.id,
@@ -304,7 +304,7 @@ async fn retrieve(State(state): State<AppState>, AuthUser(user): AuthUser, Path(
 
 #[utoipa::path(patch, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), request_body = super::schemas::UserKeyPatch, responses((status = 200, body = super::schemas::UserKey), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let mut change = KeyChange::begin(&state.db, Of::Key(id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Key(id)).await?;
     let was = own_key(&state, user.id, id).await?;
     let groups = group_choice(&state, user.id, Some(id), &body).await?;
     let name = json_str(&body, "host_friendly_name");
@@ -337,9 +337,9 @@ async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): P
         None => Vec::new(),
     };
     if let Some(changed) = changes(&was, &k) {
-        tell(&mut change, &by, "changed", &k, format!(": {changed}"));
+        tell(&mut change, &by, "changed", &k, format!(": {changed}")).await?;
     }
-    change.commit(&state, &by).await?;
+    change.commit(&by).await?;
     if let Some(groups) = &groups {
         kick_groups(&state, &old_groups, groups).await?;
     }
@@ -360,15 +360,15 @@ async fn replace(state: State<AppState>, who: Doer, id: Path<i64>, body: AppJson
 
 #[utoipa::path(delete, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), responses((status = 204, description = "Deleted"), (status = 404, body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    let mut change = KeyChange::begin(&state.db, Of::Key(id)).await?;
+    let mut change = KeyChange::begin(&state, Of::Key(id)).await?;
     let k = own_key(&state, user.id, id).await?;
     // 先記下用到它的裝置：刪掉之後由同步把它從那些裝置移除。/ Devices that must drop this key.
     let tunnels = db::device_keys::tunnels_with_key(&state.db, id).await?;
     db::device_keys::delete_entries_for_key(change.tx(), id).await?;
     db::groups::forget_key(change.tx(), id).await?;
     db::keys::user_key_delete(change.tx(), id).await?;
-    tell(&mut change, &by, "removed", &k, format!(" ({})", fingerprint(&k)));
-    change.commit(&state, &by).await?;
+    tell(&mut change, &by, "removed", &k, format!(" ({})", fingerprint(&k))).await?;
+    change.commit(&by).await?;
     state.device_keys.kick_many(tunnels);
     // 用這把金鑰登入的筆電 ssh 現在就結束（不等 10 秒一輪的檢查）。/ The laptop ssh this key signed in ends now (not at the 10 s pass).
     crate::access_recheck::kick(&state, None, Some(user.id));

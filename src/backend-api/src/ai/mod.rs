@@ -426,25 +426,29 @@ pub async fn close_for_grant(state: &AppState, grant_id: i64, reason: CloseReaso
     close_for(state, crate::auth::mcp::Credential::Grant(grant_id), reason).await
 }
 
+/// 這個 grant 或 API token 現在開著幾個，瀏覽器也算。/ How many this grant or API token has open now, browsers included.
+pub fn held_by(state: &AppState, c: crate::auth::mcp::Credential) -> usize {
+    let sessions = state.ai.list().iter().filter(|s| s.credential == c).count();
+    sessions.saturating_add(state.ai.browsers.list().iter().filter(|b| b.credential == c).count())
+}
+
 /// grant 或 API token 撤銷時立即關掉它的所有 session 與瀏覽器。/ Close everything a grant or API token opened.
 pub async fn close_for(state: &AppState, c: crate::auth::mcp::Credential, reason: CloseReason) -> usize {
-    close_where(state, |s| s.credential == c, reason).await.saturating_add(browser::close_where(state, |b| b.credential == c, reason).await)
+    let (sessions, browsers) = tokio::join!(close_where(state, |s| s.credential == c, reason), browser::close_where(state, |b| b.credential == c, reason));
+    sessions.saturating_add(browsers)
 }
 
 /// 隧道刪除時立即關掉上面的 session 與瀏覽器（不等 reaper）。/ Close every session and browser on a tunnel (on delete).
 pub async fn close_for_tunnel(state: &AppState, tunnel_id: i64, reason: CloseReason) -> usize {
-    close_where(state, |s| s.tunnel_id == tunnel_id, reason).await.saturating_add(browser::close_where(state, |b| b.tunnel_id == tunnel_id, reason).await)
+    let (sessions, browsers) = tokio::join!(close_where(state, |s| s.tunnel_id == tunnel_id, reason), browser::close_where(state, |b| b.tunnel_id == tunnel_id, reason));
+    sessions.saturating_add(browsers)
 }
 
+/// 一起關：一條要等它的裝置回答，不拖住其他的。/ All at once: one that waits for its device to answer holds up none of the others.
 async fn close_where(state: &AppState, pick: impl Fn(&AiSession) -> bool, reason: CloseReason) -> usize {
     let ids: Vec<String> = state.ai.list().iter().filter(|s| pick(s)).map(|s| s.id.clone()).collect();
-    let mut n: usize = 0;
-    for id in ids {
-        if close(state, &id, reason).await.is_some() {
-            n = n.saturating_add(1);
-        }
-    }
-    n
+    let closing = ids.iter().map(|id| async move { close(state, id, reason).await.is_some() });
+    futures::future::join_all(closing).await.into_iter().filter(|closed| *closed).count()
 }
 
 /// 權限面的關閉理由：grant / 使用者 / 隧道 / 權限 / username 是否仍然有效（DB 錯誤時不關）。

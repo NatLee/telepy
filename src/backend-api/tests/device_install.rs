@@ -19,12 +19,17 @@ use tokio::process::{Child, Command};
 
 /// 假的 crontab：內容存在 `<home>/crontab.txt`。/ A stub crontab keeping its table in `<home>/crontab.txt`.
 fn stub_crontab(home: &Path, lines: &str) {
+    stub_crontab_then(home, lines, ":");
+}
+
+/// 同上，換掉那份表之後再跑一道指令。/ The same, with a command that runs once the table was replaced.
+fn stub_crontab_then(home: &Path, lines: &str, then: &str) {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let table = home.join("crontab.txt");
     std::fs::write(&table, lines).unwrap();
     // 像真的 crontab：先讀完 stdin 再換掉（`crontab -l | … | crontab -` 不會讀到半空的表）。/ Read all, then swap, like the real one.
-    let script = format!("#!/bin/sh\nif [ \"$1\" = -l ]; then cat '{t}' 2>/dev/null; exit 0; fi\nif [ \"$1\" = - ]; then cat > '{t}.new' && mv '{t}.new' '{t}'; exit 0; fi\nexit 1\n", t = table.display());
+    let script = format!("#!/bin/sh\nif [ \"$1\" = -l ]; then cat '{t}' 2>/dev/null; exit 0; fi\nif [ \"$1\" = - ]; then cat > '{t}.new' && mv '{t}.new' '{t}'; {then}; exit 0; fi\nexit 1\n", t = table.display());
     write_exec(&bin.join("crontab"), &script);
 }
 
@@ -747,11 +752,11 @@ async fn updating_the_files_moves_an_earlier_install_to_the_settings_layout_with
     assert_eq!(r.json["rename"]["possible"], false, "its names are right already: only the layout is older: {}", r.json);
     let way_before = lab.app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["way_in"].clone();
 
-    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/update"), Some(&alice.token), serde_json::json!({})).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let (r, lines) = common::log::said(&lab.app, &alice.token, axum::http::Method::POST, &format!("/api/reverse/server/{id}/device-install/update"), serde_json::json!({})).await;
     let rep = &r.json["report"];
     assert_eq!(rep["ok"], true, "{rep:#}");
     assert!(rep["transport"].is_null(), "an update is no switch: {rep:#}");
+    assert!(lines.iter().any(|(kind, text)| kind == "service_renamed" && text.contains(" moved to the settings layout ") && text.contains(" by alice;")), "{lines:?}");
     let after = r.json["view"]["install_id"].as_str().unwrap().to_string();
     assert_ne!(after, before);
     assert_eq!((r.json["view"]["layout"].as_str(), r.json["view"]["update"]["possible"].as_bool()), (Some("settings"), Some(false)), "{}", r.json["view"]);
@@ -926,12 +931,15 @@ async fn a_deleted_tunnels_leftover_is_an_extra_copy_removed_without_a_drop() {
         .unwrap();
     let leftover = home.join(format!(".ssh/telepy-{retired}.sh"));
     let leftover_kh = home.join(format!(".ssh/telepy-{retired}.known_hosts"));
-    write_exec(&leftover, &loop_body(&lab, &dev, &home, retired));
-    // 它是這台伺服器的舊安裝，所以釘的是這台 gateway 的金鑰（釘別台金鑰的會被當成別台的，不碰）。
-    // An older install of this server, so it pins this gateway's keys (one pinning other keys is another server's).
-    let here: String = lab.app.state.gateway.host_public_keys().iter().map(|k| format!("telepy-gw {k}\n")).collect();
-    std::fs::write(&leftover_kh, here).unwrap();
-    stub_crontab(&home, &format!("0 3 * * * echo keep-me\n@reboot sh {} >/dev/null 2>&1\n@reboot sh {} >/dev/null 2>&1\n", current.display(), leftover.display()));
+    let leave_it = |then: &str| {
+        write_exec(&leftover, &loop_body(&lab, &dev, &home, retired));
+        // 它是這台伺服器的舊安裝，所以釘的是這台 gateway 的金鑰（釘別台金鑰的會被當成別台的，不碰）。
+        // An older install of this server, so it pins this gateway's keys (one pinning other keys is another server's).
+        let here: String = lab.app.state.gateway.host_public_keys().iter().map(|k| format!("telepy-gw {k}\n")).collect();
+        std::fs::write(&leftover_kh, here).unwrap();
+        stub_crontab_then(&home, &format!("0 3 * * * echo keep-me\n@reboot sh {} >/dev/null 2>&1\n@reboot sh {} >/dev/null 2>&1\n", current.display(), leftover.display()), then);
+    };
+    leave_it(":");
 
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/survey"), Some(&alice.token), serde_json::json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -975,9 +983,24 @@ async fn a_deleted_tunnels_leftover_is_an_extra_copy_removed_without_a_drop() {
     assert!(dev.key.path.exists(), "the key stays");
     let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
     assert!(cron.contains("keep-me") && cron.contains(&current.display().to_string()) && !cron.contains(retired), "{cron}");
-    assert!(events(&lab).iter().any(|e| e == "service_extra_removed"));
+    let told = async || -> Vec<(String, String)> { sqlx::query_as("SELECT event, message FROM telepy_gateway_event WHERE event LIKE 'service_extra%' ORDER BY id").fetch_all(&lab.app.state.db.read).await.unwrap() };
+    let removed = common::line("service_extra_removed", format!("alice removed the extra device service of router: telepy-{retired}.sh"));
+    assert_eq!(told().await, removed);
     let v = &r.json["view"];
     assert!(names(v, "extra").is_empty() && v["tidy"]["blocker"] == "nothing_extra", "{v:#}");
+
+    // 拆掉之後要再看一次，這時斷線了：拆掉了沒有，不知道。畫面和日誌都照實說，不說已經拆掉。
+    // It looks once more after a removal, and this time the connection goes: whether it is gone isn't known. The page and the log say just that, not that it is gone.
+    leave_it(&boxm.drops_command("pi"));
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/tidy"), Some(&alice.token), serde_json::json!({})).await;
+    boxm.set_drops(&[]);
+    let rep = &r.json["report"];
+    assert_eq!((r.status, rep["ok"].as_bool(), rep["code"].as_str()), (StatusCode::OK, Some(false), Some("survey_failed")), "{}", r.text);
+    assert!(rep["error"].as_str().unwrap().contains("the connection to the device dropped"), "{rep:#}");
+    let lines = told().await;
+    let [first, (kind, line)] = &lines[..] else { panic!("{lines:#?}") };
+    assert_eq!((first, kind.as_str()), (&removed[0], "service_extra_unfinished"));
+    assert!(line.starts_with(&format!("alice asked Telepy to remove the extra device service of router: telepy-{retired}.sh; Telepy could not look at the device afterwards (\"pi: the connection to the device dropped")), "{line}");
 
     // 刪隧道：它的代號進帳本。/ Deleting the tunnel puts its id in the ledger.
     let r = lab.app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=false"), Some(&alice.token)).await;
@@ -1317,7 +1340,8 @@ async fn carriers_on_devices_are_kept_current() {
     assert!(c["error"].as_str().unwrap().starts_with("run"), "{c:#}");
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), fake("9.9.9"));
     assert!(!home.join(format!(".ssh/telepy-{install}-ws.bin.telepy-new")).exists());
-    assert!(events(&lab).iter().any(|e| e == "carrier_update_failed"));
+    let failed: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'carrier_update_failed'").fetch_all(&lab.app.state.db.read).await.unwrap();
+    assert!(matches!(&failed[..], [one] if one.starts_with("Carrier of carrier-box not updated (asked for by alice): \"run") && one.ends_with("\"; the old one stays")), "{failed:?}");
 
     // 伺服器的比較舊：不降版。/ The server's copy is older: never a downgrade.
     put(&fake("1.0.0"), "v1.0.0");

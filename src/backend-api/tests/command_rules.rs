@@ -6,8 +6,9 @@
 //! The device is an echoing fake shell; `Machine::commands` lists the lines that really reached it.
 use crate::common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use common::lab::{Device, Lab, LabUser, Machine, MachineOpts};
+use common::log::said_of;
 use serde_json::{json, Value};
 use telepy_server::db;
 
@@ -286,7 +287,19 @@ async fn the_web_terminal_blocks_and_holds_commands() {
     let r = lab.app.get("/api/command-requests", Some(&bob.token)).await;
     let mine = r.json["requests"].as_array().unwrap().iter().find(|q| q["id"] == id).cloned().unwrap();
     assert_eq!(mine["status"], "cancelled");
-    assert!(!m.commands().iter().any(|c| c.contains("rm -rf") || c == "sudo ls"), "{:?}", m.commands());
+    // 在列出申請的那一頁撤回也一樣；只有申請的人可以，也只有一次。/ The same from the list of requests: only by whoever asked, and only once.
+    t.notices.clear();
+    t.input("sudo ls -l\r").await;
+    let id = t.expect_notice("pending").await["request"]["id"].as_i64().unwrap();
+    let cancel = format!("/api/command-requests/{id}/cancel");
+    let r = lab.app.post(&cancel, Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("not_requester")), "{}", r.text);
+    let told = said_of(&lab.app, &bob.token, "command_cancelled", Method::POST, &cancel, json!({})).await;
+    assert!(told.len() == 1 && told[0].ends_with(" cancelled (withdrawn by bob)"), "{told:?}");
+    t.expect_notice("cancelled").await;
+    let r = lab.app.post(&cancel, Some(&bob.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("already_decided")), "{}", r.text);
+    assert!(!m.commands().iter().any(|c| c.contains("rm -rf") || c.starts_with("sudo ls")), "{:?}", m.commands());
 
     // owner：只管 sharee 的規則不管她；全站的「擋下」管所有人。/ The sharees-only rule skips the owner; the block applies to all.
     let mut own = lab.terminal(&alice, &dev, "ubuntu").await.expect("terminal");

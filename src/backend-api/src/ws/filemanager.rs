@@ -429,10 +429,8 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
         }
     };
     let mut entry = crate::presence::Entry::new(tunnel.id, user.id, &user.username, crate::presence::Kind::Files, meta.ip).as_account(&account);
-    let lan_note = target.lan().map(|_| format!("on the LAN host {}", target.label()));
-    if lan_note.is_some() {
-        entry.client = Some(target.label());
-    }
+    entry.lan_host = target.lan().map(|_| target.label());
+    let lan_note = entry.lan_host.as_ref().map(|host| format!("on the LAN host {host}"));
     let mut presence = state.presence.join(entry);
     let audit = crate::session_audit::ConsoleSession::open_for_with(&state, crate::session_audit::ConsoleKind::Files, tunnel.id, &user.username, Some(&account), lan_note.as_deref()).await;
     crate::session_audit::webhook_started(&state, tunnel.id, user.id, &user.username, "files", Some(&account)).await;

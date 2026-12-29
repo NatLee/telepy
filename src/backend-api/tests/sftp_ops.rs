@@ -7,9 +7,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
+use axum::http::Method;
 use serde_json::{json, Value};
 
 use common::lab::{sftp_server_bin, Lab, MachineOpts};
+use common::log::{api_token, said_of};
 
 fn mode_of(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
@@ -178,6 +180,14 @@ async fn file_operations_over_the_shared_sftp_channel() {
     let ev = wait_event(&lab, &alice.token, id, "files_delete").await;
     let msg = ev["message"].as_str().unwrap();
     assert!(msg.starts_with("alice deleted ") && msg.contains("as ubuntu"), "{msg}");
+
+    // 用 token 做的，寫的是哪一把。/ What is done with a token names it.
+    let ci = api_token(&lab.app, &alice.token, "ci", &["ssh:files"]).await;
+    let real = home.canonicalize().unwrap();
+    let edited = said_of(&lab.app, &ci, "files_edit", Method::PUT, &url("text"), json!({"path": "~/nested/b.txt", "content": "bees"})).await;
+    assert_eq!(edited, [format!("alice via API token \"ci\" edited {}/nested/b.txt as ubuntu (4.0 B)", real.display())]);
+    let deleted = said_of(&lab.app, &ci, "files_delete", Method::POST, &url("delete"), json!({"paths": ["~/nested"]})).await;
+    assert_eq!(deleted, [format!("alice via API token \"ci\" deleted 2 entries as ubuntu: {}/nested", real.display())]);
 
     // 同一個 gate：沒有允許帳號的被分享者什麼都不能做。/ Same gate as the terminal: no allowed account, no operation.
     lab.share(&alice, &dev, &bob, "view", &[]).await;

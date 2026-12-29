@@ -26,8 +26,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::detached::Told;
 use super::join::{advance, install_script_text, install_script_windows_text, join_error, may_rejoin, notify_owner};
+use crate::access_change::{Actor, Doer};
 use crate::auth::extractor::Delegated;
-use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::device_install::{self, names::Names, plan};
 use crate::error::{ApiError, ApiResult};
@@ -36,7 +36,7 @@ use crate::join::{run_windows, Phase};
 use crate::operation::{self, Kind};
 use crate::ssh::{device, exec};
 use crate::state::AppState;
-use crate::util::{JsonAt, TimeMath};
+use crate::util::{bare_or_quoted, JsonAt, TimeMath};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(run_rejoin))
@@ -74,6 +74,8 @@ const COLLECT_WAIT: Duration = Duration::from_secs(60);
 /// never began (writing it is the runner's first step), so the folder (token included) goes and the ticket ends.
 const NEVER_STARTED: Duration = Duration::from_secs(60);
 
+const CHANGED_HANDS: &str = "the tunnel's port changed hands";
+
 fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
 }
@@ -93,7 +95,7 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
         (status = 502, description = "code = survey_failed | launch_failed", body = super::schemas::ErrorBody)
     )
 )]
-async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Response> {
+async fn run_rejoin(State(state): State<AppState>, Doer(user, by): Doer, d: Delegated, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Response> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     crate::permissions::effective_for(&state.db, user.id, &tunnel).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     if !may_rejoin(user.id, &tunnel) {
@@ -113,12 +115,12 @@ async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: 
         return Err(coded(StatusCode::CONFLICT, "no_public_url", "Telepy's public URL is not set (PUBLIC_URL, or Site settings → Server), so it cannot hand the device a script to run. Set it, or paste the command yourself (`telepy rejoin <tunnel> --print`)."));
     };
     let st = state.clone();
-    Ok(super::detached::run_with_steps(&state, user.id, &headers, ("join.rejoin_run", StatusCode::ACCEPTED), Some(id), |told| async move { start(&st, tunnel, user.username, base, told).await }).await)
+    Ok(super::detached::run_with_steps(&state, user.id, &headers, ("join.rejoin_run", StatusCode::ACCEPTED), Some(id), |told| async move { start(&st, tunnel, by, base, told).await }).await)
 }
 
 /// 檢查、盤點、登入、放檔案、啟動、確認開始了，然後把跟進交給背景。/ Check, survey, log in, place the files, start,
 /// see it start, then hand the following to the background.
-async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String, told: Told) -> ApiResult<Json<Value>> {
+async fn start(state: &AppState, tunnel: Tunnel, by: Actor, base: String, told: Told) -> ApiResult<Json<Value>> {
     let operation = operation::take(&state.db, &tunnel, Kind::Service).await?;
     let state = state.clone();
     match launch(&state, operation.tunnel.clone(), by, base, &told).await {
@@ -137,7 +139,7 @@ async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String, told:
     }
 }
 
-async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told: &Told) -> ApiResult<(Json<Value>, Follow, bool)> {
+async fn launch(state: &AppState, tunnel: Tunnel, by: Actor, base: String, told: &Told) -> ApiResult<(Json<Value>, Follow, bool)> {
     // 現在在做哪一步：等的人看得到（盤點在小機器上要十幾秒）。/ The step being taken, for whoever waits (looking at a small
     // device takes ten seconds and more).
     let doing = |step: &str| told.say(&json!({ "step": step, "state": "active" }));
@@ -216,7 +218,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
     // （`mint_run`），之後的註冊會被 `run_active_on` 擋下。/ Not while another command is registering this tunnel (not
     // verified yet): two scripts must not change its service at once. The check, the mint and marking the run happen
     // under one lock (`mint_run`); later registrations meet `run_active_on`.
-    let (token, ticket) = match state.join.mint_run(tunnel.user_id, tunnel.id, &transport, RunInfo::new(&target.account, target.level.as_str()), &dir) {
+    let (token, ticket) = match state.join.mint_run(tunnel.user_id, by.clone(), tunnel.id, &transport, RunInfo::new(&target.account, target.level.as_str()), &dir) {
         Ok(minted) => minted,
         Err(crate::join::RunMint::Busy) => {
             let _ = remove_dir().await;
@@ -232,7 +234,9 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
 
     // 送出啟動指令之前的失敗：確定什麼都沒啟動，目錄（連同 token）收掉、票作廢。/ A failure before the launch command was
     // sent: nothing started for sure, so the folder (token included) goes and the ticket is ended.
-    let not_started = async |code: &str, why: String| {
+    // 日誌只說停在哪一步（`step`）；裝置說了什麼在票上，給擁有者看。/ The log says at which step (`step`); what the device said is on the
+    // ticket, for the owner.
+    let not_started = async |code: &str, step: &str, why: String| {
         let removed = remove_dir().await.is_ok_and(|r| kit.removed(r.exit_code, &r.stdout.text) == Some(run::Removed::Gone));
         state.join.update_run(&hash, |r| {
             r.state = RunState::Failed;
@@ -244,7 +248,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
             notify_owner(state, &t);
         }
         state.join.flushed().await;
-        state.gateway.event("rejoin_failed", None, u16::try_from(port).ok(), Some(tunnel.id), format!("Telepy did not start the rejoin of '{name}' for {by} as {}: {why}", target.account)).await;
+        state.gateway.event("rejoin_failed", None, u16::try_from(port).ok(), Some(tunnel.id), format!("Telepy did not start the rejoin of {name} for {by} as {}: {step}", bare_or_quoted(&target.account))).await;
     };
     let secret = format!("{token}\n").into_bytes();
     let files: [(&str, Vec<u8>); 3] = match &kit {
@@ -275,14 +279,14 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
         }
         // token 送出前再確認一次裝置。/ The device is checked once more before the token goes.
         if file.0 == "token" && !carried_by_its_key(state, &tunnel) {
-            not_started("device_changed", "the tunnel's port changed hands".into()).await;
+            not_started("device_changed", CHANGED_HANDS, CHANGED_HANDS.into()).await;
             return Err(changed());
         }
         if let Some(p) = put(file).await {
             // 說第一次的原因：再送一次時檔案可能已經建了一半，Windows 會改說「已經存在」。/ The first reason is the one to
             // tell: the file may be there half made by the second time, and Windows then only says that it exists.
             let p = tried.flatten().unwrap_or(p);
-            not_started("launch_failed", p.clone()).await;
+            not_started("launch_failed", "a file could not be written on the device", p.clone()).await;
             return Err(launch_failed(p));
         }
     }
@@ -295,11 +299,11 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
     if let Ok(r) = &launched {
         if r.exit_code.is_some_and(|c| c != 0) {
             let p = format!("could not start it ({})", r.stderr.text.trim());
-            not_started("launch_failed", p.clone()).await;
+            not_started("launch_failed", "the device did not start it", p.clone()).await;
             return Err(launch_failed(p));
         }
     }
-    let mut follow = Follow { state: state.clone(), tunnel, hash: hash.clone(), account: target.account.clone(), kit, dir, conn: Some(conn) };
+    let mut follow = Follow { state: state.clone(), tunnel, by: by.clone(), hash: hash.clone(), account: target.account.clone(), kit, dir, conn: Some(conn) };
 
     // 開始了嗎（最多 10 秒，連線斷了就重新登入看）；沒看到就說不知道，但絕不再啟動一次。/ Did it start (10 s at most,
     // logging in again when the connection broke)? Unseen = unknown, but it is never started again.
@@ -332,9 +336,9 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
             u16::try_from(port).ok(),
             Some(follow.tunnel.id),
             format!(
-                "Telepy {} the rejoin of '{name}' on its device for {by}: logged in as {}, {} service ({})",
+                "Telepy {} the rejoin of {name} on its device for {by}: logged in as {}, {} service ({})",
                 if started { "started" } else { "launched (its start was not seen)" },
-                target.account,
+                bare_or_quoted(&target.account),
                 target.level.as_str(),
                 target.service
             ),
@@ -357,6 +361,8 @@ fn carried_by_its_key(state: &AppState, tunnel: &Tunnel) -> bool {
 struct Follow {
     state: AppState,
     tunnel: Tunnel,
+    /// 誰叫 Telepy 做的。/ Who had Telepy do it.
+    by: Actor,
     hash: String,
     account: String,
     kit: Kit,
@@ -464,8 +470,7 @@ impl Follow {
             notify_owner(&self.state, &t);
         }
         self.state.join.flushed().await;
-        let name = &self.tunnel.host_friendly_name;
-        self.state.gateway.event("rejoin_failed", None, u16::try_from(self.tunnel.reverse_port).ok(), Some(self.tunnel.id), format!("The rejoin Telepy launched on the device of '{name}' never started (the folder on the device was {})", if removed { "removed" } else { "left" })).await;
+        self.tell("rejoin_failed", "launched", &format!("never started (the folder on the device was {})", if removed { "removed" } else { "left" })).await;
         true
     }
 
@@ -518,19 +523,25 @@ impl Follow {
             notify_owner(&self.state, &t);
         }
         self.state.join.flushed().await;
-        let name = &self.tunnel.host_friendly_name;
-        let (kind, msg) = match state {
-            RunState::Finished => ("rejoin_finished", format!("The rejoin Telepy ran on the device of '{name}' finished and verified (as {})", self.account)),
+        let (kind, how) = match state {
+            RunState::Finished => ("rejoin_finished", format!("finished and was verified (as {})", bare_or_quoted(&self.account))),
             _ => (
                 "rejoin_failed",
                 format!(
-                    "The rejoin Telepy ran on the device of '{name}' did not finish ({}; exit {}; the folder on the device was {})",
+                    "did not finish ({}; exit {}; the folder on the device was {})",
                     code.unwrap_or("?"),
                     exit.map_or_else(|| "unknown".to_string(), |c| c.to_string()),
                     if removed { "removed" } else { "left" }
                 ),
             ),
         };
-        self.state.gateway.event(kind, None, u16::try_from(self.tunnel.reverse_port).ok(), Some(self.tunnel.id), msg).await;
+        self.tell(kind, "ran", &how).await;
+    }
+
+    /// 後來怎麼了：做完的時候叫它做的人多半不在了，所以每一行都寫是替誰做的。
+    /// How it went: whoever asked is mostly gone by the time it is done, so every line says for whom it was.
+    async fn tell(&self, kind: &str, did: &str, how: &str) {
+        let line = format!("The rejoin of {} that Telepy {did} on its device for {} {how}", self.tunnel.host_friendly_name, self.by);
+        self.state.gateway.event(kind, None, u16::try_from(self.tunnel.reverse_port).ok(), Some(self.tunnel.id), line).await;
     }
 }

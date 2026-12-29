@@ -9,7 +9,7 @@
 //! fps、流量、落後幾幀）；瀏覽器回的 `telepy-pong` 在這裡結算、不轉給 guacd。
 //! Browser ↔ guacd relay for the in-browser remote desktop; see `desktop/mod.rs` for the design.
 
-use crate::util::Locked;
+use crate::util::{quoted_answer, Locked};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -367,7 +367,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     }
                     Ok(Ok(Outcome::Passthrough)) | Err(_) => {}
                     Ok(Err(e)) => {
-                        vnc_note = Some(e.to_string());
+                        vnc_note = Some(quoted_answer(&e.to_string()));
                         if let Some(code) = vnc_close_code(&e) {
                             close_code = Some(code);
                             break "vnc security";
@@ -421,7 +421,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         message.push_str(&format!("; {end}"));
     }
     if let Some(e) = &last_error {
-        message.push_str(&format!("; guacd: {e}"));
+        message.push_str(&format!("; guacd: {}", quoted_answer(e)));
     }
     if let Some(note) = &ended_note {
         message.push_str(&format!("; {note}"));

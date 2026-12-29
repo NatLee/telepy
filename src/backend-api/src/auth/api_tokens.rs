@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::mcp::Credential;
 use crate::db::{self, api_tokens::ApiToken, Db};
 
 /// 祕密的前綴（祕密掃描工具用它辨識）。/ Secret prefix (lets secret scanners recognise it).
@@ -428,11 +429,11 @@ pub fn sample_path(template: &str) -> String {
 
 // ---------------------------------------------------------------- lookup
 
-/// token 查詢快取 + 「最後使用」節流（`AppState.api_tokens`）。/ Lookup cache and last-use throttle.
+/// token 查詢快取 + token 和登入「最後使用」的節流（`AppState.api_tokens`）。/ Lookup cache for tokens, and the last-use throttle of tokens and sign-ins.
 pub struct TokenCache {
     /// SHA-256 → 那一列（None = 查無）。/ Hash → row (None = no such token).
     by_hash: moka::sync::Cache<String, Option<Arc<ApiToken>>>,
-    touched: moka::sync::Cache<i64, ()>,
+    touched: moka::sync::Cache<Credential, ()>,
 }
 
 impl Default for TokenCache {
@@ -464,14 +465,21 @@ impl TokenCache {
         self.by_hash.invalidate_all();
     }
 
-    /// 記「最後使用」（每把最多每分鐘一次）。/ Record the last use, at most once a minute per token.
-    pub async fn note_use(&self, db: &Db, id: i64, ip: Option<&str>) {
-        if self.touched.contains_key(&id) {
+    /// 記「最後使用」（每把 token、每個登入最多每分鐘一次）。要排隊等寫入，所以等這次呼叫一定留得下紀錄了才叫它：排隊時走掉的也要有紀錄。
+    /// Record the last use, at most once a minute per token or sign-in. It waits for its turn to write, so it is called once the call itself is sure to be on record:
+    /// one dropped while it waits is to be there too.
+    pub async fn note_use(&self, db: &Db, credential: Credential, ip: Option<&str>) {
+        if self.touched.contains_key(&credential) {
             return;
         }
-        self.touched.insert(id, ());
-        if let Err(e) = db::api_tokens::touch(db, id, ip).await {
-            tracing::warn!(error = %e, token_id = id, "cannot update API token last_used_at");
+        self.touched.insert(credential, ());
+        let noted = match credential {
+            Credential::Token(id) => db::api_tokens::touch(db, id, ip).await,
+            Credential::Grant(id) => db::oauth::grant_touch(db, id).await,
+            Credential::Web(_) => Ok(()),
+        };
+        if let Err(e) = noted {
+            tracing::warn!(error = %e, ?credential, "cannot note when a token or a sign-in was last used");
         }
     }
 }

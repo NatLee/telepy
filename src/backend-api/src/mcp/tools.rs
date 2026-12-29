@@ -166,7 +166,7 @@ impl TelepyMcp {
         if tunnel.require_step_up {
             return Ok(fail(STEP_UP_REFUSAL.to_string()));
         }
-        let req = match crate::api::lan::prepare_scan(&self.state, &p.user, &tunnel, eff, args.username.as_deref(), args.subnets, args.ports, args.identify.unwrap_or(true), crate::lan::scan::Trigger::Manual).await {
+        let req = match crate::api::lan::prepare_scan(&self.state, &Doer::delegated(&p), &tunnel, eff, args.username.as_deref(), args.subnets, args.ports, args.identify.unwrap_or(true), crate::lan::scan::Trigger::Manual).await {
             Ok(r) => r,
             Err(e) => {
                 let msg = e.body.get("error").or(e.body.get("detail")).and_then(Value::as_str).unwrap_or("The scan could not start.").to_string();
@@ -267,7 +267,7 @@ impl TelepyMcp {
         let Some(h) = hosts.iter().find(|h| h.id.to_string() == raw).or_else(|| hosts.iter().find(|h| h.address == raw)).or_else(|| hosts.iter().find(|h| h.label.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(raw)))).cloned() else {
             return Ok(fail(format!("No host '{raw}' behind this tunnel. Call lan_hosts to see them.")));
         };
-        let out = crate::api::lan::wake(&self.state, &p.user, &tunnel, &h, args.username.as_deref()).await;
+        let out = crate::api::lan::wake(&self.state, &Doer::delegated(&p), &tunnel, &h, args.username.as_deref()).await;
         let (detail, error) = match &out {
             Ok(v) => (Some(format!("{} via {}", h.address, v["tool"].as_str().unwrap_or("?"))), None),
             Err(e) => (Some(h.address.clone()), e.body.get("error").and_then(Value::as_str).map(str::to_string)),
@@ -326,7 +326,7 @@ impl TelepyMcp {
                     body.put("auth", json!("credential"));
                     body.put("credential_id", json!(cid));
                 }
-                match crate::api::lan_files::open_for(&self.state, &p.user, &tunnel, &h, &body, &opener).await {
+                match crate::api::lan_files::open_for(&self.state, &Doer::delegated(&p), &tunnel, &h, &body, &opener).await {
                     Ok(f) => f,
                     Err(e) => {
                         let msg = e.body.get("error").and_then(Value::as_str).unwrap_or("The LAN host's files could not be opened.").to_string();
@@ -415,7 +415,7 @@ impl TelepyMcp {
         let Some(h) = hosts.iter().find(|h| h.id.to_string() == raw).or_else(|| hosts.iter().find(|h| h.address == raw)).or_else(|| hosts.iter().find(|h| h.label.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(raw)))).cloned() else {
             return Ok(fail(format!("No host '{raw}' behind this tunnel. Call lan_hosts to see them.")));
         };
-        match crate::api::lan::identify_os(&self.state, &p.user, &tunnel, eff, &h, args.username.as_deref(), args.smb_port).await {
+        match crate::api::lan::identify_os(&self.state, &Doer::delegated(&p), &tunnel, eff, &h, args.username.as_deref(), args.smb_port).await {
             Ok(host) => {
                 let os = host.at("os_check").clone();
                 let detail = format!("{}: {}", h.address, os.at("name").as_str().or(os.at("family").as_str()).unwrap_or("nothing conclusive"));
@@ -456,7 +456,7 @@ impl TelepyMcp {
             return Ok(fail("Only hosts with a private IPv4 address can be checked.".to_string()));
         };
         let ports = crate::api::lan::check_ports(&h, args.ports);
-        let req = match crate::api::lan::prepare_scan(&self.state, &p.user, &tunnel, eff, args.username.as_deref(), Some(vec![format!("{ip}/32")]), Some(ports), true, crate::lan::scan::Trigger::Check(h.id)).await {
+        let req = match crate::api::lan::prepare_scan(&self.state, &Doer::delegated(&p), &tunnel, eff, args.username.as_deref(), Some(vec![format!("{ip}/32")]), Some(ports), true, crate::lan::scan::Trigger::Check(h.id)).await {
             Ok(r) => r,
             Err(e) => {
                 let msg = e.body.get("error").or(e.body.get("detail")).and_then(Value::as_str).unwrap_or("The check could not start.").to_string();

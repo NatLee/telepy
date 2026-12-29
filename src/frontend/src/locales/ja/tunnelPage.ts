@@ -52,7 +52,7 @@ export const tunnelPage: Record<keyof typeof source, string> = {
     "tunnelPage.commandHistory": "コマンドルールの履歴",
     "tunnelPage.outline": "このタブの項目",
     "tunnelPage.historyMore": "ほかの記録",
-    "tunnelPage.historyMoreHint": "接続ログ・ライブセッション・ターミナル録画・コマンドルールの履歴を、このトンネルに絞って開きます。",
+    "tunnelPage.historyMoreHint": "ログ・ライブセッション・ターミナル録画・コマンドルールの履歴を、このトンネルに絞って開きます。",
     "tunnelPage.backToList": "すべてのトンネル",
     "tunnelPage.missingTitle": "トンネルが見つかりません",
     "tunnelPage.missing": "削除されたか、もう共有されていない可能性があります。",

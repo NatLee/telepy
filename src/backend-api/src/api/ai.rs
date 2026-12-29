@@ -14,6 +14,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::access_change::Doer;
 use crate::ai::{self, AiSession, CloseReason};
 use crate::auth::extractor::Delegated;
 use crate::auth::mcp::McpPrincipal;
@@ -129,10 +130,12 @@ async fn exec(State(state): State<AppState>, AuthUser(_me): AuthUser, d: Delegat
 }
 
 #[utoipa::path(delete, path = "/api/ai/sessions/{id}", tag = "AI", security(("bearer" = [])), params(("id" = String, Path, description = "Session id (ais_…)")), responses((status = 204, description = "Closed; the agent's next call with this session_id fails"), (status = 404, body = super::schemas::ErrorBody)))]
-async fn close_session(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Path(id): Path<String>) -> ApiResult<StatusCode> {
+async fn close_session(State(state): State<AppState>, Doer(me, by): Doer, d: Delegated, Path(id): Path<String>) -> ApiResult<StatusCode> {
     match state.ai.get(&id) {
         Some(s) if can_manage(&me, &s) && d.allows(s.tunnel_id) => {
-            ai::close(&state, &s.id, CloseReason::ClosedByUser).await;
+            if ai::close(&state, &s.id, CloseReason::ClosedByUser).await.is_some() {
+                super::sessions::tell_ended(&state, &by, (s.user_id, &s.user_name), crate::presence::Kind::Ai, s.tunnel_id).await;
+            }
             Ok(StatusCode::NO_CONTENT)
         }
         _ => Err(ApiError::drf_not_found()),

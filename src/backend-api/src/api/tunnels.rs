@@ -2,7 +2,7 @@
 //! 目標使用者名稱查詢、預設使用者名稱、服務金鑰。對應 authorized_keys/views.py。
 
 use crate::util::{JsonAt, Locked};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use axum::extract::{Path, Query, State};
@@ -16,13 +16,13 @@ use sqlx::SqliteConnection;
 use super::detached::Told;
 use super::notify;
 use super::serialize::{endpoint_json, presence_json, tunnel_json, way_in_json};
-use super::AppJson;
+use super::{tunnel_log, AppJson};
 use crate::access_change::{Actor, Doer, Via};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, tunnels::{Creation, Tunnel, TunnelPatch}, users::User};
+use crate::db::{self, tunnels::{Creation, Seen, Tunnel, TunnelPatch, Updated}, users::User};
 use crate::device_keys::authorized_keys::parse_public_key;
-use crate::gateway::{Stored, Withdrawn};
+use crate::gateway::Stored;
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::operation::{self, Kind, Refused};
 use crate::permissions::{self, Permission};
@@ -168,7 +168,7 @@ async fn single_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
     let count = db::sharing::sharee_ids(&state.db, t.id).await?.len() as i64;
     let mut v = tunnel_json(t, eff, count, state.config.tz_offset_minutes);
     // 標籤與我的釘選也給單筆（詳細資訊視窗編輯標籤用）。/ Labels and my pin, for the details dialog.
-    v.put("labels", json!(db::tunnel_tags::labels_of(&state.db, t.id).await?));
+    v.put("labels", json!(db::tunnel_tags::labels_of(&state.db.read, t.id).await?));
     v.put("pinned", json!(db::tunnel_tags::pinned_by(&state.db, user_id).await?.contains(&t.id)));
     v.put("group_id", json!(db::groups::tunnel_group_of(&state.db, user_id).await?.get(&t.id)));
     let live = u16::try_from(t.reverse_port).ok().and_then(|p| state.status.endpoints().get(&p).cloned());
@@ -362,7 +362,7 @@ async fn endpoint_for(state: &AppState, user_id: i64, is_superuser: bool, t: &Tu
 /// The fields only owner / ADMIN may change: the device key (what identifies the machine) or the tunnel's number.
 const IDENTITY_FORBIDDEN: &str = "Only the tunnel owner or an ADMIN sharee can change the device key or the reverse port.";
 
-async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i64, body: Value, partial: bool) -> ApiResult<Json<Value>> {
+async fn apply_update(state: &AppState, Doer(user, by): &Doer, headers: &HeaderMap, id: i64, body: Value, partial: bool) -> ApiResult<Json<Value>> {
     let mut t = visible_tunnel(state, user.id, id).await?;
     if !partial {
         validate_full(&body)?;
@@ -421,13 +421,6 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     }
     let description = body.get("description").map(|v| v.as_str().map(str::to_string));
     let default_username = body.get("default_username").map(|v| v.as_i64());
-    // 預設帳號必須是這條隧道自己的帳號（別條的、不存在的回同一個錯，看不出差別）。
-    // The default account has to be one of this tunnel's own (another tunnel's and a missing one answer alike).
-    if let Some(Some(uid)) = default_username {
-        if db::tunnels::username_by_id(&state.db, uid).await?.filter(|u| u.reverse_server_id == id).is_none() {
-            return Err(not_this_tunnels_account(uid));
-        }
-    }
     // 金鑰與號碼只寫這個請求真的改了的；沒改的不送，就不會蓋掉別人剛換的。整段跑到完，請求中途斷了也一樣
     // （`detached::to_the_end`）。/ A key or number is written only when this request changed it: one it did not change is
     // left out, so it cannot undo someone else's change. It all runs to the end even if the request goes away
@@ -440,9 +433,18 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
         default_username,
     };
     let updated = {
-        let (state, user) = (state.clone(), user.clone());
+        let (state, by) = (state.clone(), by.clone());
         super::detached::to_the_end(async move {
             let _operation = operation;
+            // 預設帳號必須是這條隧道自己的帳號（別條的、不存在的回同一個錯，看不出差別），到寫完都是：拿掉帳號的改動排在這前面或後面（`Gate::hold`）。
+            // The default account has to be one of this tunnel's own (another tunnel's and a missing one answer alike), and to be so until it is written: a change that
+            // removes the account comes before this or after it (`Gate::hold`).
+            let turn = if change.default_username.is_some() { Some(state.access.hold().await) } else { None };
+            if let Some(Some(uid)) = change.default_username {
+                if db::tunnels::username_by_id(&state.db, uid).await?.filter(|u| u.reverse_server_id == id).is_none() {
+                    return Ok(Err(not_this_tunnels_account(uid)));
+                }
+            }
             let written = db::tunnels::update(
                 &state.db,
                 id,
@@ -453,9 +455,17 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
                     description: change.description.as_ref().map(|d| d.as_deref()),
                     default_username_id: change.default_username,
                 },
+                async |conn: &mut SqliteConnection, was: &Seen, is: &Seen| {
+                    let mut lines = state.gateway.event_log().lines();
+                    for (kind, line) in tunnel_log::changed(&by, was, is) {
+                        lines.tell(&mut *conn, kind, Some(id), &line).await?;
+                    }
+                    Ok(lines)
+                },
                 |before, after| state.publish_destination(Some(Device::of(before)), Some(Device::of(after))),
             )
             .await?;
+            drop(turn);
             // 寫入的那一刻名稱被擋（先前問的時候還可以）：一樣回欄位錯誤，什麼都沒寫。/ The name was stopped at
             // the moment of writing (it was fine when asked before): the same field error, and nothing was written.
             let written = match written {
@@ -463,10 +473,13 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
                 Err(db::tunnels::NameStopped::Taken) => return Ok(Err(ApiError::field("host_friendly_name", NAME_TAKEN))),
                 Err(db::tunnels::NameStopped::Refused(refusal)) => return Ok(Err(ApiError::field("host_friendly_name", refusal.message()))),
             };
-            let Some((before, after, withdrawn)) = written else { return Ok(Err(ApiError::drf_not_found())) };
+            let Some(Updated { before, after, told: lines, published: withdrawn }) = written else { return Ok(Err(ApiError::drf_not_found())) };
+            // 金鑰或號碼換了：舊目的地的連線斷掉（舊金鑰的不該留著，新號碼要等裝置重連才生效）。/ The key or the number changed: the old destination's connections
+            // are dropped (the old key's must not linger, and a new number takes effect when the device reconnects).
             if Device::of(&before) != Device::of(&after) {
-                destination_changed(&state, &user, &before, &after, withdrawn).await;
+                state.gateway.cut(withdrawn, if before.reverse_port != after.reverse_port { "reverse port changed" } else { "device key changed" }).await;
             }
+            lines.committed().await;
             Ok(Ok(after))
         })
         .await
@@ -494,14 +507,22 @@ struct Change {
 pub(crate) async fn make(state: &AppState, by: Actor, decide: impl Future<Output = ApiResult<Creation>> + Send + 'static, committed: impl FnOnce() + Send + 'static) -> ApiResult<Tunnel> {
     let state = state.clone();
     let made = super::detached::to_the_end(async move {
-        let tell = async |conn: &mut SqliteConnection, t: &Tunnel| crate::device_keys::change::came_with(&state, &by, conn, t).await;
-        let (t, told, withdrawn) = db::tunnels::create_and(&state.db, decide, tell, |t| {
+        let tell = async |conn: &mut SqliteConnection, t: &Tunnel| {
+            // 新的通道只有自己加進來的（[`Creation::joined`]）才已經有預設帳號。/ Of the new ones, only one that joined by itself has a default account already ([`Creation::joined`]).
+            let joined = db::tunnels::seen(&mut *conn, t.id).await?.and_then(|seen| seen.account);
+            let owner = tunnel_log::somebody_elses(&state.db, &by, t).await?;
+            let mut lines = state.gateway.event_log().lines();
+            lines.tell(&mut *conn, "tunnel_created", Some(t.id), &tunnel_log::created(&by, t, owner.as_deref(), joined.as_deref())).await?;
+            crate::device_keys::change::came_with(&by, conn, &mut lines, t).await?;
+            Ok(lines)
+        };
+        let (t, lines, withdrawn) = db::tunnels::create_and(&state.db, decide, tell, |t| {
             committed();
             state.publish_destination(None, Some(Device::of(t)))
         })
         .await?;
         state.gateway.cut(withdrawn, "a new tunnel took this reverse port").await;
-        state.gateway.event_log().committed(told).await;
+        lines.committed().await;
         state.device_keys.kick(t.id);
         if let Err(e) = notify::tunnel_updated(&state, &t).await {
             tracing::warn!(tunnel_id = t.id, error = %e, "a new tunnel's pages could not be told");
@@ -516,32 +537,14 @@ fn stopped<T>(e: tokio::task::JoinError) -> sqlx::Result<T> {
     Err(sqlx::Error::Protocol(format!("the change stopped before it finished: {e}")))
 }
 
-/// 裝置金鑰或號碼換了：斷開舊目的地的連線（舊金鑰的不該留著，新號碼要等裝置重連才生效），記在這條隧道的紀錄裡。指紋就好，
-/// 不記整把金鑰。/ The device key or number changed: drop the old destination's connections (the old key's must not linger,
-/// and a new number takes effect when the device reconnects) and log it on the tunnel. Fingerprints only.
-async fn destination_changed(state: &AppState, user: &User, old: &Tunnel, new: &Tunnel, withdrawn: Withdrawn) {
-    let port_changed = old.reverse_port != new.reverse_port;
-    state.gateway.cut(withdrawn, if port_changed { "reverse port changed" } else { "device key changed" }).await;
-    let port = u16::try_from(new.reverse_port).ok();
-    let fp = |k: &str| parse_public_key(k).map(|p| p.fingerprint).unwrap_or_else(|| "?".into());
-    if fp(&old.key) != fp(&new.key) {
-        let msg = format!("{} changed the device key of tunnel {}: {} → {}", user.username, new.host_friendly_name, fp(&old.key), fp(&new.key));
-        state.gateway.event("device_key_changed", None, port, Some(new.id), msg).await;
-    }
-    if port_changed {
-        let msg = format!("{} changed the reverse port of tunnel {}: {} → {}", user.username, new.host_friendly_name, old.reverse_port, new.reverse_port);
-        state.gateway.event("reverse_port_changed", None, port, Some(new.id), msg).await;
-    }
-}
-
 #[utoipa::path(put, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::TunnelWrite, responses((status = 200, body = super::schemas::Tunnel), (status = 403, description = "Needs EDIT permission; a new device key or reverse port needs owner / ADMIN and, with a second factor, `reauth` (reauth_required)", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    apply_update(&state, &user, &headers, id, body, false).await
+async fn update(State(state): State<AppState>, who: Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    apply_update(&state, &who, &headers, id, body, false).await
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::TunnelPatch, responses((status = 200, body = super::schemas::Tunnel), (status = 403, description = "Needs EDIT permission; a new device key or reverse port needs owner / ADMIN and, with a second factor, `reauth` (reauth_required)", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn partial_update(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    apply_update(&state, &user, &headers, id, body, true).await
+async fn partial_update(State(state): State<AppState>, who: Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    apply_update(&state, &who, &headers, id, body, true).await
 }
 
 /// 碰得到這條隧道的有效 grant。不限隧道的只算看得到這條隧道的人的（其他人的授權本來就碰不到它）。
@@ -711,6 +714,36 @@ fn not_seen(t: &Tunnel, why: &str, p: &crate::tunnel_service::Prepared) -> ApiEr
     )
 }
 
+/// Telepy 自己這邊沒刪成（存不進去）：通道還在，在裝置上做過什麼、接下來怎麼辦也說出來。/ Telepy's own part failed (it couldn't be saved): the tunnel is still there, and
+/// what was done on the device by then is said, with what to do next.
+fn not_deleted(t: &Tunnel, service: Option<&crate::tunnel_service::Removal>, keys: &crate::device_keys::Cleanup) -> ApiError {
+    let done = done_by_then(service, keys);
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        json!({ "error": format!("\"{}\" was not deleted: Telepy could not save it.{done}", t.host_friendly_name), "code": "not_deleted" }),
+    )
+}
+
+/// 在裝置上做過的，看到什麼說什麼：裝置自己斷了線，跑通道的東西才算不在了；拿掉一部分、還連著的（要 root 的那些還在），只說可能。還連著才進得去放回金鑰。
+/// What was done on the device, as far as it was seen: what ran the tunnel is gone only once the device dropped by itself; with some of it taken away and the device still
+/// connected (what needs root is still there) it only may be. Keys can be put back only while it is connected.
+fn done_by_then(service: Option<&crate::tunnel_service::Removal>, keys: &crate::device_keys::Cleanup) -> String {
+    const NEXT: &str = "delete the tunnel again, or set it up on the device again.";
+    let stopped = service.is_some_and(|s| s.stopped);
+    let taken_apart = service.is_some_and(|s| s.launched || s.accounts.iter().flat_map(|a| &a.items).any(|i| i.kind == "removed"));
+    let keys_off = keys.keys_removed > 0 || keys.accounts.iter().any(|a| a.service_key_removed);
+    let mut said = String::new();
+    if stopped {
+        said.push_str(&format!(" What ran the tunnel on the device is gone already: {NEXT}"));
+    } else if taken_apart {
+        said.push_str(&format!(" Part of what runs the tunnel on the device may be gone already: {NEXT}"));
+    }
+    if keys_off && !stopped {
+        said.push_str(" Telepy is trying to put back the keys it had taken off the device.");
+    }
+    said
+}
+
 /// 刪除本身（REST 與 MCP 的 `delete_tunnel` 共用；兩邊都讓它在自己的 task 裡跑到完）。裝置上的服務與金鑰同時清，服務一停就
 /// 從 Telepy 刪掉，最後才看它會不會又來：看的那十幾秒只決定報告怎麼寫，不該擋著刪除。
 /// The delete itself, shared by REST and MCP's `delete_tunnel`; both let it run to the end in a task of its own. The
@@ -724,10 +757,11 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
     let operation = operation::take(&state.db, &t, Kind::Delete).await?;
     let t = operation.tunnel.clone();
     let audience = notify::tunnel_audience(&state, &t).await?;
+    let owner = tunnel_log::somebody_elses(&state.db, by, &t).await?;
     let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
     // 要整個撤銷的 grant：只接受碰得到這條隧道、而且這個人可以撤銷的。/ Only grants that reach the tunnel and may be revoked.
-    let requested: std::collections::HashSet<i64> = opts.revoke_grant_ids.as_deref().unwrap_or("").split(',').filter_map(|v| v.trim().parse().ok()).collect();
-    let revoke: std::collections::HashSet<i64> = affected_grants(&state, &t, &audience)
+    let requested: BTreeSet<i64> = opts.revoke_grant_ids.as_deref().unwrap_or("").split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let revoke: BTreeSet<i64> = affected_grants(&state, &t, &audience)
         .await?
         .into_iter()
         .filter(|(g, c)| requested.contains(&g.id) && crate::oauth::may_revoke_whole(g.user_id == user.id, user.is_superuser, *c))
@@ -759,28 +793,55 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
     // 刪掉之前就開始聽，被拒的那一下才不會漏掉。/ Listened to from before the rows go, so no refused attempt is missed.
     let mut refused = state.gateway.refused_keys();
     steps.start("telepy", json!({}));
-    let ai_closed = crate::ai::close_for_tunnel(&state, t.id, crate::ai::CloseReason::TunnelDeleted).await;
-    // 錄影檔先刪（列跟著隧道刪）。/ Recording files first (their rows go with the tunnel).
-    crate::recording::forget_tunnel(&state, id).await;
-    // 斷了幾條，算進報告的「原本連著」。/ What it cut counts in the report's "was connected".
-    let withdrawn = crate::access_change::delete_tunnel(&state, id, || state.publish_destination(Some(Device::of(&t)), None)).await?;
-    let disconnected = state.gateway.cut(withdrawn, "the tunnel was deleted").await;
-    // webhook 的限定清單裡也拿掉。/ Out of every webhook's tunnel list too.
-    db::webhooks::forget_tunnel(&state.db, id).await?;
-    state.webhooks.invalidate();
-    // 這條隧道的通道 token 全部撤銷（它們只為這條隧道存在）。/ Its tunnel tokens are revoked (they exist for this tunnel only).
-    super::machine_tokens::revoke_for_tunnel(&state, id, "Telepy").await?;
-    // 個人 API token 的隧道清單裡也拿掉。/ Out of every API token's tunnel list too.
-    db::api_tokens::detach_tunnel(&state.db, id).await?;
+    let skipped = operation.skipped_by().filter(|_| steps.left_undone()).map(|who| who.to_string());
+    // 通道、它的 token、只為它存在的登入，和說這些的每一行，一起成立或一起沒發生。/ The tunnel, its tokens, the sign-ins that were for it alone and every
+    // line about them hold together, or none of it happened.
+    let tell = async |conn: &mut SqliteConnection, gone: &Tunnel| {
+        let mut lines = state.gateway.event_log().lines();
+        lines.tell(&mut *conn, "tunnel_deleted", Some(id), &tunnel_log::deleted(by, gone, owner.as_deref(), cleanup.keys_left, skipped.as_deref())).await?;
+        let tokens = super::machine_tokens::revoke_for_tunnel(&state, &mut *conn, &mut lines, id, by).await?;
+        let sign_ins = super::oauth::detach_tunnel(&state, conn, &mut lines, gone, by, opts.revoke_grants.unwrap_or(false), &revoke).await?;
+        Ok((lines, tokens, sign_ins))
+    };
+    let deleted = async {
+        // 列會跟著通道刪掉，檔案等真的刪成了才刪：沒刪成的通道，錄影還在。/ Their rows go with the tunnel; the files only once it is really deleted, so that a tunnel that
+        // stays keeps its recordings.
+        let recordings = db::recordings::for_tunnel(&state.db, id).await?;
+        let gone = crate::access_change::delete_tunnel(&state, id, tell, || state.publish_destination(Some(Device::of(&t)), None)).await?;
+        Ok::<_, sqlx::Error>(gone.map(|gone| (gone, recordings)))
+    };
+    let deleted = match deleted.await {
+        Ok(deleted) => deleted,
+        Err(e) => {
+            tracing::error!(tunnel = id, error = %e, "a tunnel was not deleted: its own part could not be saved");
+            // 先放掉這條通道，同步才肯碰它；拿掉的金鑰放回去，不等下一輪。/ Let the tunnel go first, or the sync leaves it alone; the keys taken off are put back without waiting
+            // for its next round.
+            crate::device_install::finish(&state, operation).await;
+            state.device_keys.kick(id);
+            return Err(not_deleted(&t, service.as_ref().ok(), &cleanup));
+        }
+    };
+    let (((lines, tokens, (signed_out, detached)), withdrawn), recordings) = deleted.ok_or_else(ApiError::drf_not_found)?;
+    // 刪成了，之後的都是收尾，沒有一步停得下來。記憶體裡的先忘掉（token、金鑰、釘選的 host key、在裝置上看過的：這台機器從此沒有主人），再斷線：裝置的通道不等
+    // agent 的 session 和瀏覽器，那些要等別人回答才關得掉。
+    // It is deleted, and nothing after this can stop. What memory holds is forgotten first (tokens, keys, the pinned host keys, what was seen on the device: the machine
+    // has no owner any more), then connections are cut: the device's tunnel doesn't wait for the agents' sessions and browsers, which close only once somebody else has
+    // answered.
     state.api_tokens.invalidate();
-    crate::ssh::tunnel_keys::forget(&state, id).await;
-    // 安裝代號進帳本：之後在同一台機器上看到 `telepy-<代號>` 就知道是這條刪掉的隧道留下的。
-    // The install id goes to the ledger, so a leftover `telepy-<id>` on the machine is recognised later.
-    db::device_install::retire(&state.db, id, &t.host_friendly_name, t.user_id).await?;
-    // 釘選的 host key 跟著隧道刪了：這台機器從此沒有主人，快取與被拒的認領也清掉。
-    // The pinned host keys went with the tunnel (the machine is unowned now); drop the cache and any refused claim.
+    state.tunnel_keys.forget(id);
     state.host_keys.invalidate(id);
-    let (revoked, detached) = super::oauth::detach_tunnel(&state, &t, by, opts.revoke_grants.unwrap_or(false), &revoke).await?;
+    state.device_keys.forget_tunnel(Device::of(&t));
+    // 斷了幾條，算進報告的「原本連著」。/ What it cut counts in the report's "was connected".
+    let (ai_closed, disconnected) = tokio::join!(crate::ai::close_for_tunnel(&state, id, crate::ai::CloseReason::TunnelDeleted), state.gateway.cut(withdrawn, "the tunnel was deleted"));
+    super::machine_tokens::after_revoking(&state, &tokens).await;
+    for grant in &signed_out {
+        crate::ai::close_for_grant(&state, *grant, crate::ai::CloseReason::Revoked).await;
+    }
+    // 到這裡才忘：只看這條通道的 webhook，也該聽到上面那些 session 結束了。/ Only now: a webhook for this tunnel alone should still hear that those sessions ended.
+    state.webhooks.invalidate();
+    lines.committed().await;
+    crate::recording::unlink_all(&state, id, &recordings).await;
+    let revoked = signed_out.len();
     steps.end("telepy", "done", json!({ "ai_sessions": ai_closed, "revoked": revoked, "detached": detached }));
     steps.start("disconnect", json!({}));
     steps.end("disconnect", "done", json!({ "was_connected": disconnected > 0 }));
@@ -936,7 +997,7 @@ impl DeviceSide<'_> {
         }
         // 清理拿到裝置的鎖之後讀到幾把：鎖前面還在跑的同步可能又裝了幾把，比上面先讀的數多。/ How many keys the cleanup read
         // once it held the device's lock: a sync still running ahead of it may have installed more than counted above.
-        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let seen = std::sync::atomic::AtomicUsize::new(keys_before);
         let cleanup = tokio::select! {
             c = forget_tunnel(state, t, options, self.accounts, &seen) => Some(c),
             _ = self.operation.skip_requested(), if !forced => None,
@@ -952,7 +1013,7 @@ impl DeviceSide<'_> {
         // 跳過裝置（在這一步之前或之中）：Telepy 裝過的可能都還在。/ The device skipped (before or during this step): what
         // Telepy installed may all still be there.
         if forced {
-            cleanup.keys_left = cleanup.keys_left.max(keys_before).max(seen.load(std::sync::atomic::Ordering::Relaxed));
+            cleanup.keys_left = cleanup.keys_left.max(seen.load(std::sync::atomic::Ordering::Relaxed));
         }
         if forced && keys_online {
             steps.end("keys", "skipped", json!({ "reason": "forced", "keys_left": cleanup.keys_left }));
@@ -997,9 +1058,9 @@ impl DeviceSide<'_> {
 /// Tell a running delete to stop waiting for the device (force delete): the device steps not finished yet end as
 /// skipped and Telepy's own part still runs. Whoever may delete may ask; nothing running → 409 `not_deleting`.
 #[utoipa::path(post, path = "/api/reverse/server/{id}/delete/skip-device", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The running delete was told to skip the device", body = super::schemas::DeleteSkipDevice), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = not_deleting", body = super::schemas::ErrorBody)))]
-async fn delete_skip_device(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn delete_skip_device(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let t = deletable_tunnel(&state, user.id, id).await?;
-    if !operation::skip_device(&t) {
+    if !operation::skip_device(&t, &by) {
         return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is not being deleted right now.", "code": "not_deleting" })));
     }
     tracing::info!(tunnel = t.id, by = %user.username, "tunnel delete told to skip the device");
@@ -1052,6 +1113,11 @@ impl DeleteSteps<'_> {
         self.done.locked().push(said);
     }
 
+    /// 有哪一步因為被叫跳過裝置而沒做（完）。/ Whether a step was left undone because the delete was told to skip the device.
+    fn left_undone(&self) -> bool {
+        self.done.locked().iter().any(|said| said.at("reason") == "forced")
+    }
+
     /// 結束的每一步，照 [`DELETE_STEPS`] 的順序（同時做的兩步誰先結束都一樣）。/ Every step that ended, in the order of
     /// [`DELETE_STEPS`] (whichever of the two side by side ended first).
     fn report(&self) -> Vec<Value> {
@@ -1096,35 +1162,33 @@ fn not_this_tunnels_account(id: i64) -> ApiError {
 
 /// `SetDefaultUsernameView`
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/default-username", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DefaultUsernameRequest, responses((status = 200, body = super::schemas::DefaultUsernameResponse), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_default_username(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_default_username(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    // 選好的帳號不會在寫進去之前被拿掉（`Gate::hold`）。/ The account chosen can't be removed before it is written (`Gate::hold`).
+    let turn = state.access.hold().await;
+    let mut change = state.gateway.event_log().change().await?;
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     if !permissions::check_access(&state.db, user.id, &t, Permission::Edit).await? {
         return Err(ApiError::forbidden("You do not have permission to update this tunnel"));
     }
-    let details = format!("Default username updated for tunnel '{}'", t.host_friendly_name);
-    match json_i64(&body, "default_username_id") {
-        None => {
-            db::tunnels::set_default_username(&state.db, id, None).await?;
-            let t = db::tunnels::by_id(&state.db, id).await?.unwrap_or(t);
-            notify::tunnel_updated(&state, &t).await?;
-            notify::tunnel_users(&state, &t, "TUNNEL-USERNAMES-UPDATED", &details).await?;
-            Ok(Json(json!({ "message": "Default username cleared" })))
-        }
+    let account = match json_i64(&body, "default_username_id") {
+        None => None,
         Some(uid) => {
-            let u = db::tunnels::username_by_id(&state.db, uid).await?.filter(|u| u.reverse_server_id == id);
-            let Some(u) = u else {
-                return Err(ApiError::bad_request("Username not found for this tunnel"));
-            };
-            db::tunnels::set_default_username(&state.db, id, Some(u.id)).await?;
-            let t = db::tunnels::by_id(&state.db, id).await?.unwrap_or(t);
-            notify::tunnel_updated(&state, &t).await?;
-            notify::tunnel_users(&state, &t, "TUNNEL-USERNAMES-UPDATED", &details).await?;
-            Ok(Json(json!({
-                "message": format!("Default username set to {}", u.username),
-                "default_username_id": u.id,
-            })))
+            let own = db::tunnels::username_by_id(&state.db, uid).await?.filter(|u| u.reverse_server_id == id);
+            Some(own.ok_or_else(|| ApiError::bad_request("Username not found for this tunnel"))?)
         }
-    }
+    };
+    let was = db::tunnels::seen(change.conn(), id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
+    db::tunnels::set_default_username(change.conn(), id, account.as_ref().map(|u| u.id)).await?;
+    tunnel_log::tell_changed(&mut change, &by, id, &was).await?;
+    change.commit().await?;
+    drop(turn);
+    let t = db::tunnels::by_id(&state.db, id).await?.unwrap_or(t);
+    notify::tunnel_updated(&state, &t).await?;
+    notify::tunnel_users(&state, &t, "TUNNEL-USERNAMES-UPDATED", &format!("Default username updated for tunnel '{}'", t.host_friendly_name)).await?;
+    Ok(Json(match account {
+        None => json!({ "message": "Default username cleared" }),
+        Some(u) => json!({ "message": format!("Default username set to {}", u.username), "default_username_id": u.id }),
+    }))
 }
 
 // ---------------------------------------------------------------- pins / labels
@@ -1147,7 +1211,8 @@ async fn unpin(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id)
 /// 標籤整組換掉；所有看得到隧道的人共用，所以要 EDIT 以上（owner / EDIT / ADMIN），改完通知大家重抓。
 /// Replace the labels. They are shared, so EDIT and up only; the tunnel audience is told to refetch.
 #[utoipa::path(put, path = "/api/reverse/server/{id}/labels", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::LabelsRequest, responses((status = 200, body = super::schemas::LabelsRequest), (status = 400, description = "{\"labels\": [message]}", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_labels(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_labels(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let mut change = state.gateway.event_log().change().await?;
     let t = visible_tunnel(&state, user.id, id).await?;
     if !permissions::check_access(&state.db, user.id, &t, Permission::Edit).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to edit this tunnel."));
@@ -1160,7 +1225,10 @@ async fn set_labels(State(state): State<AppState>, AuthUser(user): AuthUser, Pat
         return Err(ApiError::field("labels", "Labels must be strings."));
     }
     let labels = db::tunnel_tags::normalize_labels(&input).map_err(|m| ApiError::field("labels", m))?;
-    db::tunnel_tags::replace_labels(&state.db, t.id, &labels).await?;
+    let was = db::tunnels::seen(change.conn(), t.id).await?.ok_or_else(ApiError::drf_not_found)?;
+    db::tunnel_tags::replace_labels(change.conn(), t.id, &labels).await?;
+    tunnel_log::tell_changed(&mut change, &by, t.id, &was).await?;
+    change.commit().await?;
     notify::tunnel_updated(&state, &t).await?;
     Ok(Json(json!({ "labels": labels })))
 }
@@ -1246,4 +1314,38 @@ async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path
         Stored::Failed => return Err(probe_error(StatusCode::INTERNAL_SERVER_ERROR, "not_stored", "The result could not be saved, so nothing was updated. The server's log says why.")),
     }
     Ok(Json(endpoint_for(&state, user.id, user.is_superuser, &t).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::done_by_then;
+    use crate::device_keys::{AccountCleanup, Cleanup};
+    use crate::tunnel_service::{AccountResult, Item, Removal};
+
+    /// 沒刪成的時候說在裝置上做過什麼：只說看到的。還連著的，跑通道的東西不算不在了；斷了的，不說會把金鑰放回去。
+    /// When a delete fails, what was done on the device is said as far as it was seen: with the device still connected what runs the tunnel is not said to be gone, and
+    /// with it gone nothing is said about putting keys back.
+    #[test]
+    fn a_failed_delete_says_what_was_done_on_the_device() {
+        const GONE: &str = " What ran the tunnel on the device is gone already: delete the tunnel again, or set it up on the device again.";
+        const PARTLY: &str = " Part of what runs the tunnel on the device may be gone already: delete the tunnel again, or set it up on the device again.";
+        const KEYS: &str = " Telepy is trying to put back the keys it had taken off the device.";
+        let removal = |items: &[&str], launched: bool, stopped: bool| {
+            let items = items.iter().map(|kind| Item { kind: kind.to_string(), what: "systemd".into(), detail: String::new() }).collect();
+            let pi = AccountResult { account: "pi".into(), platform: None, os: None, items, error: None, interrupted: false };
+            Some(Removal { accounts: vec![pi], found: true, launched, stopped, came_back: false, handed_over: None, kept: None })
+        };
+        let on = Cleanup::default();
+        let off = Cleanup { accounts: vec![AccountCleanup { account: "pi".into(), removed: 0, service_key_removed: true, error: None }], ..Default::default() };
+        for (what, service, keys, want) in [
+            ("nothing was touched", None, &on, vec![]),
+            ("only its keys", None, &off, vec![KEYS]),
+            ("something was found, and it needs root", removal(&["found", "needs_root"], false, false), &on, vec![]),
+            ("some of it removed, the rest needs root, still connected", removal(&["found", "removed", "needs_root"], false, false), &off, vec![PARTLY, KEYS]),
+            ("told to stop, still connected", removal(&["found"], true, false), &on, vec![PARTLY]),
+            ("stopped", removal(&["found", "removed"], true, true), &off, vec![GONE]),
+        ] {
+            assert_eq!(done_by_then(service.as_ref(), keys), want.concat(), "{what}");
+        }
+    }
 }

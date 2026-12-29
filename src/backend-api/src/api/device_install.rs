@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::{json, Value};
 
+use crate::access_change::{Actor, Doer};
 use crate::auth::AuthUser;
 use crate::db;
 use crate::device_install::{self, NotDone};
@@ -96,35 +97,35 @@ async fn survey_now(state: &AppState, tunnel: db::tunnels::Tunnel) -> ApiResult<
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/carrier", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The check ran (`carrier.state` = current | updated | failed | skipped); the view after it", body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy", body = super::schemas::ErrorBody)))]
-async fn carrier(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+async fn carrier(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
     // 送幾 MB 過隧道可能要一陣子：在自己的 task 裡做完（見 `super::detached`）。/ Sending MBs may take a while: finished in its own task.
-    super::detached::run(&state, user.id, &headers, "device_install.carrier", Some(id), async move { carrier_now(&st, tunnel, user.username).await }).await
+    super::detached::run(&state, user.id, &headers, "device_install.carrier", Some(id), async move { carrier_now(&st, tunnel, by).await }).await
 }
 
-async fn carrier_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
+async fn carrier_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: Actor) -> ApiResult<Json<Value>> {
     device_install::carrier_check(state, &tunnel, Some(&by)).await.map_err(|e| not_done(e, &tunnel))?;
     Ok(Json(now(state, tunnel.id).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/rename", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The rename ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]
-async fn rename(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+async fn rename(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
     super::detached::run(&state, user.id, &headers, "device_install.rename", Some(id), async move {
-        let done = device_install::rename(&st, &tunnel, &user.username).await;
+        let done = device_install::rename(&st, &tunnel, &by).await;
         reported(&st, tunnel, done).await
     })
     .await
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/tidy", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The removal of the extra copies ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]
-async fn tidy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+async fn tidy(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
     super::detached::run(&state, user.id, &headers, "device_install.tidy", Some(id), async move {
-        let done = device_install::tidy(&st, &tunnel, &user.username).await;
+        let done = device_install::tidy(&st, &tunnel, &by).await;
         reported(&st, tunnel, done).await
     })
     .await
@@ -134,11 +135,11 @@ async fn tidy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id):
 /// Move an earlier-layout install to the settings layout with the way it connects left as it is (a fresh install id;
 /// the rename's make-before-break).
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/update", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The update of the files ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "busy | device_offline | no_accounts", body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
     super::detached::run(&state, user.id, &headers, "device_install.update", Some(id), async move {
-        let done = device_install::update_files(&st, &tunnel, &user.username).await;
+        let done = device_install::update_files(&st, &tunnel, &by).await;
         reported(&st, tunnel, done).await
     })
     .await
@@ -147,14 +148,14 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
 /// 換連線方式（`{transport: auto | websocket | ssh}`）：同改名的先接上再拆舊的，新服務用新的安裝代號、連現在的 SSH 主機。
 /// Switch how the device connects: the rename's make-before-break with a fresh install id and the current SSH host.
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/switch", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceInstallSwitchRequest, responses((status = 200, description = "The switch ran (see ok / steps / code — no_carrier when the device has neither a prebuilt telepy-carrier nor python3); the view after it", body = super::schemas::DeviceInstallRename), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]
-async fn switch(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+async fn switch(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let transport = super::join::parse_device_transport(body.get("transport").and_then(Value::as_str).map(str::to_string))?;
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
     let sw = device_install::Switch { transport, ws_url: super::join::ws_url(&base), carrier_url: format!("{base}/api/join/carrier") };
     let st = state.clone();
     super::detached::run(&state, user.id, &headers, "device_install.switch", Some(id), async move {
-        let done = device_install::switch_transport(&st, &tunnel, &user.username, sw).await;
+        let done = device_install::switch_transport(&st, &tunnel, &by, sw).await;
         reported(&st, tunnel, done).await
     })
     .await

@@ -44,14 +44,8 @@ impl Db {
             .foreign_keys(false); // Django 建的表沒有 ON DELETE CASCADE；串聯刪除由程式負責。
         // WAL 記在檔案裡，設定它就是改那個檔案（空的也會寫進東西）。/ WAL is kept in the file, so setting it changes that file (an empty one gets written to).
         let opts = if create { opts.journal_mode(SqliteJournalMode::Wal) } else { opts };
-        let write = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(opts.clone())
-            .await?;
-        let read = SqlitePoolOptions::new()
-            .max_connections(8)
-            .connect_with(opts.read_only(false))
-            .await?;
+        let write = connections(1).connect_with(opts.clone()).await?;
+        let read = connections(8).connect_with(opts.read_only(false)).await?;
         Ok(Self { read, write, audit: Default::default() })
     }
 
@@ -90,6 +84,30 @@ impl Db {
         });
         steps
     }
+}
+
+/// 最多 `max` 條連線的池。還在交易裡的連線不放回去，關掉，下一個人拿到新的：SQLite 有時會自己把整個交易退掉（磁碟滿了、讀寫出錯），sqlx 的 ROLLBACK 就失敗，
+/// 從此以為那個交易還開著，之後的每一個都只是裡面的一段：說提交了，卻誰也看不到，重開就沒了。這是讀 sqlx-sqlite 0.8.6 得到的（`connection/worker.rs` 的
+/// `Command::Rollback` 失敗時不減深度）：升級 sqlx 時再讀一次。
+/// A pool of at most `max` connections. One still inside a transaction is closed instead of being put back, and the next caller gets a new one: SQLite sometimes ends
+/// a whole transaction by itself (a full disk, an I/O error); sqlx's ROLLBACK then fails, it takes that transaction for open from there on, and every later one is only a
+/// part of it: said to be committed, seen by nobody and gone at the next start. Read in sqlx-sqlite 0.8.6 (`Command::Rollback` in `connection/worker.rs` doesn't lower
+/// the depth when it fails): read it again when sqlx is upgraded.
+fn connections(max: u32) -> SqlitePoolOptions {
+    SqlitePoolOptions::new().max_connections(max).after_release(|conn, _| {
+        Box::pin(async move {
+            if !conn.is_in_transaction() {
+                return Ok(true);
+            }
+            // 沒提交就丟掉的交易只留了話要收回：等那件事做完再看。/ A transaction dropped without a commit has only left word to be rolled back: look again once that is done.
+            conn.ping().await?;
+            let over = !conn.is_in_transaction();
+            if !over {
+                tracing::warn!("closing a database connection: SQLite had ended its transaction by itself (is the disk full?)");
+            }
+            Ok(over)
+        })
+    })
 }
 
 /// 同 [`Db::begin_write`]，開在已經拿在手上的寫入連線上：提交之後還要做一件事才放手的人用（`db::tunnels::create_and`）。
@@ -167,6 +185,35 @@ mod tests {
             }
         }
         assert!(left.is_empty(), "{}", left.join("\n"));
+    }
+
+    /// SQLite 自己把整個交易退掉的時候（磁碟滿了、讀寫出錯；這裡是觸發器），sqlx 還以為它開著。那條連線不能再用：之後寫的都會在一個沒有人提交的交易裡，
+    /// 別的連線看不到，重開就沒了。平常沒提交就丟掉的不用換連線：它自己的暫存表還在。
+    /// When SQLite ends a whole transaction by itself (a full disk, an I/O error; here a trigger), sqlx still takes it for open. That connection must not be used
+    /// again: what is written from then on would be in a transaction nobody commits, unseen by every other connection and gone at the next start. One dropped in the
+    /// ordinary way costs no connection: its own temporary table is still there.
+    #[tokio::test]
+    async fn a_transaction_sqlite_ended_by_itself_does_not_stay_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("db.sqlite3")).await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let full = "CREATE TRIGGER full BEFORE INSERT ON telepy_tunnel_label WHEN NEW.label = 'one too many' BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END";
+        sqlx::query(full).execute(&db.write).await.unwrap();
+        let put = async |label: &str, commit: bool| {
+            let mut tx = db.begin_write().await.unwrap();
+            let done = sqlx::query("INSERT INTO telepy_tunnel_label (tunnel_id, label) VALUES (1, ?)").bind(label).execute(&mut *tx).await.is_ok();
+            if commit {
+                tx.commit().await.unwrap();
+            }
+            done
+        };
+        sqlx::query("CREATE TEMP TABLE of_this_connection (id INTEGER)").execute(&db.write).await.unwrap();
+        let same_one = async || sqlx::query_scalar::<_, bool>("SELECT COUNT(*) > 0 FROM sqlite_temp_master").fetch_one(&db.write).await.unwrap();
+        let left_halfway = (put("left halfway", false).await, same_one().await);
+        let ended_by_sqlite = (put("one too many", false).await, same_one().await);
+        assert_eq!((left_halfway, ended_by_sqlite, put("after", true).await), ((true, true), (false, false), true));
+        let there: Vec<String> = sqlx::query_scalar("SELECT label FROM telepy_tunnel_label").fetch_all(&db.read).await.unwrap();
+        assert_eq!(there, ["after"]);
     }
 
     /// 只是打開已經在那裡的，不會動到它：空的檔案還是空的，用別種日誌的不會被換成 WAL，還沒有的不會被建出來。

@@ -5,11 +5,9 @@
 //! user, or a personal API token (`tpt_…`) → live token → active user. Looked up on every request, so revoking
 //! takes effect immediately rather than when the access token expires.
 
-use crate::util::TimeMath;
 use crate::db::{self, oauth::Client, users::User};
 use crate::oauth;
 use crate::state::AppState;
-use crate::util::db_time;
 
 /// 呼叫者拿的是什麼：OAuth grant（一個 app 的同意）、個人 API token，或網頁登入（REST 版的瀏覽器動作；值 = 使用者 id）。
 /// What the caller holds: an OAuth grant, an API token, or a web sign-in (the REST browser actions; the user id).
@@ -169,9 +167,6 @@ pub fn www_authenticate(issuer: &str, err: McpAuthError) -> String {
     }
 }
 
-/// last_used_at 最多每分鐘寫一次（避免每個 MCP 請求都寫 DB）。/ Touch last_used_at at most once a minute.
-const TOUCH_INTERVAL_SECS: i64 = 60;
-
 /// `/mcp` 的 Bearer：OAuth access token 或個人 API token。API token 用 MCP 時「MCP app」功能也要開著
 /// （那個開關的意思就是「可以接 MCP」）。通道 token 不行：MCP app 該由一個人登入網站、用 OAuth 同意。
 /// The `/mcp` bearer: an OAuth access token or a personal API token; a token used for MCP also needs the "MCP apps"
@@ -187,8 +182,9 @@ pub async fn resolve(state: &AppState, token: &str) -> Result<McpPrincipal, McpA
     Ok(p)
 }
 
-/// OAuth access token 或個人 API token → 呼叫者（REST extractor 與 `/mcp` 共用）。
-/// An OAuth access token or a personal API token → the caller (shared by the REST extractor and `/mcp`).
+/// OAuth access token 或個人 API token → 呼叫者（REST extractor、`/mcp` 與裝置代理共用）。只是認出來：用過這件事由叫的人記（`api_tokens.note_use`）。
+/// An OAuth access token or a personal API token → the caller (shared by the REST extractor, `/mcp` and the device proxy). It only tells who it is: that it was used is for
+/// whoever asks to note (`api_tokens.note_use`).
 pub async fn resolve_delegated(state: &AppState, token: &str) -> Result<McpPrincipal, McpAuthError> {
     if crate::auth::api_tokens::looks_like_token(token) {
         return resolve_api_token(state, token).await;
@@ -250,8 +246,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
 async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, McpAuthError> {
     let claims = state.jwt.verify_mcp(token).map_err(|_| McpAuthError::Invalid)?;
     let grant = db::oauth::grant_by_id(&state.db, claims.grant_id).await.ok().flatten().ok_or(McpAuthError::Invalid)?;
-    let now = chrono::Utc::now();
-    if grant.user_id != claims.user_id || grant.client_id != claims.client_id || !grant.is_active(&db_time(now)) {
+    if grant.user_id != claims.user_id || grant.client_id != claims.client_id || !grant.is_active(&crate::util::now_db()) {
         return Err(McpAuthError::Invalid);
     }
     let user = db::users::by_id(&state.db, claims.user_id).await.ok().flatten().ok_or(McpAuthError::Invalid)?;
@@ -272,12 +267,6 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
     let app = db::oauth::client_by_id(&state.db, &grant.client_id).await.map_err(|_| McpAuthError::Invalid)?;
     let in_a_browser = app.as_ref().is_some_and(|c| !c.device);
     let client_name = app.as_ref().map(|c| c.client_name.clone()).unwrap_or_default();
-    let stale_before = db_time(now.minus(crate::util::span::seconds(TOUCH_INTERVAL_SECS)));
-    if grant.last_used_at.as_deref().map(|t| t < stale_before.as_str()).unwrap_or(true) {
-        if let Err(e) = db::oauth::grant_touch(&state.db, grant.id).await {
-            tracing::warn!(error = %e, grant_id = grant.id, "cannot update grant last_used_at");
-        }
-    }
     // access token 的 scope 可能比 grant 窄（refresh 時縮小過）；兩者取交集。
     // The token's scope may be narrower than the grant's (narrowed on refresh); use the intersection.
     let granted = oauth::scope_list(&grant.scope);

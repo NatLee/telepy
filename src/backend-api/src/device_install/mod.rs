@@ -25,13 +25,14 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::access_change::Actor;
 use crate::db::{self, tunnels::Tunnel};
 use crate::gateway::Carrier;
 use crate::operation::{self, Kind, Operation, Refused};
 use crate::ssh::{device, exec};
 use crate::state::AppState;
 use crate::tunnel_service::{self, AccountResult, Item, Mode, Removal};
-use crate::util::db_to_iso_utc_z;
+use crate::util::{bare_or_quoted, db_to_iso_utc_z, listed, path_or_quoted, quoted_answer};
 use names::Names;
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -383,10 +384,23 @@ impl Run<'_> {
         self.report.error = Some(error);
         self.report
     }
+
+    /// 最後一步：都好了沒有（[`unfinished`]）；沒有的話回給日誌的話。/ The last step: whether all is well ([`unfinished`]); if not, the words for the log.
+    async fn confirm(&mut self, gone: Gone, broken: Option<(&'static str, &str)>, came_back: bool, left: Afterwards) -> Option<String> {
+        let unfinished = unfinished(gone, broken, came_back, &left);
+        let Afterwards { still, unseen } = left;
+        let seen: Vec<String> = (!still.is_empty()).then(|| still.join(", ")).into_iter().chain(unseen.clone()).collect();
+        self.report.error = unseen;
+        self.step("confirm", if unfinished.is_none() { "done" } else { "failed" }, (!seen.is_empty()).then(|| seen.join("; "))).await;
+        self.report.ok = unfinished.is_none();
+        let (code, why) = unfinished?;
+        self.report.code = Some(code.to_string());
+        Some(why)
+    }
 }
 
 /// 把裝置上跑這條隧道的服務換成用安裝代號取名的新服務（先接上再拆舊的）。/ Rename the device's service, make-before-break.
-pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
+pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &Actor) -> Result<Report, NotDone> {
     replace(state, tunnel, by, None, false).await
 }
 
@@ -395,7 +409,7 @@ pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Repor
 /// Switch how the device connects (e.g. to automatic): the same make-before-break, but the new service is named
 /// after a **fresh install id** (so it can run next to the current one), dials the current SSH host and carries the
 /// carrier when needed; once it took over the tunnel adopts the new id and the old one goes to the ledger.
-pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &str, switch: Switch) -> Result<Report, NotDone> {
+pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &Actor, switch: Switch) -> Result<Report, NotDone> {
     replace(state, tunnel, by, Some(switch), false).await
 }
 
@@ -406,18 +420,18 @@ pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &str, switc
 /// method and account, the same server and port, the same route (the owner's own ProxyCommand / jump host, the carrier
 /// and its URL, the proxy all stay); only a fresh install id, with every value in the settings file. Make-before-break
 /// like a switch; unlike one, no route is chosen anew and the recorded way in is not touched.
-pub async fn update_files(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
+pub async fn update_files(state: &AppState, tunnel: &Tunnel, by: &Actor) -> Result<Report, NotDone> {
     replace(state, tunnel, by, None, true).await
 }
 
-async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, NotDone> {
+async fn replace(state: &AppState, tunnel: &Tunnel, by: &Actor, switch: Option<Switch>, update: bool) -> Result<Report, NotDone> {
     let operation = operation::take(&state.db, tunnel, Kind::Service).await.map_err(NotDone::Refused)?;
     let done = replace_owned(state, &operation.tunnel, by, switch, update).await;
     finish(state, operation).await;
     done
 }
 
-async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, NotDone> {
+async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &Actor, switch: Option<Switch>, update: bool) -> Result<Report, NotDone> {
     if !online(state, tunnel) {
         return Err(NotDone::Offline);
     }
@@ -687,21 +701,20 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
     // 舊服務沒停掉的話，它還排在新的後面（它還連著，新連線斷了還有它）。/ An older service that was not stopped stays in line
     // behind the new one (it is still connected, and carries the tunnel again should the new connection drop).
     drop(replacement);
-    let removed_ok = removal.stopped && removal.handed_over == Some(true) && !removal.came_back;
+    let broken = match (removal.stopped, removal.handed_over) {
+        (true, Some(true)) => None,
+        (true, _) => Some(CONNECTION_LOST),
+        (false, _) => Some(("old_left", "the older connection is still up")),
+    };
+    let removed_ok = broken.is_none() && !removal.came_back;
     let needs_root: Vec<String> = removal.accounts.iter().flat_map(|a| a.items.iter().filter(|i| i.kind == "needs_root").map(|i| i.detail.clone())).collect();
     run.step("remove", if removed_ok && needs_root.is_empty() { "done" } else { "failed" }, (!needs_root.is_empty()).then(|| needs_root.join("\n"))).await;
     run.report.removal = Some(removal.clone());
 
     // 7. 再盤點一次記下現在的樣子。/ Survey once more to record the result.
-    let after = survey_and_record(state, tunnel).await.unwrap_or_default();
-    let still_old = target.still_old(&after);
+    let left = Afterwards::look(state, tunnel, &survey, |after| target.still_old(after)).await;
     let _ = db::device_install::record_rename(&state.db, tunnel.id, &target.old()).await;
-    let confirmed = removed_ok && still_old.is_empty();
-    run.step("confirm", if confirmed { "done" } else { "failed" }, (!still_old.is_empty()).then(|| still_old.join(", "))).await;
-    run.report.ok = confirmed;
-    if !confirmed {
-        run.report.code = Some(if removal.came_back { "old_came_back" } else { "old_left" }.into());
-    }
+    let unfinished = run.confirm(Gone::Older, broken, removal.came_back, left).await;
     let (kind, verb) = match &switch {
         Some(sw) => ("service_switched", format!("switched to {}, now", if run.report.no_carrier { "the SSH port only (no prebuilt telepy-carrier for the device and no python3 for the automatic way)" } else if sw.transport == "auto" { "automatic (the SSH port first, the web port when it is blocked)" } else if sw.transport == "websocket" { "the web port only" } else { "the SSH port only" })),
         None if update => ("service_renamed", "moved to the settings layout (the way it connects unchanged), now".to_string()),
@@ -715,13 +728,13 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
             Some(port),
             Some(tunnel.id),
             format!(
-                "Device service of '{}' {verb} {} ({}, as {}) by {by}; was {}{}",
+                "Device service of {} {verb} {} ({}, as {}) by {by}; was {}{}",
                 tunnel.host_friendly_name,
                 run.report.new_name.as_deref().unwrap_or("?"),
                 target.method(),
-                target.run_user(),
-                target.old().join(", "),
-                if confirmed { String::new() } else { format!("; still on the device: {}", if still_old.is_empty() { "the old connection".to_string() } else { still_old.join(", ") }) }
+                bare_or_quoted(target.run_user()),
+                named(&target.old()),
+                unfinished.map(|why| format!("; {why}")).unwrap_or_default()
             ),
         )
         .await;
@@ -733,7 +746,7 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
 /// Remove the extra copies: the tunnel already runs from its install-id service; the others (e.g. a deleted tunnel's
 /// init script that would fight it on boot) go over the current connection in relabel mode — the key and everything
 /// named after the install id stay, so the connection never drops.
-pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
+pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &Actor) -> Result<Report, NotDone> {
     let operation = operation::take(&state.db, tunnel, Kind::Service).await.map_err(NotDone::Refused)?;
     let done = tidy_owned(state, &operation.tunnel, by).await;
     finish(state, operation).await;
@@ -751,7 +764,7 @@ fn refusal(b: plan::Blocker, survey: &[AccountResult], what: &str) -> (String, S
     (code, why)
 }
 
-async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
+async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &Actor) -> Result<Report, NotDone> {
     if !online(state, tunnel) {
         return Err(NotDone::Offline);
     }
@@ -790,35 +803,71 @@ async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Repor
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx, None).await;
     let removal = tunnel_service::finish_tidy(state, tunnel, prepared, keep_conn).await;
     let needs_root: Vec<String> = removal.accounts.iter().flat_map(|a| a.items.iter().filter(|i| i.kind == "needs_root").map(|i| i.detail.clone())).collect();
-    let kept = removal.kept == Some(true);
-    run.step("remove", if kept && needs_root.is_empty() { "done" } else { "failed" }, (!needs_root.is_empty()).then(|| needs_root.join("\n"))).await;
+    let broken = (removal.kept != Some(true)).then_some(CONNECTION_LOST);
+    run.step("remove", if broken.is_none() && needs_root.is_empty() { "done" } else { "failed" }, (!needs_root.is_empty()).then(|| needs_root.join("\n"))).await;
     run.report.removal = Some(removal.clone());
 
     // 3. 再盤點，確認多出來的不見了、隧道還在自己的服務上。/ Survey again: the extras are gone, the tunnel still on its own service.
-    let after = survey_and_record(state, tunnel).await.unwrap_or_default();
-    let still = plan::extra_services(&plan::parts(&after, &names));
-    let confirmed = kept && still.is_empty() && !removal.came_back;
-    run.step("confirm", if confirmed { "done" } else { "failed" }, (!still.is_empty()).then(|| still.join(", "))).await;
-    run.report.ok = confirmed;
-    if !confirmed {
-        run.report.code = Some(if !kept { "connection_lost" } else if removal.came_back { "old_came_back" } else { "old_left" }.into());
-    }
-    state
-        .gateway
-        .event(
-            "service_extra_removed",
-            None,
-            Some(port),
-            Some(tunnel.id),
-            format!(
-                "Extra device service of '{}' removed by {by}: {}{}",
-                tunnel.host_friendly_name,
-                extra.join(", "),
-                if confirmed { String::new() } else { format!("; still on the device: {}", if still.is_empty() { "something restarts it".to_string() } else { still.join(", ") }) }
-            ),
-        )
-        .await;
+    let left = Afterwards::look(state, tunnel, &survey, |after| plan::other_services(&plan::parts(after, &names))).await;
+    let what = format!("the extra device service of {}: {}", tunnel.host_friendly_name, named(&extra));
+    let (kind, line) = match run.confirm(Gone::Extra, broken, removal.came_back, left).await {
+        None => ("service_extra_removed", format!("{by} removed {what}")),
+        Some(why) => ("service_extra_unfinished", format!("{by} asked Telepy to remove {what}; {why}")),
+    };
+    state.gateway.event(kind, None, Some(port), Some(tunnel.id), line).await;
     Ok(run.report)
+}
+
+/// 裝置上的東西，每一個都照它在裝置上的名字。/ What is on the device, each by the name it has there.
+fn named(found: &[String]) -> String {
+    listed(&found.iter().map(|name| bare_or_quoted(name)).collect::<Vec<_>>(), 20)
+}
+
+const CONNECTION_LOST: (&str, &str) = ("connection_lost", "the tunnel's connection dropped on the way");
+
+/// 拆掉的是什麼。畫面上的話不一樣：多出來的那份沒有「新的服務」可說。/ What was taken down. The page has other words for each: with an extra copy there is no "new service" to speak of.
+#[derive(Debug, Clone, Copy)]
+enum Gone {
+    /// 換上新服務之後，舊的。/ The older service, after a new one took over.
+    Older,
+    /// 多出來的那份。/ An extra copy.
+    Extra,
+}
+
+/// 拆掉東西之後，再看一次看到的。/ What another look saw after something was taken down.
+struct Afterwards {
+    /// 還在的。/ What is still there.
+    still: Vec<String>,
+    /// 沒看成，或有帳號這次看不到了：上面還有沒有東西，不知道。/ The look failed, or an account cannot be seen this time: whether anything is left there is not known.
+    unseen: Option<String>,
+}
+
+impl Afterwards {
+    /// `before` = 拆之前看到的；`still` 從新的盤點裡挑出還在的。/ `before` = what was seen before it was taken down; `still` picks what is left out of the new survey.
+    async fn look(state: &AppState, tunnel: &Tunnel, before: &[AccountResult], still: impl FnOnce(&[AccountResult]) -> Vec<String>) -> Self {
+        match survey_and_record(state, tunnel).await {
+            Ok(after) => Afterwards { still: still(&after), unseen: tunnel_service::lost_sight(before, &after) },
+            Err(why) => Afterwards { still: Vec::new(), unseen: Some(why) },
+        }
+    }
+}
+
+/// 拆掉東西之後，還有什麼不是該有的樣子：畫面用的代碼，和寫進日誌的話；都好了 = `None`。`broken` = 拆的時候就知道的，`left` = 之後再看一次看到的。
+/// 沒看到的就說沒看到，不說它不在了。不只一件時都說，代碼是第一件的。
+/// What is not as it should be after something was taken down: the page's code, and the words for the log; `None` when all is well. `broken` = known
+/// from taking it down, `left` = what another look saw. What could not be seen is said to be so, not to be gone. With more than one, all are told and
+/// the code is the first one's.
+fn unfinished(gone: Gone, broken: Option<(&'static str, &str)>, came_back: bool, left: &Afterwards) -> Option<(&'static str, String)> {
+    let (still_there, starts_again) = match gone {
+        Gone::Older => ("old_left", "old_came_back"),
+        Gone::Extra => ("extra_left", "extra_came_back"),
+    };
+    let restarted = came_back.then(|| (starts_again, "something on the device starts it again".to_string()));
+    let still = (!left.still.is_empty()).then(|| (still_there, format!("still on the device: {}", named(&left.still))));
+    let unseen = left.unseen.as_ref().map(|why| ("survey_failed", format!("Telepy could not look at the device afterwards ({})", quoted_answer(why))));
+    let all: Vec<_> = [broken.map(|(code, why)| (code, why.to_string())), restarted, still, unseen].into_iter().flatten().collect();
+    let code = all.first()?.0;
+    Some((code, all.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join("; ")))
 }
 
 /// 這個安裝是不是新格式（值都在設定檔、服務只跑啟動腳本）：移除腳本在盤點時看到設定檔有 `FORMAT=` 就回報
@@ -993,12 +1042,7 @@ impl Target<'_> {
     /// old id.
     fn still_old(&self, after: &[tunnel_service::AccountResult]) -> Vec<String> {
         match self {
-            Target::Posix { names, .. } => {
-                let parts = plan::parts(after, names);
-                let mut still = plan::older_services(&parts);
-                still.extend(plan::earlier_services(&parts));
-                still
-            }
+            Target::Posix { names, .. } => plan::other_services(&plan::parts(after, names)),
             Target::Windows { plan, .. } => {
                 let needle = format!("telepy-{}", plan.old_id);
                 let mut still: Vec<String> = after
@@ -1163,7 +1207,7 @@ impl CarrierResult {
 /// Check the device's carrier and replace it when the server's is newer (the manual "update now" and the daily check
 /// both come here). The result is stored and the managers told; an update or a failed one leaves an event. `by` = who
 /// asked (None = automatic).
-pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, NotDone> {
+pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&Actor>) -> Result<CarrierResult, NotDone> {
     let kind = if by.is_some() { Kind::Service } else { Kind::Upkeep };
     let operation = operation::take(&state.db, tunnel, kind).await.map_err(NotDone::Refused)?;
     let done = carrier_owned(state, &operation.tunnel, by).await;
@@ -1171,17 +1215,21 @@ pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) 
     done
 }
 
-async fn carrier_owned(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, NotDone> {
+async fn carrier_owned(state: &AppState, tunnel: &Tunnel, by: Option<&Actor>) -> Result<CarrierResult, NotDone> {
     if !online(state, tunnel) {
         return Err(NotDone::Offline);
     }
     let mut result = carrier_run(state, tunnel).await;
-    result.by = by.map(str::to_string);
+    // 頁面上只寫名字；從哪裡來的在日誌裡。/ The page shows the name; by what way in is in the log.
+    result.by = by.and_then(Actor::name).map(str::to_string);
     if matches!(result.state, "updated" | "failed") {
         let (kind, msg) = if result.state == "updated" {
-            ("carrier_updated", format!("Carrier of '{}' updated from {} to {} ({}){}", tunnel.host_friendly_name, result.previous.as_deref().unwrap_or("?"), result.version.as_deref().unwrap_or("the server's copy"), result.file.as_deref().unwrap_or("?"), by.map(|b| format!(" by {b}")).unwrap_or_default()))
+            let version = |v: &Option<String>, none: &str| v.as_deref().map_or_else(|| none.to_string(), bare_or_quoted);
+            let file = result.file.as_deref().map_or_else(|| "?".to_string(), path_or_quoted);
+            ("carrier_updated", format!("Carrier of {} updated from {} to {} ({file}){}", tunnel.host_friendly_name, version(&result.previous, "?"), version(&result.version, "the server's copy"), by.map(|b| format!(" by {b}")).unwrap_or_default()))
         } else {
-            ("carrier_update_failed", format!("Carrier of '{}' not updated: {} (the old one stays)", tunnel.host_friendly_name, result.error.as_deref().unwrap_or("?")))
+            let asked = by.map(|b| format!(" (asked for by {b})")).unwrap_or_default();
+            ("carrier_update_failed", format!("Carrier of {} not updated{asked}: {}; the old one stays", tunnel.host_friendly_name, quoted_answer(result.error.as_deref().unwrap_or("?"))))
         };
         state.gateway.event(kind, None, Some(tunnel.reverse_port as u16), Some(tunnel.id), msg).await;
     }
@@ -1360,5 +1408,27 @@ mod level_tests {
         assert_eq!(rejoin_service(Some(&accounts(&[("posix", Some("timed out"))])), Some(WINDOWS)), Some("windows"), "a failed account leaves it to the facts");
         assert_eq!(rejoin_service(Some(&accounts(&[("windows", None), ("posix", None)])), Some(WINDOWS)), None, "accounts of both systems");
         assert_eq!(rejoin_service(None, Some(WINDOWS)), Some("windows"), "no install row yet");
+    }
+
+    /// 拆掉東西之後說的，只有看到的：看不成就說看不成。/ What is said after something was taken down is what was seen: a look that failed says so.
+    #[test]
+    fn what_is_left_is_told_as_it_was_seen() {
+        let left = |names: &[&str]| Afterwards { still: names.iter().map(|n| n.to_string()).collect(), unseen: None };
+        let unseen = |names: &[&str]| Afterwards { unseen: Some("pi: the connection \"dropped\"".to_string()), ..left(names) };
+        let unseen_said = "Telepy could not look at the device afterwards (\"pi: the connection 'dropped'\")";
+        for (what, gone, broken, came_back, left, want) in [
+            ("nothing left", Gone::Older, None, false, left(&[]), None),
+            ("two left, one with a space in its name", Gone::Older, None, false, left(&["telepy-a.sh", "Telepy A"]), Some(("old_left", "still on the device: telepy-a.sh, \"Telepy A\"".to_string()))),
+            ("started again", Gone::Older, None, true, left(&[]), Some(("old_came_back", "something on the device starts it again".to_string()))),
+            ("nobody could look", Gone::Older, None, false, unseen(&[]), Some(("survey_failed", unseen_said.to_string()))),
+            ("one account shows what is left, another could not be looked at", Gone::Older, None, false, unseen(&["a"]), Some(("old_left", format!("still on the device: a; {unseen_said}")))),
+            ("lost on the way, and nobody could look", Gone::Older, Some(CONNECTION_LOST), false, unseen(&[]), Some(("connection_lost", format!("the tunnel's connection dropped on the way; {unseen_said}")))),
+            ("lost, started again, and still there", Gone::Older, Some(CONNECTION_LOST), true, left(&["a"]), Some(("connection_lost", "the tunnel's connection dropped on the way; something on the device starts it again; still on the device: a".to_string()))),
+            // 多出來的那份沒有「新的服務」可說，畫面上的話不一樣。/ With an extra copy there is no "new service" to speak of, so the page has other words.
+            ("an extra copy left", Gone::Extra, None, false, left(&["a"]), Some(("extra_left", "still on the device: a".to_string()))),
+            ("an extra copy started again", Gone::Extra, None, true, left(&[]), Some(("extra_came_back", "something on the device starts it again".to_string()))),
+        ] {
+            assert_eq!(unfinished(gone, broken, came_back, &left), want, "{what}");
+        }
     }
 }

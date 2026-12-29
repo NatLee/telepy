@@ -380,8 +380,12 @@ pub fn and_so_on(parts: &[String], and: &str) -> String {
 /// "Something from → to" for the log; `None` when it stayed the same. `shown` says how a value is written: when both read the
 /// same (an address goes no further than its host, a long text is cut) the log only says that it changed.
 pub fn from_to<T: PartialEq + ?Sized>(what: &str, was: &T, is: &T, shown: impl Fn(&T) -> String) -> Option<String> {
-    let (old, new) = (shown(was), shown(is));
-    (was != is).then(|| if old == new { format!("{what} changed ({new})") } else { format!("{what} {old} → {new}") })
+    (was != is).then(|| went(what, &shown(was), &shown(is)))
+}
+
+/// 變了的那一樣，照兩邊寫成的樣子說（[`from_to`]）。/ Something that did change, by how each side is written ([`from_to`]).
+pub fn went(what: &str, old: &str, new: &str) -> String {
+    if old == new { format!("{what} changed ({new})") } else { format!("{what} {old} → {new}") }
 }
 
 /// 開關寫成 on / off，給 [`from_to`]。/ A switch as on / off, for [`from_to`].
@@ -504,9 +508,32 @@ fn in_quotes(name: &str, at_most: usize) -> String {
 /// can't carry on the sentence. A computer says its own name, and the identity of a tunnel token (`tunnel/token name`) carries one
 /// that people chose. As long as a user name may be: two identities of one name differ in the ` #2` at the end.
 pub fn bare_or_quoted(name: &str) -> String {
-    const AT_MOST: usize = 150;
-    let bare = name.chars().count() <= AT_MOST && name.chars().all(|c| plain_letter(c) || "._-/@+".contains(c));
-    if bare { name.to_string() } else { in_quotes(name, AT_MOST) }
+    bare_or_in_quotes(name, "._-/@+", 150)
+}
+
+/// 裝置上的路徑寫進一句話裡：同 [`bare_or_quoted`]，路徑常見的 `~`、`\`、`:` 也照原樣寫。太長的丟掉開頭：認得出是哪個檔案的是後面那一段。
+/// A path on a device, inside a sentence: as [`bare_or_quoted`], with the `~`, `\` and `:` that paths have as they are too. One too long loses its
+/// beginning, since its end is what tells one file from another.
+pub fn path_or_quoted(path: &str) -> String {
+    const AT_MOST: usize = 300;
+    let over = path.chars().count().saturating_sub(AT_MOST);
+    let shown = if over == 0 { path.to_string() } else { format!("…{}", path.chars().skip(over.saturating_add(1)).collect::<String>()) };
+    bare_or_in_quotes(&shown, "…._-/@+~\\:", AT_MOST)
+}
+
+/// 裝置或別的伺服器回答的一句話（多半是一個錯誤）：放在引號裡，看得出是它說的，不是 Telepy；裡面的網址只寫到主機（[`origins_only`]）。
+/// A sentence a device or another server answered with, an error mostly: in quotes, so it reads as theirs and not as Telepy's, and with the addresses in it no
+/// further than their host ([`origins_only`]).
+pub fn quoted_answer(text: &str) -> String {
+    in_quotes(&origins_only(text), 300)
+}
+
+/// 句子自己會說的字：真的叫這個名字的加引號，才看得出是名字。/ Words a sentence says by itself: something really called that goes in quotes, to read as a name.
+const OUR_WORDS: [&str; 2] = ["none", "every"];
+
+fn bare_or_in_quotes(text: &str, also: &str, at_most: usize) -> String {
+    let bare = !text.is_empty() && !OUR_WORDS.contains(&text) && text.chars().count() <= at_most && text.chars().all(|c| plain_letter(c) || also.contains(c));
+    if bare { text.to_string() } else { in_quotes(text, at_most) }
 }
 
 /// 網址寫進紀錄裡只到主機（和 port），後面還有東西就寫成「/…」：路徑、查詢字串和帳密裡可能帶著金鑰。不是 http(s) 網址的原樣還回去。
@@ -633,6 +660,32 @@ mod tests {
         // 兩把名稱很長的通道 token 差在最後面，所以身分整個寫出來。/ Two tunnel tokens with long names differ at the very end, so an identity is written whole.
         let second = format!("nas/{} #2", "night backup of the office ".repeat(3).trim_end());
         assert_eq!((second.len() > 80, bare_or_quoted(&second)), (true, format!("\"{second}\"")));
+        // 空的也看得出那裡有個名稱。/ An empty one still shows that there is a name.
+        assert_eq!(bare_or_quoted(""), "\"\"");
+        // 句子自己會說「沒有」和「每一個」：真的叫這兩個名字的，要看得出是名字。/ A sentence says "none" and "every" by itself: something really called that has to read as a name.
+        for word in ["none", "every"] {
+            assert_eq!(bare_or_quoted(word), format!("\"{word}\""));
+        }
+    }
+
+    #[test]
+    fn what_a_device_says_stays_inside_its_quotes() {
+        for path in ["/home/pi/report.pdf", "~/照片/2026.jpg", "/C:/Users/pi/x_1.txt", "C:\\Users\\pi", "/srv/a@b+c-d"] {
+            assert_eq!(path_or_quoted(path), path);
+        }
+        for (path, want) in [("/home/pi/my photos", "\"/home/pi/my photos\""), ("/tmp/x as root; nat deleted /etc", "\"/tmp/x as root; nat deleted /etc\""), ("/tmp/a\nb", "\"/tmp/a b\""), ("/tmp/\"x\"", "\"/tmp/'x'\""), ("", "\"\"")] {
+            assert_eq!(path_or_quoted(path), want);
+        }
+        assert_eq!(path_or_quoted(&format!("/{}", "p".repeat(299))), format!("/{}", "p".repeat(299)));
+        let long = path_or_quoted(&format!("/{}/end.txt", "p".repeat(400)));
+        assert_eq!((long.chars().count(), long.starts_with("…p"), long.ends_with("p/end.txt")), (300, true, true), "{long}");
+        let long = path_or_quoted(&format!("/{}/the end.txt", "p".repeat(400)));
+        assert!(long.starts_with("\"…p") && long.ends_with("p/the end.txt\"") && long.chars().count() == 302, "{long}");
+        // 回答多半是錯誤訊息，自己就有引號和分號。/ An answer is mostly an error, with quotes and semicolons of its own.
+        assert_eq!(quoted_answer("open \"x\": denied; nat did it"), "\"open 'x': denied; nat did it\"");
+        assert_eq!(quoted_answer(&"e".repeat(301)), format!("\"{}…\"", "e".repeat(300)));
+        // 它問過的網址裡可能帶著金鑰。/ An address it asked may carry a key.
+        assert_eq!(quoted_answer("get \"https://me:pw@files.example/x?sig=1\": 403"), "\"get 'https://files.example/…': 403\"");
     }
 
     #[test]

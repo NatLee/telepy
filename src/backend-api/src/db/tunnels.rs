@@ -57,6 +57,38 @@ pub struct UsernameWithCreator {
     pub created_by: String,
 }
 
+/// 一條通道給人看的樣子和它的設定。它改了什麼，日誌照改之前和改之後的這兩份說（`api::tunnel_log`）。
+/// What people see of a tunnel, and its settings. What was changed of it is told in the log from this, before and after (`api::tunnel_log`).
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct Seen {
+    pub name: String,
+    /// 裝置的公鑰。/ The device's public key.
+    pub key: String,
+    pub port: i64,
+    pub description: Option<String>,
+    /// 預設登入帳號的名稱。/ The name of its default login account.
+    pub account: Option<String>,
+    pub record_sessions: bool,
+    pub require_step_up: bool,
+    pub terminal_detach_policy: String,
+    #[sqlx(skip)]
+    pub labels: Vec<String>,
+}
+
+/// 不在了 = None。/ None when it is gone.
+pub async fn seen(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Seen>> {
+    let row: Option<Seen> = sqlx::query_as(&format!(
+        "SELECT t.host_friendly_name AS name, t.key, t.reverse_port AS port, t.description, u.username AS account, t.record_sessions, t.require_step_up, t.terminal_detach_policy \
+         FROM {T} t LEFT JOIN {U} u ON u.id = t.default_username_id WHERE t.id = ?"
+    ))
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(mut seen) = row else { return Ok(None) };
+    seen.labels = super::tunnel_tags::labels_of(conn, id).await?;
+    Ok(Some(seen))
+}
+
 const T_COLS: &str = "id, user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at, require_step_up, record_sessions, terminal_detach_policy, way_in, left_at, left_from";
 const T: &str = "authorized_keys_reverseserverauthorizedkeys";
 const U_COLS: &str = "id, user_id, reverse_server_id, username, created_at, updated_at";
@@ -236,22 +268,27 @@ pub struct Joined {
     pub way_in: String,
 }
 
-/// 開 / 關錄影。/ Turn recording on or off.
-pub async fn set_record_sessions(db: &Db, id: i64, on: bool) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET record_sessions = ?, updated_at = ? WHERE id = ?")).bind(on).bind(now_db()).bind(id).execute(&db.write).await?;
+/// 開 / 關錄影；本來就是那樣的不動它。/ Turn recording on or off; one that is so already is left as it is.
+pub async fn set_record_sessions(conn: &mut SqliteConnection, id: i64, on: bool) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET record_sessions = ?1, updated_at = ?2 WHERE id = ?3 AND record_sessions <> ?1")).bind(on).bind(now_db()).bind(id).execute(conn).await?;
     Ok(())
 }
 
-/// 設定斷線保留政策（`user` / `never`）。/ Set the detach policy (`user` / `never`).
-pub async fn set_terminal_detach_policy(db: &Db, id: i64, policy: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET terminal_detach_policy = ?, updated_at = ? WHERE id = ?")).bind(policy).bind(now_db()).bind(id).execute(&db.write).await?;
+/// 設定斷線保留政策（`user` / `never`）；同上。/ Set the detach policy (`user` / `never`); likewise.
+pub async fn set_terminal_detach_policy(conn: &mut SqliteConnection, id: i64, policy: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET terminal_detach_policy = ?1, updated_at = ?2 WHERE id = ?3 AND terminal_detach_policy <> ?1")).bind(policy).bind(now_db()).bind(id).execute(conn).await?;
     Ok(())
 }
 
-/// 開 / 關 step-up。/ Turn step-up on or off.
+/// 開 / 關 step-up；同上。/ Turn step-up on or off; likewise.
+pub async fn set_step_up(conn: &mut SqliteConnection, id: i64, required: bool) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET require_step_up = ?1, updated_at = ?2 WHERE id = ?3 AND require_step_up <> ?1")).bind(required).bind(now_db()).bind(id).execute(conn).await?;
+    Ok(())
+}
+
+/// [`set_step_up`]，自己拿寫入連線（測試用）。/ [`set_step_up`] with a writer of its own (for tests).
 pub async fn set_require_step_up(db: &Db, id: i64, required: bool) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET require_step_up = ?, updated_at = ? WHERE id = ?")).bind(required).bind(now_db()).bind(id).execute(&db.write).await?;
-    Ok(())
+    set_step_up(&mut *db.write.acquire().await?, id, required).await
 }
 
 /// 直接建一列（測試用；正式的都經過 `api::tunnels::make`）。/ A row made directly (for tests; the app goes through
@@ -298,7 +335,7 @@ pub async fn create_and<L, P, E: From<sqlx::Error>>(
         let login = insert_username(&mut *tx, new.user_id, id, &joined.username).await?;
         sqlx::query(&format!("UPDATE {T} SET default_username_id = ?, way_in = ? WHERE id = ?")).bind(login).bind(joined.way_in).bind(id).execute(&mut *tx).await?;
     }
-    let t: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
+    let t = by_id_on(&mut tx, id).await?.ok_or(sqlx::Error::RowNotFound)?;
     let told = tell(&mut tx, &t).await?;
     tx.commit().await?;
     let p = published(&t);
@@ -322,24 +359,41 @@ pub enum NameStopped {
     Refused(crate::tunnel_names_refused::Refusal),
 }
 
-/// 更新一條通道；回傳（更新前、更新後）這一列，不在了 = None。兩者都在同一個交易裡讀，「改了什麼」照這兩列算。
+/// [`update`] 的結果：更新前、更新後的那一列，和兩個 callback 各自回的。/ What [`update`] answers: the row before and after, and what its two callbacks answered.
+pub struct Updated<L, P> {
+    pub before: Tunnel,
+    pub after: Tunnel,
+    pub told: L,
+    pub published: P,
+}
+
+/// 更新一條通道；回傳更新前後的那一列，不在了 = None。兩者都在同一個交易裡讀，「改了什麼」照它們算。`tell` 拿到的也是改之前和改之後，
+/// 在提交之前、同一個交易裡叫（[`create_and`]）。
 ///
 /// 改名在這裡、拿著寫入連線時再問一次（規則、名單、不分大小寫唯一）：API 那邊先問過才好回欄位錯誤，但從那時到這裡可能
 /// 隔了好幾秒（同一個請求還換了金鑰或號碼時要先等這條通道的維護做完），名單或別條通道的名稱可能已經變了。DB 的 UNIQUE
 /// 分大小寫，擋不住只差大小寫的。被擋 = `Err(NameStopped)`，什麼都沒寫。
 ///
-/// Update a tunnel; returns the row (before, after), None when it is gone. Both are read inside the one transaction, and
-/// what changed is worked out from them.
+/// Update a tunnel; answers the row before and after, None when it is gone. Both are read inside the one transaction, and
+/// what changed is worked out from them. `tell` gets what it was and what it is as well, and is called before the commit, in
+/// the same transaction ([`create_and`]).
 ///
 /// A rename is asked about once more here, while the writer is held (the rule, the list, unique ignoring case): the
 /// API asks first so that it can answer with a field error, but seconds may pass between that and this (a request that
 /// also changes the key or the number first waits for the tunnel's upkeep), and the list or another tunnel's name may
 /// have changed. The database's UNIQUE is case-sensitive and does not stop a name that differs in case only. Stopped
 /// = `Err(NameStopped)`, with nothing written.
-pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnOnce(&Tunnel, &Tunnel) -> P) -> sqlx::Result<Result<Option<(Tunnel, Tunnel, P)>, NameStopped>> {
+pub async fn update<L, P>(
+    db: &Db,
+    id: i64,
+    p: TunnelPatch<'_>,
+    tell: impl AsyncFnOnce(&mut SqliteConnection, &Seen, &Seen) -> sqlx::Result<L>,
+    published: impl FnOnce(&Tunnel, &Tunnel) -> P,
+) -> sqlx::Result<Result<Option<Updated<L, P>>, NameStopped>> {
     let mut writer = db.write.acquire().await?;
     let mut tx = super::pool::begin_write_on(&mut writer).await?;
-    let Some(before) = sqlx::query_as::<_, Tunnel>(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *tx).await? else { return Ok(Ok(None)) };
+    let Some(before) = by_id_on(&mut tx, id).await? else { return Ok(Ok(None)) };
+    let Some(was) = seen(&mut tx, id).await? else { return Ok(Ok(None)) };
     if let Some(v) = p.host_friendly_name.filter(|v| *v != before.host_friendly_name) {
         let list: Option<String> = sqlx::query_scalar("SELECT tunnel_names_refused FROM site_settings_sitesettings WHERE id = 1").fetch_optional(&mut *tx).await?;
         if let Some(refusal) = crate::tunnel_names_refused::refusal(list.as_deref().unwrap_or(crate::tunnel_names_refused::DEFAULT), v) {
@@ -366,28 +420,37 @@ pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnO
         sqlx::query(&format!("UPDATE {T} SET default_username_id = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
     }
     sqlx::query(&format!("UPDATE {T} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
-    let after: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
+    let (Some(after), Some(is)) = (by_id_on(&mut tx, id).await?, seen(&mut tx, id).await?) else { return Err(sqlx::Error::RowNotFound) };
+    let told = tell(&mut tx, &was, &is).await?;
     tx.commit().await?;
-    let p = published(&before, &after);
-    Ok(Ok(Some((before, after, p))))
+    let published = published(&before, &after);
+    Ok(Ok(Some(Updated { before, after, told, published })))
 }
 
-pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET default_username_id = ? WHERE id = ?"))
-        .bind(username_id)
-        .bind(id)
-        .execute(&db.write)
-        .await?;
+/// 這條通道現在的號碼，在呼叫的人的連線上；不在了 = None。/ The tunnel's number as it is now, on the caller's connection; None when it is gone.
+pub async fn number_of(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(&format!("SELECT reverse_port FROM {T} WHERE id = ?")).bind(id).fetch_optional(conn).await
+}
+
+async fn by_id_on(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Tunnel>> {
+    sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(conn).await
+}
+
+pub async fn set_default_username(conn: &mut SqliteConnection, id: i64, username_id: Option<i64>) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET default_username_id = ? WHERE id = ?")).bind(username_id).bind(id).execute(conn).await?;
     Ok(())
 }
 
-/// 刪掉一條通道和屬於它的一切（SQLite 的表沒有 ON DELETE，這裡一張一張來）。只從 `access_change::delete_tunnel` 呼叫：要排在
-/// 正在做的存取改動後面。`published` 見 [`create_and`]。
-/// Deletes a tunnel and everything that belongs to it (the SQLite tables have no ON DELETE, so table by table). Called by
-/// `access_change::delete_tunnel` only: it has to wait for the change of access being made. `published` as in [`create_and`].
-pub(crate) async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
+/// 刪掉一條通道和屬於它的一切（SQLite 的表沒有 ON DELETE，這裡一張一張來），連別人的清單裡提到它的地方；已經不在了 = None。只從
+/// `access_change::delete_tunnel` 呼叫：要排在正在做的存取改動後面。`tell`（拿到要刪的那一列，它自己這時還在）與 `published` 見 [`create_and`]。
+/// 少了哪一張，`tests/tunnel_log.rs` 會說。
+/// Deletes a tunnel and everything that belongs to it (the SQLite tables have no ON DELETE, so table by table), and takes it off the lists that name
+/// it; None when it was gone already. Called by `access_change::delete_tunnel` only: it has to wait for the change of access being made. `tell` (it gets
+/// the row that goes, which is still there by then) and `published` as in [`create_and`]. A table forgotten here turns `tests/tunnel_log.rs` red.
+pub(crate) async fn delete_and<L, P>(db: &Db, id: i64, tell: impl AsyncFnOnce(&mut SqliteConnection, &Tunnel) -> sqlx::Result<L>, published: impl FnOnce() -> P) -> sqlx::Result<Option<(L, P)>> {
     let mut writer = db.write.acquire().await?;
     let mut tx = super::pool::begin_write_on(&mut writer).await?;
+    let Some(t) = by_id_on(&mut tx, id).await? else { return Ok(None) };
     sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE tunnel_id = ?)")
         .bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM tunnels_tunnelsharingallowedusername WHERE reverse_server_username_id IN (SELECT id FROM {U} WHERE reverse_server_id = ?)"))
@@ -416,16 +479,24 @@ pub(crate) async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> 
     sqlx::query("DELETE FROM telepy_tunnel_session WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_upload_part WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_tunnel_label WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
-    // 錄影的列；檔案由呼叫端（`recording::forget_tunnel`）刪。/ Recording rows; the caller removes the files.
+    // 錄影的列；檔案由呼叫端之後刪（`recording::unlink_all`）。/ Recording rows; the caller removes the files afterwards (`recording::unlink_all`).
     sqlx::query("DELETE FROM telepy_terminal_recording WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_access_request WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     // 只套用它的指令規則刪掉，其他規則的清單拿掉它。/ Rules limited to it alone go; other lists drop it.
     super::command_rules::forget_tunnel(&mut tx, id).await?;
     sqlx::query("DELETE FROM telepy_command_event WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_snippet WHERE scope = 'tunnel' AND tunnel_id = ?").bind(id).execute(&mut *tx).await?;
+    super::device_keys::forget_device(&mut tx, id).await?;
+    super::tunnel_keys::delete(&mut tx, id).await?;
+    // 安裝代號進帳本：之後在同一台機器上看到 `telepy-<代號>` 就知道是這條刪掉的通道留下的。
+    // The install id goes to the ledger, so a leftover `telepy-<id>` on the machine is recognised later.
+    super::device_install::retire(&mut tx, id, &t.host_friendly_name, t.user_id).await?;
+    super::webhooks::forget_tunnel(&mut tx, id).await?;
+    super::api_tokens::detach_tunnel(&mut tx, id).await?;
+    let told = tell(&mut tx, &t).await?;
     sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(published())
+    Ok(Some((told, published())))
 }
 
 // ---------------------------------------------------------------- usernames
@@ -481,9 +552,15 @@ pub async fn username_taken(db: &Db, tunnel_id: i64, username: &str, except: Opt
     Ok(n > 0)
 }
 
+/// 加一個登入帳號，在呼叫的人開的寫入交易裡。/ Adds a login account, in the write transaction of the caller.
+pub async fn username_added(conn: &mut SqliteConnection, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<Username> {
+    let id = insert_username(&mut *conn, user_id, tunnel_id, username).await?;
+    sqlx::query_as(&format!("SELECT {U_COLS} FROM {U} WHERE id = ?")).bind(id).fetch_one(conn).await
+}
+
+/// 直接加一個（測試用）。/ One added directly (for tests).
 pub async fn username_create(db: &Db, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<Username> {
-    let id = insert_username(&db.write, user_id, tunnel_id, username).await?;
-    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    username_added(&mut *db.write.acquire().await?, user_id, tunnel_id, username).await
 }
 
 async fn insert_username(writer: impl sqlx::SqliteExecutor<'_>, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<i64> {

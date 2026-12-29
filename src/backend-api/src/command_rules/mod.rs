@@ -349,12 +349,13 @@ fn new_event<'a>(r: &'a Requester, command: &'a str, rule: &'a Rule, approver_id
 
 /// 「在網頁終端機」/「經 MCP app X」。/ How the command arrived, for log lines.
 fn via_words(r: &Requester) -> String {
+    let account = crate::util::bare_or_quoted(&r.account);
     match (r.source, r.client.as_deref()) {
-        (Source::Agent, Some(app)) => format!("MCP app {} as {}", crate::util::quoted(app), r.account),
-        (Source::Agent, None) => format!("an MCP app as {}", r.account),
+        (Source::Agent, Some(app)) => format!("MCP app {} as {account}", crate::util::quoted(app)),
+        (Source::Agent, None) => format!("an MCP app as {account}"),
         (Source::Terminal, _) => match &r.lan_host {
-            Some(h) => format!("web terminal to {h}"),
-            None => format!("web terminal as {}", r.account),
+            Some(h) => format!("web terminal to {}", crate::util::bare_or_quoted(h)),
+            None => format!("web terminal as {account}"),
         },
     }
 }

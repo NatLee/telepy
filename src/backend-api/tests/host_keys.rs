@@ -3,10 +3,11 @@
 //! Device host-key pinning end to end: pin on first use, refuse an impostor sshd, owner review, forget.
 use crate::common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use common::lab::{Device, Lab};
+use common::log::said;
 
 async fn events(lab: &Lab, token: &str, tunnel_id: i64) -> Vec<Value> {
     lab.app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(token)).await.json.as_array().cloned().unwrap_or_default()
@@ -96,4 +97,19 @@ async fn host_key_is_pinned_and_a_changed_key_is_refused_until_the_owner_accepts
     // 看不到的人 404。/ Strangers get 404.
     let mallory = lab.user("mallory").await;
     assert_eq!(app.get(&url, Some(&mallory.token)).await.status, StatusCode::NOT_FOUND);
+}
+
+/// 裝置在線上，但還沒記過它的 host key：這時叫 Telepy 忘掉，它不會為了看是哪台機器就先登入一次、記下一把，再說忘掉了它。
+/// The device is online with no host key of it kept yet: told to forget then, Telepy doesn't log in to see which machine it is, which would note a key first
+/// only to say that it was forgotten.
+#[tokio::test]
+async fn forgetting_with_nothing_pinned_leaves_the_device_alone() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let real = lab.machine("real", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &real).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let (r, lines) = said(&lab.app, &alice.token, Method::DELETE, &format!("/api/reverse/server/{}/host-key", dev.tunnel_id), json!({})).await;
+    assert_eq!((lines, &r.json["pinned"]), (vec![], &json!([])));
+    assert!(real.logins().is_empty(), "nobody logged in to the device");
 }

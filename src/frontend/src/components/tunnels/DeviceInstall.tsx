@@ -433,7 +433,7 @@ function TidyDialog({ isOpen, onClose, view, steps, running, report, onStart, de
                     ) : (
                         <Callout tone={report.code === "connection_lost" ? "danger" : "warning"} title={t("deviceInstall.tidyFailed")}>
                             <p>{t(failureKey(report.code))}</p>
-                            {report.error && !report.steps.some((s) => s.detail === report.error) && <p className="mt-1 font-mono text-xs break-all">{report.error}</p>}
+                            {report.error && !report.steps.some((s) => s.detail?.includes(report.error ?? "")) && <p className="mt-1 font-mono text-xs break-all">{report.error}</p>}
                             {roots.length > 0 && (
                                 <>
                                     <p className="mt-2">{t("deviceInstall.needsRootAfter")}</p>

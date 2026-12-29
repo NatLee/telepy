@@ -6,12 +6,14 @@
 //! exec sessions on a real device (audited), step-up tunnels refusing tokens, and revocation closing the sessions.
 use crate::common;
 
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use serde_json::{json, Value};
 
 use common::lab::{Lab, MachineOpts};
-use common::TestApp;
+use common::{wait, TestApp};
 use telepy_server::mfa;
 
 fn in_days(n: i64) -> String {
@@ -339,6 +341,15 @@ async fn rest_exec_sessions_on_a_device_and_step_up_refusal() {
     assert_eq!(app.post(&format!("/api/ai/sessions/{sid}/exec"), Some(&other), json!({"command": "id"})).await.status, StatusCode::NOT_FOUND);
     let listed = app.get("/api/ai/sessions", Some(&tok)).await;
     assert_eq!(listed.json.as_array().unwrap().len(), 1);
+    // 送出去的人走了：指令已經在裝置上跑，照樣記下來。/ Whoever sent it is gone: the command runs on the device already, and is written down all the same.
+    let exec = format!("/api/ai/sessions/{sid}/exec");
+    let slow = app.post(&exec, Some(&tok), json!({"command": "sleep 1; echo nobody waits"}));
+    assert!(tokio::time::timeout(Duration::from_millis(300), slow).await.is_err());
+    wait::until_async("the command to be in the list of what the token did", wait::LIMIT, async || {
+        let ran: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_ai_audit_event WHERE tool = 'ssh_exec' AND detail LIKE '%nobody waits'").fetch_one(&app.state.db.read).await.unwrap();
+        ran == 1
+    })
+    .await;
 
     // 撤銷 → 它開的 session 立刻關。/ Revoking closes its sessions.
     let tid = row["id"].as_i64().unwrap();

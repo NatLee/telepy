@@ -3,7 +3,7 @@ import type { tunnelActions as source } from "../en/tunnelActions.ts";
 export const tunnelActions: Record<keyof typeof source, string> = {
     // ── Tunnel 動作選單 / Tunnel actions ───────────────────────────
     "tunnelActions.aria": "通道操作",
-    "tunnelActions.logs": "連線日誌",
+    "tunnelActions.logs": "日誌",
     "tunnelActions.targetServerUsers": "目標主機使用者",
     "tunnelActions.viewTargetUsers": "檢視目標主機使用者",
     "tunnelActions.shareTunnel": "分享通道",
@@ -20,7 +20,7 @@ export const tunnelActions: Record<keyof typeof source, string> = {
     "tunnelActions.installScript": "裝置安裝腳本",
     "tunnelActions.targetServerUsersHint": "可以在裝置上登入的 OS 帳號",
     "tunnelActions.shareHint": "讓其他 Telepy 使用者存取",
-    "tunnelActions.logsHint": "登入、斷線與被拒絕的連線",
+    "tunnelActions.logsHint": "登入、斷線、被拒絕的連線，以及誰改了什麼",
     "tunnelActions.leaveHint": "把這條分享的通道從你的清單移除",
     "tunnelActions.deleteTunnel": "刪除通道",
     "tunnelActions.deleteHint": "為所有人移除這條通道與金鑰",

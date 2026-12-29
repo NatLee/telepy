@@ -13,9 +13,11 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{mfa, notify, AppJson};
+use super::{mfa, notify, tunnel_log, AppJson};
+use crate::access_change::Doer;
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, recordings::Recording, tunnels::Tunnel, users::User};
@@ -23,7 +25,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::permissions;
 use crate::recording;
 use crate::state::AppState;
-use crate::util::db_to_iso_utc_z;
+use crate::util::{bare_or_quoted, db_to_iso_utc_z, utc_minutes};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(list)).routes(routes!(cast)).routes(routes!(destroy)).routes(routes!(set_recording))
@@ -102,7 +104,7 @@ async fn cast(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
 
 /// 刪一筆錄影（owner / ADMIN / 管理員；自己被錄的那個人不能刪）。/ Delete a recording (managers only; the recorded person can't).
 #[utoipa::path(delete, path = "/api/recordings/{id}", tag = "Recordings", security(("bearer" = [])), params(("id" = i64, Path, description = "Recording id")), responses((status = 204, description = "Deleted"), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Still recording", body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn destroy(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let rec = db::recordings::get(&state.db, id).await?.ok_or_else(not_found)?;
     let (manages, managed) = access(&state, &me, &rec).await?;
     if !manages {
@@ -111,20 +113,22 @@ async fn destroy(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
     if rec.ended_at.is_none() {
         return Err(ApiError::error(StatusCode::CONFLICT, "This session is still being recorded."));
     }
-    recording::remove(&state, &rec).await?;
-    let t = managed.get(&rec.tunnel_id);
-    let name = t.map(|t| t.host_friendly_name.as_str()).unwrap_or("");
-    state
-        .gateway
-        .event("recording_deleted", None, t.and_then(|t| u16::try_from(t.reverse_port).ok()), Some(rec.tunnel_id), format!("{} deleted the recording of {}'s terminal on {name} ({})", me.username, rec.username, rec.started_at))
-        .await;
+    let mut change = state.gateway.event_log().change().await?;
+    if !db::recordings::delete(change.conn(), rec.id).await? {
+        return Err(not_found());
+    }
+    let name = managed.get(&rec.tunnel_id).map_or("", |t| t.host_friendly_name.as_str());
+    let line = format!("{by} deleted the recording of {}'s terminal on {name} ({})", bare_or_quoted(&rec.username), utc_minutes(&rec.started_at));
+    change.tell("recording_deleted", Some(rec.tunnel_id), &line).await?;
+    change.commit().await?;
+    recording::unlink(&state, &rec).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// 開 / 關隧道的終端機錄影（owner / ADMIN）；關掉要再驗證（帳號有第二因素時）。
 /// Switch a tunnel's terminal recording (owner / ADMIN); turning it off needs a re-authentication when you have a factor.
 #[utoipa::path(put, path = "/api/reverse/server/{id}/recording", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::RecordingSetting, responses((status = 200, body = super::schemas::RecordingSetting), (status = 403, description = "Needs owner / ADMIN, or reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_recording(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_recording(State(state): State<AppState>, Doer(user, by): Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let nf = || ApiError::not_found("Tunnel not found");
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(nf)?;
     let eff = permissions::effective_for(&state.db, user.id, &t).await?.ok_or_else(nf)?;
@@ -138,13 +142,7 @@ async fn set_recording(State(state): State<AppState>, AuthUser(user): AuthUser, 
     if !enabled {
         mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     }
-    db::tunnels::set_record_sessions(&state.db, t.id, enabled).await?;
-    let t = db::tunnels::by_id(&state.db, t.id).await?.unwrap_or(t);
+    let t = tunnel_log::set(&state, &by, id, async |conn: &mut SqliteConnection| db::tunnels::set_record_sessions(conn, id, enabled).await).await?.ok_or_else(nf)?;
     notify::tunnel_updated(&state, &t).await?;
-    let what = if enabled { "now records web terminal sessions" } else { "no longer records web terminal sessions" };
-    state
-        .gateway
-        .event("recording_setting", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("{} changed tunnel {}: {what}", user.username, t.host_friendly_name))
-        .await;
     Ok(Json(json!({ "enabled": enabled })))
 }

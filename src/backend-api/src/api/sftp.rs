@@ -22,6 +22,7 @@ use axum::body::Body as RawBody;
 use russh_sftp::client::error::Error as SftpError;
 
 use super::{detached, AppJson};
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
@@ -34,6 +35,7 @@ use crate::uploads::{self, Resume};
 use crate::sftp;
 use crate::sftp::target::{Bulk, Shared, Target};
 use crate::state::AppState;
+use crate::util::path_or_quoted;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -398,7 +400,7 @@ async fn upload(
     let sftp = connect(&state, &target).await?;
     let home = sftp::home(&sftp).await;
     let dest = sftp::resolve_path(&destination, &home);
-    let op = Op { t, username: username.clone(), by: user.username.clone(), sftp, home, target };
+    let op = Op { t, username: username.clone(), sftp, home, target };
     // multipart 的 Field 借用 Multipart，所以在迴圈內直接串流寫入。/ Stream the field inside the loop.
     // 先寫到旁邊的暫存檔、完成才改名：上傳失敗不會弄壞原本的檔案。/ Write next to it, rename when complete.
     while let Ok(Some(mut field)) = multipart.next_field().await {
@@ -832,7 +834,6 @@ fn sftp_error(e: &SftpError, what: &str) -> ApiError {
 struct Op {
     t: Tunnel,
     username: String,
-    by: String,
     sftp: Shared,
     home: String,
     target: Target,
@@ -843,7 +844,7 @@ impl Op {
         let (t, target) = access(state, user, id, username, headers).await?;
         let sftp = target.sftp(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| coded(StatusCode::BAD_GATEWAY, "device", format!("{e:#}"))))?;
         let home = sftp::home(&sftp).await;
-        Ok(Self { t, username: username.to_string(), by: user.username.clone(), sftp, home, target })
+        Ok(Self { t, username: username.to_string(), sftp, home, target })
     }
 
     /// 前端送來的路徑 → SFTP 路徑；空的回 400。/ Resolve a client path; empty = 400.
@@ -885,7 +886,7 @@ fn failure(path: &str, e: &ApiError) -> Value {
 
 /// 日誌裡列出的路徑（前 5 個，其餘「and N more」）。/ Paths named in the log line.
 pub fn path_summary(paths: &[String]) -> String {
-    crate::util::listed(paths, 5)
+    crate::util::listed(&paths.iter().map(|p| path_or_quoted(p)).collect::<Vec<_>>(), 5)
 }
 
 fn str_field<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
@@ -980,7 +981,7 @@ async fn rename(State(state): State<AppState>, AuthUser(user): AuthUser, headers
 #[utoipa::path(post, path = "/api/sftp/delete/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("count" = Option<String>, Query, description = "1 = dry run: count what would be deleted")), request_body = super::schemas::SftpPathsRequest, responses((status = 200, description = "Dry run: {files, dirs, links, bytes, entries, truncated}; otherwise {removed, failed}", body = super::schemas::SftpDeleteResult), (status = 400, description = "code = path_required | protected", body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError)))]
 async fn delete(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    Doer(user, by): Doer,
     headers: HeaderMap,
     Path((id, username)): Path<(i64, String)>,
     Query(q): Query<HashMap<String, String>>,
@@ -1022,7 +1023,7 @@ async fn delete(
     if removed > 0 {
         // 只記路徑與數量，不記內容。/ Paths and counts only, never content.
         let what = if gone.is_empty() { path_summary(&paths) } else { path_summary(&gone) };
-        op.event(&state, "files_delete", format!("{} deleted {removed} entr{} as {}: {what}", op.by, if removed == 1 { "y" } else { "ies" }, op.target.label())).await;
+        op.event(&state, "files_delete", format!("{by} deleted {removed} entr{} as {}: {what}", if removed == 1 { "y" } else { "ies" }, op.target.label())).await;
     }
     Ok(Json(json!({ "removed": removed, "failed": failed })))
 }
@@ -1259,7 +1260,7 @@ async fn posix_rename(state: &AppState, op: &Op, tmp: &str, target: &str) -> any
 const SAVE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 #[utoipa::path(put, path = "/api/sftp/text/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpSaveRequest, responses((status = 200, body = super::schemas::SftpText), (status = 400, description = "code = too_large | path_required", body = super::schemas::SftpError), (status = 403, description = "code = permission_denied | dir_not_writable (saves go through a temp file next to it)", body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError), (status = 502, description = "code = stranded: replacing the file failed and the original may not be back in its place; `path` = its other name", body = super::schemas::SftpError), (status = 409, description = "code = modified (the file changed on the device since it was opened; carries its mtime / size)", body = super::schemas::SftpError)))]
-async fn save_text(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path((id, username)): Path<(i64, String)>, body: RawBody) -> ApiResult<Json<Value>> {
+async fn save_text(State(state): State<AppState>, Doer(user, by): Doer, headers: HeaderMap, Path((id, username)): Path<(i64, String)>, body: RawBody) -> ApiResult<Json<Value>> {
     let bytes = axum::body::to_bytes(body, SAVE_BODY_LIMIT).await.map_err(|_| coded(StatusCode::BAD_REQUEST, "too_large", "The file is larger than 1 MiB"))?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError::detail(StatusCode::BAD_REQUEST, format!("JSON parse error - {e}")))?;
     let op = Op::open(&state, &user, id, &username, &headers).await?;
@@ -1297,8 +1298,9 @@ async fn save_text(State(state): State<AppState>, AuthUser(user): AuthUser, head
         let _ = op.sftp.remove_file(tmp.as_str()).await;
         return Err(e);
     }
+    // 檔案已經換掉了：先說，後面再看它一眼要是失敗，那一行也在。/ The file is replaced: told first, so the line is there even when the look at it below fails.
+    op.event(&state, "files_edit", format!("{by} edited {} as {} ({})", path_or_quoted(&target), op.target.label(), crate::ws::filemanager::format_size(content.len() as f64))).await;
     let after = op.sftp.metadata(target.as_str()).await.map_err(|e| sftp_error(&e, "stat"))?;
-    op.event(&state, "files_edit", format!("{} edited {target} as {} ({})", op.by, op.target.label(), crate::ws::filemanager::format_size(content.len() as f64))).await;
     Ok(Json(json!({
         "path": target,
         "name": sftp::basename(&target),

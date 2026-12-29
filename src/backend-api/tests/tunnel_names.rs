@@ -291,7 +291,7 @@ async fn administrators_keep_a_list_of_names_no_tunnel_is_given() {
     use telepy_server::db::tunnels::{NameStopped, TunnelPatch};
     let rename = |name: &'static str| async move {
         let patch = TunnelPatch { host_friendly_name: Some(name), key: None, reverse_port: None, description: Some(Some("written")), default_username_id: None };
-        db::tunnels::update(&app.state.db, nas, patch, |_, _| ()).await.unwrap().map(|written| written.map(|(_, after, ())| after.host_friendly_name))
+        db::tunnels::update(&app.state.db, nas, patch, async |_, _, _| Ok(()), |_, _| ()).await.unwrap().map(|written| written.map(|w| w.after.host_friendly_name))
     };
     assert!(matches!(rename("git.corp.example").await, Err(NameStopped::Refused(_))));
     assert!(matches!(rename("10.0.0.5").await, Err(NameStopped::Refused(_))));

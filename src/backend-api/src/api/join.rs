@@ -18,7 +18,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::reverse_keys::KeyProblem;
-use super::{notify, AppJson};
+use super::{notify, tunnel_log, AppJson};
 use crate::access_change::{Actor, Doer};
 use crate::auth::AuthUser;
 use crate::auth::extractor::Delegated;
@@ -29,7 +29,7 @@ use crate::monitor::find_free_port;
 use crate::operation::{self, Kind, Operation, Refused};
 use crate::ssh::host_keys;
 use crate::state::AppState;
-use crate::util::json_str;
+use crate::util::{bare_or_quoted, json_str};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -302,7 +302,7 @@ pub fn may_rejoin(user_id: i64, tunnel: &db::tunnels::Tunnel) -> bool {
 /// `level` = the level of the service the last survey found (`system` needs sudo, `user` does not, null = unknown), so
 /// the page shows the right command.
 #[utoipa::path(post, path = "/api/reverse/server/{id}/rejoin", tag = "Device join", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 201, body = super::schemas::JoinCommand), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 429, body = super::schemas::ErrorBody)))]
-async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_rejoin(State(state): State<AppState>, Doer(user, by): Doer, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<(StatusCode, Json<Value>)> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     crate::permissions::effective_for(&state.db, user.id, &tunnel).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     if !may_rejoin(user.id, &tunnel) {
@@ -316,7 +316,7 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let service = crate::device_install::rejoin_service(row.as_ref(), endpoint.as_ref().and_then(|e| e.facts.as_deref()));
     let (token, t) = state
         .join
-        .mint_rejoin(user.id, tunnel.id, transport)
+        .mint_rejoin(user.id, by, tunnel.id, transport)
         .ok_or_else(|| join_error(StatusCode::TOO_MANY_REQUESTS, "too_many_join_tokens", "Too many open join commands; use or cancel one first."))?;
     let base = base_url(&state, &headers);
     let mut v = ticket_json(&t);
@@ -806,7 +806,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
         if !added.is_empty() {
             state
                 .gateway
-                .event("host_key_sent", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("The install script sent the device host key {} of '{}'; the first connection confirms it", added.join(", "), tunnel.host_friendly_name))
+                .event("host_key_sent", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("The install script sent the device host key {} of {}; the first connection confirms it", added.join(", "), tunnel.host_friendly_name))
                 .await;
         }
     }
@@ -833,7 +833,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // 用掉了這件事寫進資料庫之後才把設定交給裝置：重開機不會讓同一行指令再註冊一次。/ The used ticket is stored before
     // the device gets its configuration: a restart can't let the same command register again.
     state.join.flushed().await;
-    let found = facts.as_ref().map(join::facts_summary).filter(|s| !s.is_empty()).map(|s| format!("; found: {s}")).unwrap_or_default();
+    let found = facts.as_ref().map(join::facts_summary).filter(|s| !s.is_empty()).map(|s| format!("; found: {}", bare_or_quoted(&s))).unwrap_or_default();
     state
         .gateway
         .event(
@@ -841,35 +841,73 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             None,
             u16::try_from(tunnel.reverse_port).ok(),
             Some(tunnel.id),
-            format!("Device {} joined as '{}' with a one-command install by {} (login {username}{found})", if hostname.is_empty() { "?" } else { &hostname }, tunnel.host_friendly_name, user.username),
+            format!("Device {} joined as {} with a one-command install by {} (login {}{found})", if hostname.is_empty() { "?" } else { &hostname }, tunnel.host_friendly_name, made_by(t, &user), bare_or_quoted(&username)),
         )
         .await;
     config_lines(state, headers, &operation, &username, same_machine_as.as_ref(), login_tag.as_deref()).await
 }
 
+/// 加入為什麼沒成功。票上的整句照說，只有它的主人看得到；日誌看得到的人多，只說停在哪一步（裝置回了什麼不抄進去）。
+/// Why a join did not work out. The ticket says it in full, to its owner only; more people read the log, which says at which step it
+/// stopped (what the device answered isn't copied there).
+struct Failed {
+    detail: String,
+    step: String,
+}
+
+impl Failed {
+    fn gone() -> Failed {
+        Failed { detail: TUNNEL_GONE.into(), step: "the tunnel was deleted, or its port or device key changed".into() }
+    }
+
+    fn unsaved(e: sqlx::Error) -> Failed {
+        Failed { detail: internal(e).1, step: "its settings could not be saved".into() }
+    }
+}
+
 /// 重新加入帶來的設定，驗證通過之後寫進通道（[`join::Pending`]）：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、
-/// 腳本偵測到的環境。/ The settings a rejoin brings, written to the tunnel once it is verified ([`join::Pending`]): the login
-/// account (added when missing; the default when there is none), the way in, what the script found.
-async fn apply_settings(state: &AppState, tunnel: &db::tunnels::Tunnel, owner_id: i64, p: &join::Pending) -> DeviceResult<()> {
-    let existing = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await.map_err(internal)?;
-    let uid = match existing.iter().find(|u| u.username == p.username) {
-        Some(u) => u.id,
+/// 腳本偵測到的環境。`made_by`：誰下的指令（以前存的票沒記，就是通道的主人）。
+/// The settings a rejoin brings, written to the tunnel once it is verified ([`join::Pending`]): the login account (added when missing;
+/// the default when there is none), the way in, what the script found. `made_by`: who made the command (a ticket stored before that
+/// was kept: the tunnel's owner).
+async fn apply_settings(state: &AppState, dev: crate::ports::Device, made_by: Option<Actor>, p: &join::Pending) -> Result<(), Failed> {
+    // 找到的帳號不會在設成預設之前被拿掉（`Gate::hold`）。/ The account found can't be removed before it is made the default (`Gate::hold`).
+    let turn = state.access.hold().await;
+    let mut change = state.gateway.event_log().change().await.map_err(Failed::unsaved)?;
+    // 還是驗證過的那條通道、那台機器嗎。/ Still the tunnel and the machine that were checked?
+    let tunnel = db::tunnels::by_id(&state.db, dev.tunnel_id).await.map_err(Failed::unsaved)?.filter(|t| crate::ports::Device::of(t) == dev).ok_or_else(Failed::gone)?;
+    let was = db::tunnels::seen(change.conn(), tunnel.id).await.map_err(Failed::unsaved)?.ok_or_else(Failed::gone)?;
+    let by = match made_by {
+        Some(by) => by,
         None => {
-            let u = db::tunnels::username_create(&state.db, owner_id, tunnel.id, &p.username).await.map_err(internal)?;
-            notify::tunnel_users(state, tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await.map_err(internal)?;
+            let owner = db::users::by_id(&state.db, tunnel.user_id).await.map_err(Failed::unsaved)?.ok_or_else(Failed::gone)?;
+            Actor::web(owner.id, &owner.username)
+        }
+    };
+    let known = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await.map_err(Failed::unsaved)?.into_iter().find(|u| u.username == p.username).map(|u| u.id);
+    let account = match known {
+        Some(id) => id,
+        None => {
+            let u = db::tunnels::username_added(change.conn(), tunnel.user_id, tunnel.id, &p.username).await.map_err(Failed::unsaved)?;
+            change.tell("login_account", Some(tunnel.id), &tunnel_log::account_added(&by, &tunnel.host_friendly_name, &u.username)).await.map_err(Failed::unsaved)?;
             u.id
         }
     };
-    if tunnel.default_username_id.is_none() {
-        db::tunnels::set_default_username(&state.db, tunnel.id, Some(uid)).await.map_err(internal)?;
+    if was.account.is_none() {
+        db::tunnels::set_default_username(change.conn(), tunnel.id, Some(account)).await.map_err(Failed::unsaved)?;
+        tunnel_log::tell_changed(&mut change, &by, tunnel.id, &was).await.map_err(Failed::unsaved)?;
+    }
+    change.commit().await.map_err(Failed::unsaved)?;
+    drop(turn);
+    if known.is_none() {
+        notify::tunnel_users(state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await.map_err(Failed::unsaved)?;
     }
     if let Some(f) = &p.facts {
         let _ = db::device_install::record_join_facts(&state.db, tunnel.id, &f.to_string()).await;
     }
-    db::tunnels::set_way_in(&state.db, tunnel.id, &p.way_in).await.map_err(internal)?;
+    db::tunnels::set_way_in(&state.db, tunnel.id, &p.way_in).await.map_err(Failed::unsaved)?;
     state.device_keys.kick(tunnel.id);
-    notify::tunnel_updated(state, tunnel).await.map_err(internal)?;
-    Ok(())
+    notify::tunnel_updated(state, &tunnel).await.map_err(Failed::unsaved)
 }
 
 /// 註冊的回答（`GET …/config` 再拿一次也是這些）：隧道、安裝代號、gateway、服務金鑰、host key、網址。
@@ -915,11 +953,15 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, operation: &Operati
     Ok(join::kv_lines(&lines))
 }
 
-/// 建新隧道：名稱撞到就加 `-2`…，反向 port 挑沒人用的。做這件事的是下那行指令的人（[`Ticket::by`]；沒有記的就是主人）。
-/// Create with the first free name and a free port. Who does it is who made the command ([`Ticket::by`]; the owner when that
-/// wasn't kept).
+/// 下這行指令的人（[`Ticket::by`]；以前存的票沒記，就是它的主人）。/ Who made the command ([`Ticket::by`]; for a ticket stored before that was kept, its owner).
+fn made_by(t: &Ticket, owner: &User) -> Actor {
+    t.by.clone().unwrap_or_else(|| Actor::web(owner.id, &owner.username))
+}
+
+/// 建新隧道：名稱撞到就加 `-2`…，反向 port 挑沒人用的。做這件事的是下那行指令的人（[`made_by`]）。
+/// Create with the first free name and a free port. Who does it is who made the command ([`made_by`]).
 async fn create_tunnel(state: &AppState, t: &Ticket, user: &User, base: String, key: String, description: String, joined: db::tunnels::Joined) -> DeviceResult<db::tunnels::Tunnel> {
-    let by = t.by.clone().unwrap_or_else(|| Actor::web(user.id, &user.username));
+    let by = made_by(t, user);
     let (read, user_id, own_keys) = (state.clone(), user.id, t.key_list_mine);
     let decide = async move {
         // 撞名時加的 `-2`、`-3` 也是新名稱：規則或名單不收的跳過（`office` 被用掉、名單有 `office-2` 時用 `office-3`）。
@@ -1015,42 +1057,40 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     }
     if state.join.begin_verify(&t.token_hash) {
         let state = state.clone();
-        let hash = t.token_hash.clone();
+        let (hash, made_by) = (t.token_hash.clone(), t.by.clone());
         let tunnel_id = t.tunnel_id;
         tokio::spawn(async move {
             let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect_through(&state, &username, dev, Some(carrier))).await;
-            let (mut phase, mut detail) = match result {
-                Ok(Ok(_conn)) => (Phase::Verified, resumed),
+            let mut failed = match result {
+                Ok(Ok(_conn)) => None,
                 // 驗證途中通道刪了或換了號碼：跟上面同一句，不是登入失敗。/ The tunnel was deleted or renumbered during the
                 // check: the same note as above, not a failed login.
-                Ok(Err(e)) if crate::ports::superseded(&e) => (Phase::Failed, Some(TUNNEL_GONE.to_string())),
-                Ok(Err(e)) => (Phase::Failed, Some(join::explain_login_error(&format!("{e:#}"), &username))),
-                Err(_) => (Phase::Failed, Some(join::explain_login_error("timed out", &username))),
+                Ok(Err(e)) if crate::ports::superseded(&e) => Some(Failed::gone()),
+                Ok(Err(e)) => Some(Failed { detail: join::explain_login_error(&format!("{e:#}"), &username), step: format!("Telepy could not log in to the device as {username}") }),
+                Err(_) => Some(Failed { detail: join::explain_login_error("timed out", &username), step: "the device did not answer Telepy's login in time".into() }),
             };
             // 通過了：已經有的通道這時才改設定。/ Verified: only now does an existing tunnel take the new settings.
-            if phase == Phase::Verified {
-                if let (Some(p), Some(id)) = (state.join.take_pending(&hash), tunnel_id) {
-                    let applied = match db::tunnels::by_id(&state.db, id).await {
-                        Ok(Some(tn)) if crate::ports::Device::of(&tn) == dev => apply_settings(&state, &tn, tn.user_id, &p).await.map_err(|(_, m)| m),
-                        Ok(_) => Err(TUNNEL_GONE.to_string()),
-                        Err(e) => Err(e.to_string()),
-                    };
-                    match applied {
+            if failed.is_none() {
+                if let Some(p) = state.join.take_pending(&hash) {
+                    match apply_settings(&state, dev, made_by, &p).await {
                         // 帳號可能是這時才有的：裝置資訊重新問一次，不等明天的例行檢查。/ The login account may exist
                         // only now: ask for the device facts again instead of waiting for tomorrow's pass.
-                        Ok(()) => refresh_facts(&state, id).await,
-                        Err(m) => (phase, detail) = (Phase::Failed, Some(m)),
+                        Ok(()) => refresh_facts(&state, dev.tunnel_id).await,
+                        Err(why) => failed = Some(why),
                     }
                 }
             }
+            let phase = if failed.is_some() { Phase::Failed } else { Phase::Verified };
+            let detail = failed.as_ref().map(|f| f.detail.clone()).or(resumed);
             // 先記結果再解鎖：同時來的查詢不會再登入一次。/ Record the result before unlocking, so a lookup at the same
             // moment doesn't log in again.
-            let updated = state.join.set_phase(&hash, phase, detail.clone());
+            let updated = state.join.set_phase(&hash, phase, detail);
             state.join.end_verify(&hash);
             if let Some(u) = updated {
-                let msg = match (phase, &detail) {
-                    (Phase::Verified, _) => format!("One-command join of '{}' verified: Telepy logged in as {username}", u.tunnel_name.as_deref().unwrap_or("?")),
-                    (_, d) => format!("One-command join of '{}' failed: {}", u.tunnel_name.as_deref().unwrap_or("?"), d.as_deref().unwrap_or("?")),
+                let name = u.tunnel_name.as_deref().unwrap_or("?");
+                let msg = match failed {
+                    None => format!("One-command join of {name} verified: Telepy logged in as {}", bare_or_quoted(&username)),
+                    Some(why) => format!("One-command join of {name} failed: {}", why.step),
                 };
                 state.gateway.event("join", None, u16::try_from(port).ok(), tunnel_id, msg).await;
                 notify_owner(&state, &u);

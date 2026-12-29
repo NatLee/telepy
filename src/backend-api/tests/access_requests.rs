@@ -5,8 +5,9 @@
 //! ending the share cancel pending requests.
 use crate::common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use common::lab::Lab;
+use common::log::said_of;
 use serde_json::{json, Value};
 use telepy_server::permissions::Permission::View;
 use telepy_server::{access_change, db};
@@ -129,7 +130,8 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     let rid = ask(json!({"permission": "edit", "duration_secs": 3600})).await.json["id"].as_i64().unwrap();
     let cancel = format!("/api/reverse/access-requests/{rid}");
     assert_eq!(lab.app.delete(&cancel, Some(&alice.token)).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(lab.app.delete(&cancel, Some(&bob.token)).await.status, StatusCode::NO_CONTENT);
+    let told = said_of(&lab.app, &bob.token, "access_request", Method::DELETE, &cancel, json!({})).await;
+    assert_eq!(told, [format!("access request #{rid}: bob took back the request for Edit permission")]);
     assert_eq!(lab.app.delete(&cancel, Some(&bob.token)).await.status, StatusCode::CONFLICT);
     let r = lab.app.post(&format!("{cancel}/deny"), Some(&alice.token), json!({})).await;
     assert_eq!((code(&r).as_str(), &r.json["request"]["status"], &r.json["request"]["decided_by"]), ("already_decided", &json!("cancelled"), &json!("bob")), "{}", r.text);

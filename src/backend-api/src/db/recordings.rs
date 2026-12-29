@@ -1,7 +1,7 @@
 //! 網頁終端機錄影的索引（`telepy_terminal_recording`）；檔案本身在 `DATA_DIR/recordings`。
 //! The index of web terminal recordings; the files live under `DATA_DIR/recordings`.
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -99,9 +99,11 @@ pub async fn for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Recording>>
     sqlx::query_as(&format!("SELECT {COLS} FROM {R} WHERE tunnel_id = ? ORDER BY id")).bind(tunnel_id).fetch_all(&db.read).await
 }
 
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("DELETE FROM {R} WHERE id = ?")).bind(id).execute(&db.write).await?;
-    Ok(())
+/// 只刪列，在呼叫的人的連線上；檔案之後才刪（`recording::unlink`）。已經不在了 = false。
+/// The row only, on the caller's connection; its file goes afterwards (`recording::unlink`). False when it was gone already.
+pub async fn delete(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<bool> {
+    let r = sqlx::query(&format!("DELETE FROM {R} WHERE id = ?")).bind(id).execute(conn).await?;
+    Ok(r.rows_affected() == 1)
 }
 
 /// 沒收尾的（伺服器重啟時正在錄的）：標成結束，時間用檔案能算出的長度。/ Recordings left open by a restart.

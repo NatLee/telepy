@@ -32,7 +32,7 @@ async fn client(lab: &Lab, id: &str, name: &str) {
 async fn grant(lab: &Lab, user: &LabUser, client_id: &str, tunnels: Option<&[i64]>) -> i64 {
     let expires = telepy_server::util::db_time(chrono::Utc::now() + chrono::Duration::days(30));
     db::oauth::grant_create(
-        &lab.app.state.db,
+        &mut *lab.app.state.db.write.acquire().await.unwrap(),
         db::oauth::NewGrant {
             user_id: user.id,
             client_id,

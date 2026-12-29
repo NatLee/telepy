@@ -5,7 +5,7 @@
 //! account. Its access does not come from the sharing tables: `permissions::effective_for` answers VIEW on its own
 //! tunnel and nothing anywhere else, so a share or a group membership forced onto it grants nothing.
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -43,8 +43,6 @@ pub async fn among(db: &Db, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(&format!("SELECT user_id FROM {T} WHERE user_id IN ({list})")).fetch_all(&db.read).await
 }
 
-/// 建立身分：一個不能登入的帳號（密碼不可用、沒有 email、永遠不是管理員）+ 這張表的一列。
-/// Create an identity: an account nobody can sign in to (unusable password, no email, never an administrator) plus its row here.
 /// 機器身分的顯示名稱（= 它的帳號名稱）：`通道/token 名稱`，日誌、即時連線、AI 活動都看得懂；太長就截短。純函式。
 /// A machine identity's shown name (its username): `tunnel/token name`, readable in logs, live sessions and the agent
 /// activity; cut when too long. Pure.
@@ -60,10 +58,10 @@ pub fn candidate(base: &str, n: u32) -> String {
 }
 
 /// 還沒被用掉的名稱（人或別的機器）。/ A name nobody (person or machine) has taken yet.
-async fn free_name(db: &Db, base: &str, except: Option<i64>) -> sqlx::Result<String> {
+async fn free_name(conn: &mut SqliteConnection, base: &str, except: Option<i64>) -> sqlx::Result<String> {
     for n in 1..1000 {
         let name = candidate(base, n);
-        let taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user WHERE username = ? AND id != ?").bind(&name).bind(except.unwrap_or(0)).fetch_one(&db.read).await?;
+        let taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user WHERE username = ? AND id != ?").bind(&name).bind(except.unwrap_or(0)).fetch_one(&mut *conn).await?;
         if taken == 0 {
             return Ok(name);
         }
@@ -71,10 +69,11 @@ async fn free_name(db: &Db, base: &str, except: Option<i64>) -> sqlx::Result<Str
     Ok(format!("{base} #{}", crate::util::random_alnum(6)))
 }
 
-pub async fn create(db: &Db, tunnel_id: i64, account: &str, created_by: i64, label: &str) -> sqlx::Result<Machine> {
+/// 建立身分：一個不能登入的帳號（密碼不可用、沒有 email、永遠不是管理員）+ 這張表的一列；在呼叫的人開的寫入交易裡。
+/// Creates an identity: an account nobody can sign in to (unusable password, no email, never an administrator) plus its row here, in the write transaction of the caller.
+pub async fn create(conn: &mut SqliteConnection, tunnel_id: i64, account: &str, created_by: i64, label: &str) -> sqlx::Result<Machine> {
     let now = now_db();
-    let username = free_name(db, label, None).await?;
-    let mut tx = db.begin_write().await?;
+    let username = free_name(conn, label, None).await?;
     let user_id = sqlx::query(
         "INSERT INTO auth_user (password, last_login, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) \
          VALUES (?, NULL, 0, ?, '', '', 0, 1, ?, '')",
@@ -82,26 +81,24 @@ pub async fn create(db: &Db, tunnel_id: i64, account: &str, created_by: i64, lab
     .bind(crate::auth::password::unusable_password())
     .bind(&username)
     .bind(&now)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?
     .last_insert_rowid();
-    sqlx::query(&format!("INSERT INTO {T} (user_id, tunnel_id, account, created_by, created_at) VALUES (?, ?, ?, ?, ?)"))
+    sqlx::query_as(&format!("INSERT INTO {T} (user_id, tunnel_id, account, created_by, created_at) VALUES (?, ?, ?, ?, ?) RETURNING {COLS}"))
         .bind(user_id)
         .bind(tunnel_id)
         .bind(account)
         .bind(created_by)
         .bind(&now)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    by_user(db, user_id).await?.ok_or(sqlx::Error::RowNotFound)
+        .fetch_one(conn)
+        .await
 }
 
-/// 停用身分（token 撤銷 / 隧道刪除）：帳號設成停用，所以它開的 session 會被重新檢查關掉。列留著，稽核紀錄還要用它的名字。
-/// Retire an identity (its token was revoked or its tunnel deleted): the account is deactivated, so the recheck ends
-/// its sessions. The rows stay: audit records still show its name.
-pub async fn retire(db: &Db, user_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE auth_user SET is_active = 0 WHERE id = ? AND id IN (SELECT user_id FROM {T})")).bind(user_id).execute(&db.write).await?;
+/// 停用身分（token 撤銷 / 隧道刪除），跟撤銷在同一個交易裡：帳號設成停用，所以它開的 session 會被重新檢查關掉。列留著，稽核紀錄還要用它的名字。
+/// Retire an identity (its token was revoked or its tunnel deleted), in the transaction of the revoking: the account is
+/// deactivated, so the recheck ends its sessions. The rows stay: audit records still show its name.
+pub async fn retire(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE auth_user SET is_active = 0 WHERE id = ? AND id IN (SELECT user_id FROM {T})")).bind(user_id).execute(conn).await?;
     Ok(())
 }
 
@@ -118,11 +115,16 @@ pub async fn tidy_names(db: &Db) -> sqlx::Result<u64> {
     )
     .fetch_all(&db.read)
     .await?;
-    let mut n: u64 = 0;
-    for (id, tunnel, token) in rows {
-        let name = free_name(db, &base_name(&tunnel, &token), Some(id)).await?;
-        n = n.saturating_add(sqlx::query("UPDATE auth_user SET username = ? WHERE id = ?").bind(&name).bind(id).execute(&db.write).await?.rows_affected());
+    if rows.is_empty() {
+        return Ok(0);
     }
+    let mut n: u64 = 0;
+    let mut tx = db.begin_write().await?;
+    for (id, tunnel, token) in rows {
+        let name = free_name(&mut tx, &base_name(&tunnel, &token), Some(id)).await?;
+        n = n.saturating_add(sqlx::query("UPDATE auth_user SET username = ? WHERE id = ?").bind(&name).bind(id).execute(&mut *tx).await?.rows_affected());
+    }
+    tx.commit().await?;
     Ok(n)
 }
 

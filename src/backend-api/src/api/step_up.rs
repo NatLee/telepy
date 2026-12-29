@@ -7,9 +7,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::Utc;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{mfa, notify, AppJson};
+use super::{mfa, notify, tunnel_log, AppJson};
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
@@ -57,7 +59,7 @@ async fn grant(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
 /// Switch a tunnel's step-up (owner / ADMIN). Either way needs a second factor of your own: without one you'd lock yourself
 /// out by turning it on, and turning it off needs a confirmation, which having nothing to confirm with does not waive.
 #[utoipa::path(put, path = "/api/reverse/server/{id}/step-up", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::StepUpSetting, responses((status = 200, body = super::schemas::StepUpSetting), (status = 400, description = "step_up_enroll", body = super::schemas::ErrorBody), (status = 403, description = "Needs owner / ADMIN, or reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_required(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_required(State(state): State<AppState>, Doer(user, by): Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let not_found = || ApiError::not_found("Tunnel not found");
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(not_found)?;
     let eff = permissions::effective_for(&state.db, user.id, &t).await?.ok_or_else(not_found)?;
@@ -77,13 +79,7 @@ async fn set_required(State(state): State<AppState>, AuthUser(user): AuthUser, h
         };
         return Err(coded(StatusCode::BAD_REQUEST, "step_up_enroll", why));
     }
-    db::tunnels::set_require_step_up(&state.db, t.id, required).await?;
-    let t = db::tunnels::by_id(&state.db, t.id).await?.unwrap_or(t);
+    let t = tunnel_log::set(&state, &by, id, async |conn: &mut SqliteConnection| db::tunnels::set_step_up(conn, id, required).await).await?.ok_or_else(not_found)?;
     notify::tunnel_updated(&state, &t).await?;
-    let what = if required { "now asks everyone to confirm it's you before a session" } else { "no longer asks for a step-up" };
-    state
-        .gateway
-        .event("step_up_setting", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("{} changed tunnel {}: {what}", user.username, t.host_friendly_name))
-        .await;
     Ok(Json(json!({ "required": required })))
 }

@@ -60,6 +60,7 @@ pub mod step_up;
 pub mod terminal_profile;
 pub mod shell_history;
 pub mod terminal_schemes;
+pub mod tunnel_log;
 pub mod tunnels;
 pub mod user_keys;
 pub mod usernames;

@@ -7,7 +7,7 @@ use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::words;
 use super::world::{Group, World};
-use crate::util::{listed_whole, quoted, utc_minutes};
+use crate::util::{bare_or_quoted, listed_whole, quoted, utc_minutes};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Headline {
@@ -42,6 +42,10 @@ fn admins(text: String) -> Headline {
     Headline { kind: "share_group", tunnel: None, text, about: None }
 }
 
+fn login(tunnel: i64, text: String) -> Headline {
+    Headline { kind: "login_account", tunnel: Some(tunnel), text, about: None }
+}
+
 /// 「the group "ops"」；某個人自己建的是「the personal group "…"」。/ "the group "ops"", or "the personal group "…"" for one somebody made.
 fn named(g: &Group) -> String {
     format!("the {}group {}", if g.maker.is_some() { "personal " } else { "" }, quoted(&g.label))
@@ -64,9 +68,24 @@ impl Say<'_> {
             }
             Change::DeleteGroup { group } => self.deleted(*group),
             Change::Members { group, .. } => self.members(*group),
+            Change::RenameAccount { tunnel, account, .. } => self.renamed(*tunnel, *account).into_iter().collect(),
+            Change::DeleteAccount { tunnel, account } => self.removed(*tunnel, *account).into_iter().collect(),
             // 其他的，每個人那一行就說完了。/ For the rest, the line about each person says it all.
-            Change::Share { .. } | Change::Edit { .. } | Change::End { .. } | Change::RenameAccount { .. } | Change::DeleteAccount { .. } | Change::Active { .. } => Vec::new(),
+            Change::Share { .. } | Change::Edit { .. } | Change::End { .. } | Change::Active { .. } => Vec::new(),
         }
+    }
+
+    /// 沒有人被允許用的帳號改了名字，也要說：通道的設定變了。/ Told even when nobody was allowed the account: the tunnel's settings changed.
+    fn renamed(&self, tunnel: i64, account: i64) -> Option<Headline> {
+        let (t, is) = (self.before.tunnels.get(&tunnel)?, self.after.tunnels.get(&tunnel)?.accounts.get(&account)?);
+        let was = t.accounts.get(&account).filter(|was| was.name != is.name)?;
+        Some(login(tunnel, format!("{} renamed the login account {} of {} to {}", self.by, bare_or_quoted(&was.name), t.name, bare_or_quoted(&is.name))))
+    }
+
+    fn removed(&self, tunnel: i64, account: i64) -> Option<Headline> {
+        let t = self.before.tunnels.get(&tunnel)?;
+        let default = if t.default_account == Some(account) { ", which was the default" } else { "" };
+        Some(login(tunnel, format!("{} removed the login account {} of {}{default}", self.by, bare_or_quoted(&t.accounts.get(&account)?.name), t.name)))
     }
 
     /// 時間到了的群組分享。/ Group shares whose time came.
@@ -80,7 +99,7 @@ impl Say<'_> {
         let Change::Grant { request, tunnel, person, level, accounts, until, .. } = change else { return None };
         let known = &self.after.tunnels.get(tunnel)?.accounts;
         let accounts: Vec<String> = accounts.iter().filter_map(|a| Some(known.get(a)?.name.clone())).collect();
-        let (by, who, asked, until) = (&self.by, self.after.name(*person), words::asked(&accounts, *level), utc_minutes(until));
+        let (by, who, asked, until) = (&self.by, self.after.name(*person), words::asked(&accounts, 0, *level), utc_minutes(until));
         let text = format!("access request #{request}: {by} approved {who}'s request for {asked} until {until}");
         Some(Headline { kind: "access_request", tunnel: Some(*tunnel), text, about: Some(*person) })
     }
@@ -199,6 +218,48 @@ mod tests {
         ];
         for (w, by, change, want) in cases {
             assert_eq!(said(w, by, change.clone()), want, "{change:?}");
+        }
+    }
+
+    /// 變了沒有，看的是哪幾個帳號，不是寫出來的字：帳號可以真的叫 every 或 none。
+    /// Whether it changed goes by the accounts and not by how they are written: one may really be called every, or none.
+    #[test]
+    fn an_account_called_like_a_word_of_the_sentence_is_still_told() {
+        let called = |su: &str, deploy: &str, accounts: &[i64]| {
+            let mut w = nas();
+            for (id, name) in [(SU, su), (DEPLOY, deploy)] {
+                w.tunnels.get_mut(&NAS).unwrap().accounts.get_mut(&id).unwrap().name = name.into();
+            }
+            w.with_ops(View, accounts, &[BOB]).stored()
+        };
+        let edit = |level, accounts: &[i64]| Change::EditGroupShare { share: OPS_SHARE, level, accounts: Some(accounts.iter().copied().collect()), expires_at: None };
+        for (w, change, want) in [
+            (called("every", "none", &[PI]), edit(None, &[SU]), Some("accounts pi → \"every\"")),
+            (called("every", "none", &[]), edit(None, &[DEPLOY]), Some("accounts none → \"none\"")),
+            // 兩個帳號寫出來一樣（引號換成了單引號），還是換了一個。/ Two that read the same, their quotes turned into single ones, are still another account.
+            (called("a \"b\"", "a 'b'", &[SU]), edit(None, &[DEPLOY]), Some("accounts changed (\"a 'b'\")")),
+            // 「管理」本來就是每一個帳號。/ ADMIN is every account to begin with.
+            (called("every", "none", &[PI]), edit(Some(Admin), &[]), Some("permission view → admin")),
+        ] {
+            let want: Vec<_> = want.map(|what| ("group_share", Some(NAS), format!("root changed the share of \"nas\" with the group \"ops\": {what}"))).into_iter().collect();
+            assert_eq!(said(&w, &as_(ROOT, "root"), change.clone()), want, "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_login_account_is_told_of_whether_or_not_somebody_may_use_it() {
+        let (w, nat) = (nas().with_row(BOB, own(View, &[PI])).stored(), as_(ROOT, "root"));
+        let ci = Actor { via: Via::Token { name: "ci".into() }, ..as_(ALICE, "alice") };
+        let rename = |account, to: &str| Change::RenameAccount { tunnel: NAS, account, name: to.into() };
+        for (by, change, want) in [
+            (&nat, rename(PI, "admin"), Some("root renamed the login account pi of nas to admin")),
+            (&ci, rename(DEPLOY, "ship"), Some("alice via API token \"ci\" renamed the login account deploy of nas to ship")),
+            // 改成一樣的名字。/ To the name it has.
+            (&nat, rename(PI, "pi"), None),
+            (&nat, Change::DeleteAccount { tunnel: NAS, account: PI }, Some("root removed the login account pi of nas, which was the default")),
+            (&nat, Change::DeleteAccount { tunnel: NAS, account: DEPLOY }, Some("root removed the login account deploy of nas")),
+        ] {
+            assert_eq!(said(&w, by, change.clone()), want.map(|text| ("login_account", Some(NAS), text.to_string())).into_iter().collect::<Vec<_>>(), "{change:?}");
         }
     }
 

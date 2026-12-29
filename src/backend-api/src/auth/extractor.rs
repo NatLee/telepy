@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use super::api_tokens;
 use super::jwt::TokenType;
-use super::mcp::{self, Credential, McpPrincipal};
+use super::mcp::{self, McpPrincipal};
 use crate::db::{self, users::User};
 use crate::error::ApiError;
 use crate::mfa;
@@ -158,9 +158,6 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
     let mut p = mcp::resolve_delegated(state, token).await.map_err(|_| ApiError::token_invalid())?;
     p.ip = crate::client_ip::ClientMeta::from_parts(parts, &state.config).ip;
     let p = Arc::new(p);
-    if let Credential::Token(id) = p.credential {
-        state.api_tokens.note_use(&state.db, id, p.ip.as_deref()).await;
-    }
     let method = parts.method.as_str().to_string();
     let path = parts.uri.path().to_string();
     let route = api_tokens::rest_route(&method, &path);
@@ -173,6 +170,9 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
         };
         slot.set(TokenCall { caller: p.clone(), tunnel_id, passed: false, only_asks: false });
     }
+    // 格子填好了才記「最後使用」：那要排隊寫入，排隊時走掉的也要有紀錄。/ Its use is noted once the slot is filled: that waits for its turn to write, and a call dropped while
+    // it waits is on record too.
+    state.api_tokens.note_use(&state.db, p.credential, p.ip.as_deref()).await;
     let Some(route) = route else {
         return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to API tokens or connected apps. Use the Telepy web app for it.")));
     };

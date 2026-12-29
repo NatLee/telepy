@@ -77,6 +77,8 @@ test("an extra copy is told apart from a name to change, whatever it is called",
     assert.deepEqual(rows[0].services.map((s) => s.note), ["private", "extra"]);
     assert.equal(failureKey("extra"), "deviceInstall.block.extra");
     assert.equal(failureKey("connection_lost"), "deviceInstall.fail.connection_lost");
+    // 沒拿完的說法不是改名的那一句：這裡沒有「新的服務」。/ What wasn't removed has words of its own, not a rename's: there is no "new service" here.
+    assert.deepEqual([failureKey("extra_left"), failureKey("extra_came_back")], ["deviceInstall.fail.extra_left", "deviceInstall.fail.extra_came_back"]);
 });
 
 test("removing an extra copy has three steps of its own", () => {

@@ -5,10 +5,13 @@
 //! deleting the tunnel removes it.
 use crate::common;
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use common::lab::Lab;
+use common::lab::{sftp_server_bin, Lab, LabKey, MachineOpts};
+use common::wait;
 use telepy_server::db::tunnel_keys;
 use telepy_server::ssh::tunnel_keys::bare;
 
@@ -64,6 +67,94 @@ async fn a_fresh_device_trusts_only_the_tunnels_own_key() {
     assert_eq!(r.json["accounts"][0]["service_key_removed"], true, "{}", r.text);
     assert!(!fresh.authorized_keys("ubuntu").contains(&bare(&own)), "{}", fresh.authorized_keys("ubuntu"));
     assert!(tunnel_keys::get(&app.state.db, dev.tunnel_id).await.unwrap().is_none());
+}
+
+/// 裝置上的金鑰都拿掉了，Telepy 自己這邊卻沒刪成（資料庫寫不進去）：通道還在，回答說得出沒刪成。拿掉的金鑰沒有人開口就放回去，也不等下一輪，所以新的連線
+/// 登得進去；之後照樣刪得掉。放回伺服器讀的那個檔：另一個檔裡也有同一把服務金鑰、可是伺服器不讀它的時候，清掉以後就看不出是哪個了，所以要記得。
+/// The keys are off the device by then, and Telepy can't do its own part (its database takes nothing): the tunnel is still there, and the answer says it was not
+/// deleted. The keys are put back with nobody asking and without waiting for the next round, so a new connection can log in; and it can be deleted afterwards. They go
+/// back into the file the server reads: with the same service key in another file, one it doesn't read, nothing shows which it is once that one is cleaned, so it has to
+/// be remembered.
+#[tokio::test]
+async fn a_delete_that_fails_at_telepy_puts_the_keys_back() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    // 背景同步：正式環境 main.rs 起的那個。/ The background sync main.rs starts in production.
+    tokio::spawn(telepy_server::device_keys::run(app.state.clone()));
+    let alice = lab.user("alice").await;
+    let hers = app.get("/api/reverse/user/keys", Some(&alice.token)).await.json[0]["id"].clone();
+    let sql = async |sql: &str| sqlx::query(sql).execute(&app.state.db.write).await.unwrap();
+    for (name, second_file) in [("box", None), ("router", Some(".ssh/authorized_keys2"))] {
+        let nobody: &[&LabKey] = &[];
+        let boxm = lab.machine_with(name, &[("pi", nobody)], MachineOpts { shell: true, keys_file: second_file, ..Default::default() }).await;
+        let dev = lab.device(&alice, name, &boxm).await;
+        lab.trust_tunnel_key(&dev, "pi").await;
+        let home = boxm.account_home("pi");
+        let read_by_the_server = home.join(second_file.unwrap_or(".ssh/authorized_keys"));
+        if second_file.is_some() {
+            std::fs::copy(home.join(".ssh/authorized_keys"), &read_by_the_server).unwrap();
+        }
+        lab.username(&alice, &dev, "pi").await;
+        let list = format!("/api/reverse/server/{}/device-keys", dev.tunnel_id);
+        for (path, body) in [(list.clone(), json!({"user_key_ids": [hers]})), (format!("{list}/sync"), json!({}))] {
+            let r = app.post(&path, Some(&alice.token), body).await;
+            assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.text);
+        }
+        let both = [bare(&lab.tunnel_service_key(&dev).await), alice.key.bare()];
+        let there = || {
+            let file = std::fs::read_to_string(&read_by_the_server).unwrap();
+            both.iter().filter(|key| file.contains(key.as_str())).count()
+        };
+        assert_eq!(there(), 2, "{name}");
+
+        sql("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ABORT, 'no room'); END").await;
+        let delete = format!("/api/reverse/server/keys/{}", dev.tunnel_id);
+        // 裝置清好了，Telepy 自己的那一步還在等。/ The device is cleaned while Telepy's own part still waits for its turn.
+        let turn = app.state.access.hold().await;
+        let cleaned = async {
+            wait::until("both keys to be off the device", wait::LIMIT, || there() == 0).await;
+            drop(turn);
+        };
+        let (r, ()) = tokio::join!(app.delete(&delete, Some(&alice.token)), cleaned);
+        assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::INTERNAL_SERVER_ERROR, Some("not_deleted")), "{}", r.text);
+        assert!(r.json["error"].as_str().unwrap().starts_with(&format!("\"{name}\" was not deleted: ")), "{}", r.text);
+        wait::until(&format!("both keys to be back on {name}"), Duration::from_secs(10), || there() == 2).await;
+        lab.reconnect_device(&dev).await;
+        assert_eq!(lab.backend_exec(&dev, "pi", "echo in").await.unwrap().trim(), "in", "a new connection");
+
+        sql("DROP TRIGGER no_lines").await;
+        let r = app.delete(&delete, Some(&alice.token)).await;
+        assert_eq!((r.status, there()), (StatusCode::OK, 0), "{}", r.text);
+    }
+}
+
+/// 清裝置之前要先記一筆，記不下來就不碰裝置：通道刪了，它的金鑰還在裝置上，報告說的就是沒清成，不是清好了。
+/// Something is noted before a device is cleaned, and when that can't be the device is left alone: the tunnel is deleted with its key still on the device, and the
+/// report says it was not cleaned, not that all is well.
+#[tokio::test]
+async fn a_device_left_alone_for_a_fault_is_not_reported_as_cleaned() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("pi", &[])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.trust_tunnel_key(&dev, "pi").await;
+    lab.username(&alice, &dev, "pi").await;
+    let own = bare(&lab.tunnel_service_key(&dev).await);
+    let no_notes = "CREATE TRIGGER no_notes BEFORE INSERT ON telepy_device_key_sync BEGIN SELECT RAISE(ABORT, 'no room'); END";
+    sqlx::query(no_notes).execute(&app.state.db.write).await.unwrap();
+
+    let r = app.delete(&format!("/api/reverse/server/keys/{}", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let step = r.json["steps"].as_array().unwrap().iter().find(|s| s["step"] == "keys").unwrap_or_else(|| panic!("{}", r.text));
+    let [account] = &r.json["accounts"].as_array().unwrap()[..] else { panic!("{}", r.text) };
+    assert_eq!((step["state"].as_str(), account["account"].as_str(), account["service_key_removed"].as_bool()), (Some("failed"), Some("pi"), Some(false)), "{}", r.text);
+    assert!(account["error"].as_str().is_some_and(|why| !why.is_empty()), "{}", r.text);
+    assert!(boxm.authorized_keys("pi").contains(&own), "it is still there");
 }
 
 /// 一台信別把金鑰的裝置：帳號的 authorized_keys 檔裡只有一把不是這條隧道的金鑰（舊版全站共用的那種）。

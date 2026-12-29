@@ -1,53 +1,22 @@
 //! 誰改了整個網站、別人的帳號，或是一種進得了帳號的方式，稽核日誌就有一行：誰、用什麼方式、對誰、改了什麼。沒有變就
-//! 沒有那一行。最下面的 `every_write_…` 是把關的：這幾個範圍裡的每一條寫入路由都要說它留下哪一種，或為什麼不留。
+//! 沒有那一行。每一條寫入路由都要說它留下哪一種、或為什麼不留，由 `every_write.rs` 把關。
 //! Whoever changes the whole site, somebody else's account or a way into an account leaves one line in the audit log: who, by
-//! what way in, to whom and what changed. Nothing changed, no line. `every_write_…` at the end is the guard: each write route
-//! of these areas says which kind it leaves, or why it leaves none.
+//! what way in, to whom and what changed. Nothing changed, no line. `every_write.rs` is the guard: each write route says which
+//! kind it leaves, or why it leaves none.
 use crate::common;
 
 use std::collections::BTreeSet;
-use std::fmt::Display;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use common::{line, lines_of, wait, Resp, TestApp};
+use common::log::{code_now, proof, said, set_up_totp, steps, tunnel, user_id};
+use common::{line, lines_of, wait, TestApp};
 use telepy_server::auth::sessions;
 use telepy_server::client_ip::ClientMeta;
 use telepy_server::device_keys::authorized_keys::parse_public_key;
-use telepy_server::gateway::kinds::KINDS;
-use telepy_server::{db, mfa};
-
-/// 一次請求：要成功，回它寫下的那幾行。/ One request, which must succeed; the lines it wrote.
-async fn said(app: &TestApp, token: &str, method: Method, path: &str, body: Value) -> (Resp, Vec<(String, String)>) {
-    let what = format!("{method} {path} {body}");
-    let (r, lines) = lines_of(app, app.request(method, path, Some(token), Some(body))).await;
-    assert!(r.status.is_success(), "{what}: {} {}", r.status, r.text);
-    (r, lines)
-}
-
-async fn user_id(app: &TestApp, name: &str) -> i64 {
-    db::users::by_username(&app.state.db, name).await.unwrap().unwrap().id
-}
-
-fn code_now(secret_b32: &str) -> String {
-    let secret = mfa::base32_decode(secret_b32).unwrap();
-    format!("{:06}", mfa::hotp(&secret, mfa::totp_step(chrono::Utc::now().timestamp() as u64)))
-}
-
-/// 開始設定驗證器 App，回它的金鑰。/ Begins to set up an authenticator app; its secret.
-async fn set_up_totp(app: &TestApp, token: &str) -> String {
-    let r = app.post("/api/auth/mfa/totp/setup", Some(token), json!({"password": "pw"})).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    r.json["secret"].as_str().unwrap().to_string()
-}
-
-/// 用驗證器再確認一次是本人；同一個 30 秒裡也能一直用。/ Confirms it's them with the app, as often as needed within the same 30 seconds.
-async fn proof(app: &TestApp, secret: &str) -> Value {
-    sqlx::query("UPDATE telepy_user_mfa SET totp_last_step = NULL").execute(&app.state.db.write).await.unwrap();
-    json!({"reauth": {"method": "totp", "code": code_now(secret)}})
-}
+use telepy_server::db;
 
 /// 帳號：管理員身分、停用與啟用。沒有變的那幾次沒有紀錄。/ An account: the administrator role, disabling, enabling. No line when nothing changed.
 #[tokio::test]
@@ -200,7 +169,7 @@ async fn a_name_cannot_close_its_quotes() {
     let (_, lines) = said(&app, &bob, Method::DELETE, &format!("/api/auth/tokens/{}", r.json["token"]["id"]), json!({})).await;
     assert!(lines[0].1.starts_with(&format!("bob revoked the API token {safe} (")), "{lines:?}");
     let shares = said(&app, &bob, Method::POST, "/api/auth/tokens", json!({"name": name, "scopes": ["tunnels:share"], "confirm": ["tunnels:share"], "expires_at": "2099-01-01T00:00:00Z"})).await.0.json["secret"].clone();
-    let (_, lines) = said(&app, shares.as_str().unwrap(), Method::POST, "/api/user/groups", json!({"name": "by-token"})).await;
+    let (_, lines) = lines_of(&app, app.post("/api/user/groups", Some(shares.as_str().unwrap()), json!({"name": "by-token"}))).await;
     assert_eq!(lines, line("token_call", format!("bob via API token {safe}: POST /api/user/groups → 201")));
     let (machines, lines) = tunnel_token(&app, &bob, box_a, name).await;
     assert!(lines[0].1.starts_with(&format!("bob created the tunnel token {safe} (")), "{lines:?}");
@@ -211,8 +180,8 @@ async fn a_name_cannot_close_its_quotes() {
     assert_eq!(lines, line("webhook_optout", format!("bob opted box-a out of the site webhook {safe}")));
 }
 
-/// 寫進日誌的句子裡，名稱只由 `util::quoted` 加引號：自己寫的 `\"{…}\"` 擋不住名稱裡的那一個。
-/// In a sentence for the log only `util::quoted` puts a name in quotes: a hand-made `\"{…}\"` does not stop the one inside the name.
+/// 寫進日誌的句子裡，名稱只由 `util` 的那幾個函式加引號：自己寫的 `\"{…}\"`、`'{…}'` 擋不住名稱裡的那一個。
+/// In a sentence for the log only the functions in `util` put a name in quotes: a hand-made `\"{…}\"` or `'{…}'` does not stop the one inside the name.
 #[test]
 fn names_are_quoted_by_one_function() {
     fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -224,19 +193,49 @@ fn names_are_quoted_by_one_function() {
             }
         }
     }
+    // 從左括號後面，到跟它成對的右括號；字串裡的括號不算。/ From after an opening bracket to the one that closes it; those in strings don't count.
+    fn up_to_its_end(code: &str) -> &str {
+        let (mut open, mut in_text, mut escaped) = (1, false, false);
+        for (at, c) in code.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_text => escaped = true,
+                '"' => in_text = !in_text,
+                '(' if !in_text => open += 1,
+                ')' if !in_text => open -= 1,
+                _ => {}
+            }
+            if open == 0 {
+                return &code[..at];
+            }
+        }
+        code
+    }
+    // 測試模組以外的都看，不管它在檔案的哪裡；行號照舊。/ Everything but the test modules, wherever they stand in the file; the line numbers stay.
+    let tests = regex::Regex::new(r"(?ms)^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod \w+ \{.*?^\}").unwrap();
+    // 寫日誌的呼叫整個看：句子常常在下一行。/ A call that writes to the log is read as a whole: its sentence is often on a later line.
+    let calls = regex::Regex::new(r"\.(?:event|tell)\(|\b(?:note|written)\(").unwrap();
+    let quotes = regex::Regex::new(r#"\\"\{|'\{[^']"#).unwrap();
+    let by_hand_in = |text: &str, sentences: bool| -> Vec<(usize, String)> {
+        let code: &str = &tests.replace_all(text, |tests: &regex::Captures| "\n".repeat(tests[0].matches('\n').count()));
+        let read: Vec<(usize, &str)> = if sentences { vec![(0, code)] } else { calls.find_iter(code).map(|call| (call.end(), up_to_its_end(&code[call.end()..]))).collect() };
+        let found: BTreeSet<usize> = read.into_iter().flat_map(|(from, part)| quotes.find_iter(part).map(move |quote| code[..from + quote.start()].matches('\n').count())).collect();
+        found.into_iter().map(|n| (n + 1, code.lines().nth(n).unwrap().trim().to_string())).collect()
+    };
+    let (line, later) = ("log.event(format!(\"made (\\\"{name}\\\"\"));", "&format!(\"made '{name}'\"),");
+    let example = format!("#[cfg(test)]\nmod tests {{\n    {line}\n}}\n\nfn told() {{\n    {line}\n    change.tell(\n        {later}\n    );\n    show(\"'{{name}}'\");\n}}\n");
+    assert_eq!(by_hand_in(&example, false), [(7, line.to_string()), (9, later.to_string())]);
+    assert_eq!(by_hand_in(&example, true).len(), 3);
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
-    // 這兩個檔案整個都是日誌的句子；別的檔案看寫日誌的那幾行。/ These two hold nothing but the log's sentences; elsewhere it is the lines that write to the log.
-    let sentences = [src.join("access_change/words.rs"), src.join("access_change/headlines.rs")];
+    // 這幾個檔案整個都是日誌的句子；別的檔案看寫日誌的呼叫。/ These hold nothing but the log's sentences; elsewhere it is the calls that write to the log.
+    let sentences = ["access_change/words.rs", "access_change/headlines.rs", "api/tunnel_log.rs", "command_rules/told.rs", "device_keys/told.rs", "rustdesk/file_audit.rs", "session_audit.rs"].map(|file| src.join(file));
+    assert!(sentences.iter().all(|file| files.contains(file)), "{sentences:?}");
     let mut by_hand = Vec::new();
     for file in &files {
-        let text = std::fs::read_to_string(file).unwrap();
-        let writes = |line: &str| [".event(", "note(", "written("].iter().any(|call| line.contains(call));
-        for (n, line) in text.split("#[cfg(test)]").next().unwrap().lines().enumerate() {
-            if line.contains("\\\"{") && (sentences.contains(file) || writes(line)) {
-                by_hand.push(format!("{}:{}: {}", file.strip_prefix(&src).unwrap().display(), n + 1, line.trim()));
-            }
+        for (n, line) in by_hand_in(&std::fs::read_to_string(file).unwrap(), sentences.contains(file)) {
+            by_hand.push(format!("{}:{n}: {line}", file.strip_prefix(&src).unwrap().display()));
         }
     }
     assert!(files.len() > 100 && by_hand.is_empty(), "{} files, quoted by hand:\n{}", files.len(), by_hand.join("\n"));
@@ -402,28 +401,12 @@ async fn site_commands() {
     assert_eq!([lines, said(&app, &nat, Method::PATCH, &own, json!({"name": "Disks"})).await.1, said(&app, &nat, Method::DELETE, &own, json!({})).await.1].concat(), vec![]);
 }
 
-/// 建一條通道，回它的 id。/ Makes a tunnel; its id.
-async fn tunnel(app: &TestApp, token: &str, name: &str, port: u16) -> i64 {
-    let r = app.post("/api/reverse/server/keys", Some(token), json!({"host_friendly_name": name, "key": common::device_key(name), "reverse_port": port})).await;
-    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
-    r.json["id"].as_i64().unwrap()
-}
-
 /// 在通道上建一把通道 token，回它的 id 和留下的那幾行。/ Makes a tunnel token on the tunnel; its id, and the lines that left.
 async fn tunnel_token(app: &TestApp, token: &str, tunnel: i64, name: &str) -> (i64, Vec<(String, String)>) {
     said(app, token, Method::POST, "/api/reverse/server/usernames", json!({"reverse_server": tunnel, "username": "pi"})).await;
     let body = json!({"name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": "2099-01-01T00:00:00Z"});
     let (r, lines) = said(app, token, Method::POST, &format!("/api/reverse/server/{tunnel}/machine-tokens"), body).await;
     (r.json["token"]["id"].as_i64().unwrap(), lines)
-}
-
-/// 一步一步送出去，每一步的紀錄要正好是這幾行（都是同一種）。/ Sends these one after another; each must leave exactly these lines, all of one kind.
-async fn steps(app: &TestApp, token: &str, kind: &str, steps: &[(Method, &str, Value, &[&str])]) {
-    for (n, (method, path, body, want)) in steps.iter().enumerate() {
-        let (_, lines) = said(app, token, method.clone(), path, body.clone()).await;
-        let want: Vec<(String, String)> = want.iter().flat_map(|text| line(kind, *text)).collect();
-        assert_eq!(lines, want, "step {n}: {method} {path} {body}");
-    }
 }
 
 /// 功能與通知的預設：同樣的再送一次沒有第二行，本來就沒有設定的也不能「還原」。
@@ -681,251 +664,4 @@ async fn an_administrator_made_on_the_server() {
         let (done, lines) = create(name).await;
         assert_eq!((done.unwrap(), lines), (1, vec![]), "{name}");
     }
-}
-
-/// 守門的那一趟：每條路由真的做一次。/ The guard's walk: every route is really used once.
-struct Walk<'a> {
-    app: &'a TestApp,
-    routes: BTreeSet<String>,
-}
-
-impl Walk<'_> {
-    /// `route` 照 API 文件的寫法，`{…}` 依序換成 `ids`。要成功，而且留下一行 `kind`。
-    /// `route` is written as in the API document, each `{…}` replaced by the next of `ids`. It must succeed and leave a line of `kind`.
-    async fn go(&mut self, token: &str, route: &str, ids: &[&dyn Display], body: Value, kind: &str) -> Value {
-        let (method, path) = route.split_once(' ').unwrap();
-        let path = ids.iter().fold(path.to_string(), |path, id| {
-            let (before, rest) = path.split_once('{').unwrap();
-            format!("{before}{id}{}", rest.split_once('}').unwrap().1)
-        });
-        let (r, lines) = said(self.app, token, method.parse().unwrap(), &path, body).await;
-        assert!(lines.iter().any(|(k, _)| k == kind), "{route} left no {kind} line: {lines:?}");
-        self.routes.insert(route.to_string());
-        r.json
-    }
-}
-
-/// 要有別的伺服器、一台裝置、瀏覽器的 passkey 或整套 OAuth 才走得到的，在別的測試裡看過：路由、種類、檔案、測試。
-/// What takes another server, a device, a browser's passkey or the whole of OAuth is seen in another test: the route, its kind, the file and the test.
-const ELSEWHERE: &[(&str, &str, &str, &str)] = &[
-    ("POST /api/auth/google/token", "google_link", include_str!("create_users.rs"), "a_google_invite_links_the_first_sign_in_with_exactly_that_verified_email"),
-    ("POST /api/auth/passkeys/register", "mfa_changed", include_str!("mfa_api.rs"), "passkeys_register_second_factor_usernameless_and_reauth"),
-    ("PATCH /api/auth/passkeys/{id}", "mfa_changed", include_str!("mfa_api.rs"), "passkeys_register_second_factor_usernameless_and_reauth"),
-    ("DELETE /api/auth/passkeys/{id}", "mfa_changed", include_str!("mfa_api.rs"), "passkeys_register_second_factor_usernameless_and_reauth"),
-    ("DELETE /api/auth/oidc/links/{id}", "sso_link", include_str!("oidc.rs"), "linking_unlinking_and_test_sign_ins"),
-    ("POST /api/reverse/server/{id}/authorized-keys/remove", "device_keys", include_str!("key_log.rs"), "by_hand_in_the_file_on_the_device"),
-    ("POST /api/reverse/server/{id}/authorized-keys/restore/{removal_id}", "device_keys", include_str!("key_log.rs"), "by_hand_in_the_file_on_the_device"),
-    ("POST /api/oauth/token", "connected_app", include_str!("oauth_api.rs"), "the_log_tells_how_an_app_was_connected_and_why_it_ended"),
-    ("POST /api/oauth/revoke", "cli_sign_in", include_str!("oauth_api.rs"), "the_log_tells_how_a_cli_was_signed_in_and_why_it_ended"),
-    ("DELETE /api/oauth/grants/{id}", "cli_sign_in", include_str!("oauth_api.rs"), "the_log_tells_how_a_cli_was_signed_in_and_why_it_ended"),
-    ("POST /api/site/carriers/update", "carriers_updated", include_str!("carriers.rs"), "carriers_are_kept_current_announced_and_managed_by_admins"),
-    ("POST /api/site/datasets/update", "datasets_updated", include_str!("datasets.rs"), "ip_and_vendor_data_are_downloaded_reloaded_and_kept_current"),
-    ("POST /api/site/health/audit/reseal", "audit_reseal", include_str!("audit_reseal.rs"), "a_failing_audit_log_can_be_resealed_and_later_edits_still_show"),
-];
-
-/// 不留紀錄的，和為什麼。/ What leaves no line, and why.
-const SILENT: &[(&str, &[&str])] = &[
-    ("it only looks, or checks something first", &[
-        "POST /api/access/share-groups/{id}/preview",
-        "POST /api/auth/oidc/test-result",
-        "POST /api/auth/password-link/check",
-        "POST /api/auth/token/verify",
-        "POST /api/command-rules/check",
-        "POST /api/oauth/device/lookup",
-        "POST /api/site/carriers/check",
-        "POST /api/site/oidc/discover",
-        "POST /api/site/oidc/{id}/test",
-        "POST /api/user/groups/{id}/preview",
-    ]),
-    ("it only confirms that it's them", &["POST /api/auth/google/confirm", "POST /api/auth/mfa/reauth/options", "POST /api/auth/oidc/links/{id}/confirm", "POST /api/auth/step-up"]),
-    ("a sign-in is in that account's list of sign-ins", &[
-        "POST /api/auth/mfa/passkey/options",
-        "POST /api/auth/mfa/verify",
-        "POST /api/auth/oidc/redeem",
-        "POST /api/auth/passkey/login",
-        "POST /api/auth/passkey/options",
-        "POST /api/auth/token",
-    ]),
-    ("a sign-in that is there already goes on", &["POST /api/auth/token/refresh"]),
-    ("one's own browsers", &["POST /api/auth/logout", "DELETE /api/auth/sessions", "DELETE /api/auth/sessions/{id}"]),
-    ("nothing has changed yet: the line comes with the step that finishes it", &[
-        "POST /api/auth/mfa/totp/setup",
-        "POST /api/auth/oidc/links/{id}",
-        "POST /api/auth/passkeys/register/options",
-        "POST /api/oauth/authorize",
-        "POST /api/oauth/device/decide",
-        "POST /api/oauth/device_authorization",
-    ]),
-    ("an app says its name, which opens nothing until somebody lets it in", &["POST /api/oauth/register"]),
-    ("it only counts how often something was used", &["POST /api/snippets/{id}/used"]),
-    ("a group of one's own, shared nowhere yet", &["POST /api/user/groups"]),
-    ("a key group just made is given to no tunnel yet", &["POST /api/reverse/user/key-groups"]),
-    ("it carries out what the list says", &["POST /api/reverse/server/{id}/device-keys/sync"]),
-    ("a preference of one's own", &[
-        "PUT /api/reverse/tunnel-groups/order",
-        "PUT /api/command-rules/{rid}/mute",
-        "DELETE /api/command-rules/{rid}/mute",
-        "POST /api/user/settings",
-        "POST /api/user/terminal-schemes",
-        "PATCH /api/user/terminal-schemes/{id}",
-        "DELETE /api/user/terminal-schemes/{id}",
-    ]),
-    ("a message sent once more, or as a test", &["POST /api/webhooks/{id}/deliveries/{delivery_id}/redeliver", "POST /api/webhooks/{id}/test"]),
-];
-
-/// 守門：這幾個範圍（`app::ON_THE_RECORD`）裡的每一條寫入路由，不是在這裡走一遍、看到它那一行，就是說得出哪個測試看過、或為什麼
-/// 不留。新的路由什麼都沒說，這裡就過不了。看不到的有兩種，由 `oidc.rs` 看：公司目錄（SCIM）不在 API 文件裡，單一登入回來的那一頁是
-/// GET。
-/// The guard: each write route of these areas (`app::ON_THE_RECORD`) is walked here and its line seen, or names the test that
-/// sees it, or says why there is none. A new route that says nothing doesn't get past it. Two kinds it can't see, and `oidc.rs`
-/// looks at those: the company directory (SCIM), which is not in the API document, and the page a single sign-on comes back to,
-/// which is a GET.
-#[tokio::test]
-async fn every_write_leaves_its_line_or_says_why_not() {
-    let app = common::spawn_with(|c| {
-        // 一定有一項警告可以確認，而且沒有檢查在等 DNS。/ There is always a warning to acknowledge, and no check waits on DNS.
-        c.secret_key_is_default = true;
-        c.guacd_addr = "127.0.0.1:1".into();
-        c.kasm_api = "http://127.0.0.1:1".into();
-    })
-    .await;
-    let (nat, bob) = app.admin_and_user("nat", "bob").await;
-    let kim = app.login("kim", "pw").await;
-    let (bobs, kims) = (user_id(&app, "bob").await, user_id(&app, "kim").await);
-    let box_a = tunnel(&app, &bob, "box-a", 41001).await;
-    let mut walk = Walk { app: &app, routes: BTreeSet::new() };
-
-    // 誰能用什麼、誰在哪一組。/ Who may use what, and who is in which group.
-    walk.go(&nat, "PUT /api/access/grants", &[], json!({"subject": "user", "id": bobs, "feature": "files", "value": "deny"}), "feature_grant").await;
-    for (area, kind) in [("/api/access/groups", "user_group"), ("/api/access/share-groups", "share_group")] {
-        let id = walk.go(&nat, &format!("POST {area}"), &[], json!({"name": "crew"}), kind).await["created_id"].clone();
-        walk.go(&nat, &format!("PATCH {area}/{{id}}"), &[&id], json!({"name": "night crew"}), kind).await;
-        walk.go(&nat, &format!("POST {area}/{{id}}/members"), &[&id], json!({"add": [kims]}), kind).await;
-        walk.go(&nat, &format!("DELETE {area}/{{id}}"), &[&id], json!({}), kind).await;
-    }
-    // 個人群組只有建立的人看得到，所以說的是誰經由它多了或少了哪條通道。/ Only its maker sees a personal group, so what is told is who gets or loses which tunnel by it.
-    let id = app.post("/api/user/groups", Some(&bob), json!({"name": "crew"})).await.json["created_id"].clone();
-    let shared = async |walk: &mut Walk| walk.go(&bob, "POST /api/reverse/server/{id}/group-shares", &[&box_a], json!({"group_id": id}), "group_share").await["shares"][0]["id"].clone();
-    let share = shared(&mut walk).await;
-    walk.go(&bob, "PATCH /api/reverse/server/{id}/group-shares/{gsid}", &[&box_a, &share], json!({"permission_type": "edit"}), "group_share").await;
-    walk.go(&bob, "DELETE /api/reverse/server/{id}/group-shares/{gsid}", &[&box_a, &share], json!({}), "group_share").await;
-    shared(&mut walk).await;
-    walk.go(&bob, "PATCH /api/user/groups/{id}", &[&id], json!({"members": [kims]}), "share").await;
-    walk.go(&kim, "DELETE /api/user/groups/{id}/membership", &[&id], json!({}), "group_share").await;
-    walk.go(&bob, "POST /api/user/groups/{id}/members", &[&id], json!({"add": [kims]}), "share").await;
-    walk.go(&bob, "DELETE /api/user/groups/{id}", &[&id], json!({}), "group_share").await;
-
-    // 哪把金鑰上了哪台裝置的清單：直接、經由金鑰群組、經由通道的資料夾。/ Which key is on which device's list: directly, through a key group, through the tunnel's folder.
-    let made = async |path: &str, body: Value| app.post(path, Some(&bob), body).await.json;
-    let desk = made("/api/reverse/user/keys", json!({"host_friendly_name": "desk", "key": common::device_key("bob@desk")})).await["id"].clone();
-    let pi = made("/api/reverse/server/usernames", json!({"reverse_server": box_a, "username": "pi"})).await["id"].clone();
-    walk.go(&bob, "POST /api/reverse/server/{id}/device-keys", &[&box_a], json!({"user_key_ids": [desk]}), "device_keys").await;
-    walk.go(&bob, "PATCH /api/reverse/server/{id}/device-keys/{key_id}", &[&box_a, &desk], json!({"accounts": [pi]}), "device_keys").await;
-    walk.go(&bob, "DELETE /api/reverse/server/{id}/device-keys/{key_id}", &[&box_a, &desk], json!({}), "device_keys").await;
-    let work = made("/api/reverse/user/key-groups", json!({"name": "work", "key_ids": [desk]})).await["group"]["id"].clone();
-    let home = made("/api/reverse/tunnel-groups", json!({"name": "home", "tunnel_ids": [box_a]})).await["group"]["id"].clone();
-    let given = async |walk: &mut Walk, to: Value| walk.go(&bob, "POST /api/reverse/user/key-groups/{id}/grants", &[&work], to, "device_keys").await["group"]["grants"][0]["id"].clone();
-    let grant = given(&mut walk, json!({"tunnel_group_id": home})).await;
-    walk.go(&bob, "PATCH /api/reverse/user/key-groups/{id}/grants/{grant_id}", &[&work, &grant], json!({"accounts": ["pi"]}), "device_keys").await;
-    walk.go(&bob, "PUT /api/reverse/user/key-groups/{id}/keys", &[&work], json!({"key_ids": []}), "device_keys").await;
-    walk.go(&bob, "PATCH /api/reverse/user/key-groups/{id}", &[&work], json!({"key_ids": [desk]}), "device_keys").await;
-    walk.go(&bob, "PUT /api/reverse/tunnel-groups/{id}/tunnels", &[&home], json!({"tunnel_ids": []}), "device_keys").await;
-    walk.go(&bob, "PATCH /api/reverse/tunnel-groups/{id}", &[&home], json!({"tunnel_ids": [box_a]}), "device_keys").await;
-    walk.go(&bob, "POST /api/reverse/tunnel-groups", &[], json!({"name": "attic", "tunnel_ids": [box_a]}), "device_keys").await;
-    walk.go(&bob, "PUT /api/reverse/server/{id}/group", &[&box_a], json!({"group_id": home}), "device_keys").await;
-    walk.go(&bob, "DELETE /api/reverse/tunnel-groups/{id}", &[&home], json!({}), "device_keys").await;
-    let grant = given(&mut walk, json!({"tunnel_id": box_a})).await;
-    walk.go(&bob, "DELETE /api/reverse/user/key-groups/{id}/grants/{grant_id}", &[&work, &grant], json!({}), "device_keys").await;
-    given(&mut walk, json!({"tunnel_id": box_a})).await;
-    walk.go(&bob, "DELETE /api/reverse/user/key-groups/{id}", &[&work], json!({}), "device_keys").await;
-
-    // 自己的登入方式。/ One's own ways of signing in.
-    let secret = set_up_totp(&app, &kim).await;
-    walk.go(&kim, "POST /api/auth/mfa/totp/enable", &[], json!({"code": code_now(&secret)}), "mfa_changed").await;
-    walk.go(&kim, "POST /api/auth/mfa/recovery-codes", &[], proof(&app, &secret).await, "mfa_changed").await;
-    walk.go(&kim, "DELETE /api/auth/mfa/totp", &[], proof(&app, &secret).await, "mfa_changed").await;
-    let secret = set_up_totp(&app, &kim).await;
-    walk.go(&kim, "POST /api/auth/mfa/totp/enable", &[], json!({"code": code_now(&secret)}), "mfa_changed").await;
-    walk.go(&nat, "DELETE /api/user/users/{id}/mfa", &[&kims], json!({}), "mfa_reset").await;
-    walk.go(&kim, "POST /api/auth/password", &[], json!({"current_password": "pw", "new_password": "a better passphrase"}), "password_changed").await;
-    let token = |name: &str| json!({"name": name, "scopes": ["tunnels:read"], "expires_at": "2099-01-01T00:00:00Z"});
-    let id = walk.go(&bob, "POST /api/auth/tokens", &[], token("ci"), "api_token").await["token"]["id"].clone();
-    walk.go(&bob, "DELETE /api/auth/tokens/{id}", &[&id], json!({}), "api_token").await;
-    let id = walk.go(&bob, "POST /api/auth/tokens", &[], token("backup"), "api_token").await["token"]["id"].clone();
-    walk.go(&nat, "DELETE /api/user/users/{id}/tokens/{tid}", &[&bobs, &id], json!({}), "api_token").await;
-    let key = |name: &str| json!({"host_friendly_name": name, "key": common::device_key(name)});
-    let id = walk.go(&bob, "POST /api/reverse/user/keys", &[], key("laptop"), "user_key").await["id"].clone();
-    walk.go(&bob, "PUT /api/reverse/user/keys/{id}", &[&id], key("mbp"), "user_key").await;
-    walk.go(&bob, "PATCH /api/reverse/user/keys/{id}", &[&id], json!({"host_friendly_name": "work"}), "user_key").await;
-    walk.go(&bob, "DELETE /api/reverse/user/keys/{id}", &[&id], json!({}), "user_key").await;
-
-    // 管理員對別人的帳號。/ What an administrator does to somebody's account.
-    let lee = walk.go(&nat, "POST /api/user/users", &[], json!({"username": "lee"}), "user_created").await["user"]["id"].as_i64().unwrap();
-    walk.go(&nat, "POST /api/user/users/{id}", &[&lee], json!({"is_superuser": true}), "admin_role").await;
-    walk.go(&nat, "POST /api/user/users/{id}/password-link", &[&lee], json!({}), "password_link").await;
-    walk.go(&nat, "DELETE /api/user/users/{id}/password-link", &[&lee], json!({}), "password_link").await;
-    let link = walk.go(&nat, "POST /api/user/users/{id}/password-link", &[&lee], json!({}), "password_link").await;
-    walk.go(&nat, "POST /api/auth/password-link/redeem", &[], json!({"token": link["token"], "password": "lee's new password"}), "password_link").await;
-    walk.go(&nat, "POST /api/user/users/{id}/temporary-password", &[&lee], json!({"password": "Temp-4821-pass"}), "password_temporary").await;
-    app.signed_in(lee, "google").await;
-    let browser: i64 = sqlx::query_scalar("SELECT MAX(id) FROM telepy_web_session").fetch_one(&app.state.db.read).await.unwrap();
-    walk.go(&nat, "DELETE /api/user/users/{id}/sessions/{sid}", &[&lee, &browser], json!({}), "user_signed_out").await;
-    app.signed_in(lee, "google").await;
-    walk.go(&nat, "DELETE /api/user/users/{id}/sessions", &[&lee], json!({}), "user_signed_out").await;
-    for (name, answer) in [("ann", "approve"), ("cat", "decline")] {
-        walk.go(&nat, "POST /api/auth/register", &[], json!({"username": name, "password": "a-long-password"}), "registration").await;
-        let id = user_id(&app, name).await;
-        walk.go(&nat, &format!("POST /api/user/registrations/{{id}}/{answer}"), &[&id], json!({}), "registration").await;
-    }
-
-    // 整個網站的規則、webhook、指令與設定。/ The whole site's rules, webhooks, commands and settings.
-    let id = walk.go(&nat, "POST /api/command-rules", &[], json!({"scope": "site", "action": "block", "pattern": "reboot", "mode": "default"}), "command_rule").await["id"].clone();
-    walk.go(&nat, "PATCH /api/command-rules/{rid}", &[&id], json!({"pattern": "halt"}), "command_rule").await;
-    walk.go(&bob, "PUT /api/command-rules/{rid}/off", &[&id], json!({}), "command_rule").await;
-    walk.go(&bob, "DELETE /api/command-rules/{rid}/off", &[&id], json!({}), "command_rule").await;
-    walk.go(&nat, "DELETE /api/command-rules/{rid}", &[&id], json!({}), "command_rule").await;
-    let id = walk.go(&nat, "POST /api/webhooks", &[], json!({"scope": "site", "url": "http://127.0.0.1:9/in", "events": ["tunnel.offline"]}), "webhook").await["webhook"]["id"].clone();
-    walk.go(&nat, "PATCH /api/webhooks/{id}", &[&id], json!({"name": "ops"}), "webhook").await;
-    walk.go(&nat, "POST /api/webhooks/{id}/secret", &[&id], json!({}), "webhook").await;
-    walk.go(&bob, "PUT /api/webhooks/{id}/optout", &[&id], json!({"tunnel_ids": [box_a]}), "webhook_optout").await;
-    walk.go(&bob, "DELETE /api/webhooks/{id}/optout", &[&id], json!({}), "webhook_optout").await;
-    walk.go(&nat, "DELETE /api/webhooks/{id}", &[&id], json!({}), "webhook").await;
-    let id = walk.go(&nat, "POST /api/snippets", &[], json!({"scope": "site", "name": "Disk", "command": "df -h"}), "snippet").await["id"].clone();
-    walk.go(&nat, "PATCH /api/snippets/{id}", &[&id], json!({"command": "df"}), "snippet").await;
-    walk.go(&nat, "DELETE /api/snippets/{id}", &[&id], json!({}), "snippet").await;
-    let id = walk.go(&nat, "POST /api/site/oidc", &[], json!({"name": "Corp", "issuer": "https://idp.example", "client_id": "telepy"}), "sso_provider").await["created_id"].clone();
-    walk.go(&nat, "PATCH /api/site/oidc/{id}", &[&id], json!({"enabled": false}), "sso_provider").await;
-    walk.go(&nat, "POST /api/site/oidc/{id}/scim-token", &[&id], json!({}), "scim_token").await;
-    walk.go(&nat, "DELETE /api/site/oidc/{id}/scim-token", &[&id], json!({}), "scim_token").await;
-    walk.go(&nat, "DELETE /api/site/oidc/{id}", &[&id], json!({}), "sso_provider").await;
-    walk.go(&nat, "PUT /api/notifications/defaults", &[], json!({"locks": [{"event": "tunnel.host_key_changed", "locked": true}]}), "notify_default").await;
-    walk.go(&nat, "POST /api/site/settings", &[], json!({"allow_registration": false}), "site_settings").await;
-    let health = app.get("/api/site/health", Some(&nat)).await.json;
-    let warning = health["checks"].as_array().unwrap().iter().find(|c| c["id"] == "secret_key").unwrap();
-    walk.go(&nat, "POST /api/site/health/ack", &[], json!({"check_id": "secret_key", "fingerprint": warning["fingerprint"], "note": "a test"}), "health_ack").await;
-    walk.go(&nat, "DELETE /api/site/health/ack/{check_id}", &[&"secret_key"], json!({}), "health_ack").await;
-
-    // 別的測試看過的：測試在，而且裡面說了那一種。/ Seen in another test: it is there, and names the kind.
-    for (route, kind, file, test) in ELSEWHERE {
-        let body = file.split_once(&format!("async fn {test}(")).unwrap_or_else(|| panic!("{route}: no test {test}")).1;
-        let body = body.split_once("\n}\n").unwrap().0;
-        assert!(KINDS.contains(kind) && body.contains(kind), "{route}: {test} doesn't look at {kind}");
-    }
-    // 沒有人在聽就停下來的那幾條：沒有哪一行會因此少掉。/ What stops when nobody listens has no line to lose.
-    for route in telepy_server::app::WHILE_SOMEBODY_LISTENS {
-        assert!(SILENT.iter().any(|(_, routes)| routes.iter().any(|silent| silent.split_once(' ').unwrap().1 == *route)), "{route}");
-    }
-    let document = serde_json::to_value(telepy_server::app::openapi()).unwrap();
-    let mut writes = BTreeSet::new();
-    for (path, operations) in document["paths"].as_object().unwrap() {
-        if telepy_server::app::ON_THE_RECORD.iter().any(|area| path.starts_with(area)) {
-            writes.extend(operations.as_object().unwrap().keys().filter(|method| *method != "get").map(|method| format!("{} {path}", method.to_uppercase())));
-        }
-    }
-    let mut told = walk.routes;
-    for route in ELSEWHERE.iter().map(|seen| seen.0).chain(SILENT.iter().flat_map(|(_, routes)| *routes).copied()) {
-        assert!(told.insert(route.to_string()), "{route} is told twice");
-    }
-    let only_in = |a: &BTreeSet<String>, b: &BTreeSet<String>| a.difference(b).cloned().collect::<Vec<_>>();
-    assert_eq!((only_in(&writes, &told), only_in(&told, &writes)), (vec![], vec![]), "(routes that say nothing about the log, routes that are gone)");
 }

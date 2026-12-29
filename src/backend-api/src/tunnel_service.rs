@@ -161,6 +161,41 @@ pub fn broke_off(accounts: &[AccountResult]) -> Option<String> {
     (!said.is_empty()).then(|| said.join("; "))
 }
 
+/// 之前說過它上面有什麼、這次卻說不準的帳號，和為什麼（給人看的一句）；沒有 = None。之前就看不到、也沒看到過東西的不算：從來沒說過它什麼。
+/// The accounts that were spoken for before and can't be this time, and why (one line for a person); None when there is none. One that could not be seen before either,
+/// with nothing found on it, does not count: nothing was ever said about it.
+pub fn lost_sight(before: &[AccountResult], after: &[AccountResult]) -> Option<String> {
+    let seen = |a: &AccountResult| a.platform.is_some() && a.error.is_none() && !a.interrupted;
+    let why = |was: &AccountResult| match after.iter().find(|a| a.account == was.account) {
+        Some(now) if seen(now) => part_lost(&was.items, &now.items).map(str::to_string),
+        Some(now) => Some(now.error.clone().unwrap_or_else(|| "the look broke off".to_string())),
+        None => Some("it is not a login account any more".to_string()),
+    };
+    let spoken_for = before.iter().filter(|a| seen(a) || a.items.iter().any(|i| i.kind == "found"));
+    let said: Vec<String> = spoken_for.filter_map(|was| Some(format!("{}: {}", was.account, why(was)?))).collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// 看完了，只有一部分沒看成（Docker 不回答、腳本太多、程序讀不到），而之前在那一部分看到過東西：腳本說的那一句。Docker 和腳本，之前就有同一種說明的不算：那個帳號
+/// 一直都是這樣，說不說得準沒有變。
+/// Seen through but for one part (Docker gives no answer, there are too many scripts, the processes can't be read) in which something was found before: what the script
+/// says about it. For Docker and scripts, not when it said the same kind of thing before: that account is always like this, and nothing is less certain than it was.
+fn part_lost<'a>(was: &[Item], now: &'a [Item]) -> Option<&'a str> {
+    let had = |kind: &str, whats: &[&str]| was.iter().any(|i| i.kind == kind && whats.contains(&i.what.as_str()));
+    let lost = |note: &&Item| match note.what.as_str() {
+        "docker" => had("found", &["docker"]) && !had("note", &["docker"]),
+        "scripts" => had("found", &["script"]) && !had("note", &["scripts"]),
+        "processes" => had("found", &["process", "loop"]) && note.detail.contains(BOTH_READERS_FAILED),
+        _ => false,
+    };
+    now.iter().filter(|i| i.kind == "note").find(lost).map(|note| note.detail.as_str())
+}
+
+/// Windows 讀程序有兩條路，前一條不通才走後一條（`remove_tunnel.ps1` 的 `Get-TelepyProcesses`），不通的都寫進同一句說明：有這個，才是兩條都不通、什麼都沒看到。
+/// Windows has two ways to read the processes, the second taken when the first fails (`Get-TelepyProcesses` in `remove_tunnel.ps1`), and one note tells of each that failed:
+/// with this in it both did, and nothing was seen.
+const BOTH_READERS_FAILED: &str = "; WMI: ";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Removal {
     pub accounts: Vec<AccountResult>,
@@ -836,6 +871,49 @@ mod tests {
         // 舊的紀錄沒有這一欄；看完的不寫出來。/ An older record has no such field; one seen through does not write it.
         let old: AccountResult = serde_json::from_str(r#"{"account":"pi","platform":"posix","os":"Linux","items":[],"error":null}"#).unwrap();
         assert!(!old.interrupted && !serde_json::to_string(&old).unwrap().contains("interrupted"));
+    }
+
+    /// 拆之前看得到、之後看不到的帳號：它上面還有沒有東西，不知道，要說出來。一開始就看不到的，從來沒說過它什麼；看到一半斷了、可是已經看到東西的，說過。
+    /// 只有一部分沒看成的（Docker 不回答），之前在那一部分看到過東西才算。
+    /// An account that was seen before something was taken down and isn't afterwards: whether anything is left there isn't known, and that is said. One that couldn't be
+    /// seen to begin with was never spoken for; one whose look broke off after it had found something was. When only one part couldn't be looked at (Docker gives no
+    /// answer), it counts if something was found in that part before.
+    #[test]
+    fn an_account_seen_before_and_not_after_is_named() {
+        let seen = |name: &str| AccountResult { account: name.into(), platform: Some(Platform::Posix), os: None, items: Vec::new(), error: None, interrupted: false };
+        let not = |name: &str, why: &str| AccountResult { platform: None, error: Some(why.into()), ..seen(name) };
+        let cut = AccountResult { platform: Some(Platform::Posix), interrupted: true, ..not("pi", "the connection dropped") };
+        let before = [seen("root"), seen("pi"), not("bob", "cannot log in: refused")];
+        for (what, after, want) in [
+            ("all as before", vec![seen("root"), seen("pi"), not("bob", "cannot log in: refused")], None),
+            ("one broke off", vec![seen("root"), cut.clone(), not("bob", "timed out")], Some("pi: the connection dropped")),
+            ("one lets nobody in any more, one isn't a login account any more", vec![not("root", "cannot log in: refused")], Some("root: cannot log in: refused; pi: it is not a login account any more")),
+            ("more than before", vec![seen("root"), seen("pi"), seen("bob"), seen("amy")], None),
+        ] {
+            assert_eq!(lost_sight(&before, &after).as_deref(), want, "{what}");
+        }
+        let with = |kind: &str, what: &str, it: AccountResult| AccountResult { items: vec![Item { kind: kind.into(), what: what.into(), detail: format!("{kind} in {what}") }], ..it };
+        let found = |what: &str| with("found", what, seen("pi"));
+        let note = |what: &str| with("note", what, seen("pi"));
+        // Windows 的腳本這樣說讀程序的兩條路：前一條不通，才走後一條。/ How the Windows script tells of its two ways to read the processes: the second is taken when the first fails.
+        const ONE: &str = "could not compile the process reader: x";
+        const BOTH: &str = "could not compile the process reader: x; WMI: y";
+        assert!(WINDOWS.contains("$ProcNotes.Add('could not compile the process reader: '") && WINDOWS.contains("$ProcNotes.Add('WMI: '") && WINDOWS.contains("$ProcNotes -join '; '"));
+        let windows = |said: &str| AccountResult { items: vec![Item { kind: "note".into(), what: "processes".into(), detail: format!("as pi: {said}") }], ..seen("pi") };
+        for (what, before, after, want) in [
+            ("a container was there, and Docker gives no answer now", found("docker"), note("docker"), Some("pi: note in docker")),
+            ("Docker gave no answer before either, and nothing was found in it", note("docker"), note("docker"), None),
+            ("another part than the one it was in", found("systemd"), note("docker"), None),
+            ("scripts", found("script"), note("scripts"), Some("pi: note in scripts")),
+            ("Windows processes, and nothing can read them now", found("process"), windows(BOTH), Some("pi: as pi: could not compile the process reader: x; WMI: y")),
+            ("Windows processes, one way to read them failing and the other seeing them", found("process"), windows(ONE), None),
+            ("the same as always, and now the other fails too", AccountResult { items: [found("process").items, windows(ONE).items].concat(), ..seen("pi") }, windows(BOTH), Some("pi: as pi: could not compile the process reader: x; WMI: y")),
+            ("a note about what was seen", found("systemd"), note("layout"), None),
+            ("it broke off before, with something found already", with("found", "systemd", cut.clone()), not("pi", "timed out"), Some("pi: timed out")),
+            ("it broke off before, and is seen now", with("found", "systemd", cut.clone()), seen("pi"), None),
+        ] {
+            assert_eq!(lost_sight(&[before], &[after]).as_deref(), want, "{what}");
+        }
     }
 
     #[test]

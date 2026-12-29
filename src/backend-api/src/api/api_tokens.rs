@@ -173,17 +173,20 @@ pub(super) fn ended(t: &ApiToken, sessions: usize) -> Option<String> {
     (t.is_active(&crate::util::now_db()) || sessions > 0).then(|| format!("{}…{closed}", t.prefix))
 }
 
-/// 撤銷 `owner` 的一把：寫 DB、清快取、關掉它開的 session、記事件。/ Revoke one of `owner`'s: DB, cache, its sessions, an event.
+/// 撤銷 `owner` 的一把，連同它的那一行；然後清快取、關掉它開的 session。/ Revokes one of `owner`'s, with its line; then the cache is cleared and its sessions are closed.
 async fn revoke(state: &AppState, t: &ApiToken, owner: &User, by: &User) -> ApiResult<()> {
-    if !db::api_tokens::revoke(&state.db, t.id).await? {
+    let it = Credential::Token(t.id);
+    let mut change = state.gateway.event_log().change().await?;
+    if !db::api_tokens::revoke(change.conn(), t.id, None).await? {
         return Ok(());
     }
-    state.api_tokens.invalidate();
-    let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
     let of = if by.id == owner.id { String::new() } else { format!(" of {}", owner.username) };
-    if let Some(which) = ended(t, closed) {
-        state.gateway.event("api_token", None, None, None, format!("{} revoked the API token {}{of} ({which})", by.username, quoted(&t.name))).await;
+    if let Some(which) = ended(t, crate::ai::held_by(state, it)) {
+        change.tell("api_token", None, &format!("{} revoked the API token {}{of} ({which})", by.username, quoted(&t.name))).await?;
     }
+    change.commit().await?;
+    state.api_tokens.invalidate();
+    crate::ai::close_for(state, it, crate::ai::CloseReason::Revoked).await;
     Ok(())
 }
 
@@ -253,14 +256,18 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let hash = crate::oauth::hash_token(&secret);
     let prefix = api_tokens::shown_prefix(&secret);
     let scope = scopes.join(" ");
+    let mut change = state.gateway.event_log().change().await?;
     let row = db::api_tokens::create(
-        &state.db,
+        change.conn(),
         db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &expires_db, machine: None, proxy_destinations: destinations.as_deref() },
     )
     .await?;
-    state.api_tokens.invalidate();
     let tunnels = tunnel_ids.as_ref().map(|ids| format!("{} tunnel(s)", ids.len())).unwrap_or_else(|| "every tunnel".into());
-    state.gateway.event("api_token", None, None, None, format!("{} created the API token {} ({prefix}…; {scope}{}; {tunnels}; {})", me.username, quoted(&name), destinations_note(destinations.as_deref()), row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into()))).await;
+    let life = row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into());
+    let line = format!("{} created the API token {} ({prefix}…; {scope}{}; {tunnels}; {life})", me.username, quoted(&name), destinations_note(destinations.as_deref()));
+    change.tell("api_token", None, &line).await?;
+    change.commit().await?;
+    state.api_tokens.invalidate();
     Ok((StatusCode::CREATED, Json(json!({ "token": token_json(&state, &row).await, "secret": secret }))))
 }
 

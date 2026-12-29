@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::permissions::{Effective, Permission};
+use crate::util::bare_or_quoted;
 
 /// 給看的人的 broadcast 佇列長度；跟不上（落後太多）就整個重新加入（重拿一次畫面）。
 /// Broadcast queue per shell; a watcher that falls this far behind rejoins (gets a fresh screen).
@@ -247,19 +248,16 @@ pub fn stopped_text(who: &str) -> String {
 
 /// 控制權變化的稽核事件：(kind, 訊息)；申請 / 拒絕 / 撤回不記。/ The audit event of a change (None for requests).
 pub fn change_event(c: &Change, owner: &str, shell: &str) -> Option<(&'static str, String)> {
-    match c {
-        Change::Granted { who, forced: false, replaced } => Some((
-            "terminal_control_granted",
-            format!("{owner} let {who} type in their web terminal{} (shell {shell})", replaced.as_ref().map(|r| format!(", replacing {r}")).unwrap_or_default()),
-        )),
-        Change::Granted { who, forced: true, replaced } => Some((
-            "terminal_control_granted",
-            format!("{who} took control of {owner}'s web terminal without asking{} (shell {shell})", replaced.as_ref().map(|r| format!(", replacing {r}")).unwrap_or_default()),
-        )),
-        Change::Revoked { who, by_owner: true } => Some(("terminal_control_revoked", format!("{owner} took back control from {who} (shell {shell})"))),
-        Change::Revoked { who, by_owner: false } => Some(("terminal_control_revoked", format!("{who} gave back control of {owner}'s web terminal (shell {shell})"))),
-        _ => None,
-    }
+    let owner = bare_or_quoted(owner);
+    let instead_of = |replaced: &Option<String>| replaced.as_deref().map(|r| format!(", replacing {}", bare_or_quoted(r))).unwrap_or_default();
+    let (kind, what) = match c {
+        Change::Granted { who, forced: false, replaced } => ("terminal_control_granted", format!("{owner} let {} type in their web terminal{}", bare_or_quoted(who), instead_of(replaced))),
+        Change::Granted { who, forced: true, replaced } => ("terminal_control_granted", format!("{} took control of {owner}'s web terminal without asking{}", bare_or_quoted(who), instead_of(replaced))),
+        Change::Revoked { who, by_owner: true } => ("terminal_control_revoked", format!("{owner} took back control from {}", bare_or_quoted(who))),
+        Change::Revoked { who, by_owner: false } => ("terminal_control_revoked", format!("{} gave back control of {owner}'s web terminal", bare_or_quoted(who))),
+        _ => return None,
+    };
+    Some((kind, format!("{what} (shell {shell})")))
 }
 
 /// 能看這個 shell 嗎：隧道 owner / ADMIN 或管理員，而且不是自己的。/ May watch: a tunnel manager or an admin, not your own.
@@ -370,5 +368,7 @@ mod tests {
         assert_eq!(change_event(&f, "alice", "s1").unwrap().1, "carol took control of alice's web terminal without asking, replacing bob (shell s1)");
         assert_eq!(change_event(&Change::Revoked { who: "bob".into(), by_owner: true }, "alice", "s1").unwrap().0, "terminal_control_revoked");
         assert_eq!(change_event(&Change::Requested { who: "bob".into() }, "alice", "s1"), None);
+        // 通道 token 開的終端機：它的身分帶著人取的名字。/ A terminal a tunnel token opened: its identity carries a name people chose.
+        assert_eq!(change_event(&Change::Revoked { who: "bob".into(), by_owner: false }, "nas/my ci #2", "s1").unwrap().1, "bob gave back control of \"nas/my ci #2\"'s web terminal (shell s1)");
     }
 }

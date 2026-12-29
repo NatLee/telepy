@@ -13,6 +13,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, host_keys::HostKeyRow};
 use crate::error::{ApiError, ApiResult};
@@ -68,53 +69,57 @@ async fn show(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id):
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/host-key/accept", tag = "Device host key", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::HostKeyAccept, responses((status = 200, description = "The key is now the only pinned key", body = super::schemas::DeviceHostKeys), (status = 400, body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_claimed: the key belongs to another account's machine", body = super::schemas::ErrorBody)))]
-async fn accept(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(req): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn accept(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(req): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (tunnel, can_manage) = load(&state, user.id, id).await?;
     if !can_manage {
         return Err(ApiError::forbidden("Only the owner or an ADMIN sharee can change the device's host key."));
     }
     let fingerprint = json_str(&req, "fingerprint").filter(|f| !f.is_empty()).ok_or_else(|| ApiError::field("fingerprint", "This field is required."))?;
-    let candidate = db::host_keys::rejected_by_fingerprint(&state.db, tunnel.id, &fingerprint).await?.ok_or_else(|| ApiError::not_found("No refused host key with that fingerprint."))?;
+    let unknown = || ApiError::not_found("No refused host key with that fingerprint.");
+    db::host_keys::rejected_by_fingerprint(&state.db, tunnel.id, &fingerprint).await?.ok_or_else(unknown)?;
+    // 換釘選之前就拿著這台的金鑰鎖：跑到一半的同步不能跨過這一刻（#734）。/ The device's key lock is taken before the pin
+    // changes: no sync straddles this moment (#734).
+    let _held = state.device_keys.lock_known(&state, tunnel.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let mut change = state.gateway.event_log().change().await?;
+    let row = db::host_keys::accept(change.conn(), tunnel.id, &fingerprint).await?.ok_or_else(unknown)?;
     // 那把金鑰是別的帳號的機器：確認也不行（否則「先指到自己的機器、再改指到別人的」就繞過了認領規則）。
     // The key belongs to another account's machine: accepting it would bypass the claim rule.
-    let others = db::host_keys::claimants(&state.db, &candidate.public_key, tunnel.id).await?;
+    let others = db::host_keys::claimants(&state.db, &row.public_key, tunnel.id).await?;
     if host_keys::foreign_claimant(&others, tunnel.user_id).is_some() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             json!({ "error": format!("This host key belongs to a device managed by another Telepy account; {}.", host_keys::CLAIMED_HINT), "code": "device_claimed" }),
         ));
     }
-    // 換釘選之前就拿著這台的金鑰鎖：跑到一半的同步不能跨過這一刻（#734）。/ The device's key lock is taken before the pin
-    // changes: no sync straddles this moment (#734).
-    let _held = state.device_keys.lock_device(&state, tunnel.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    let row = db::host_keys::accept(&state.db, tunnel.id, &fingerprint).await?.ok_or_else(|| ApiError::not_found("No refused host key with that fingerprint."))?;
+    let same = host_keys::same_machine_note(&others);
+    change.tell("host_key_accepted", Some(tunnel.id), &format!("{by} trusted the new device host key {} {} of {}{same}", row.key_type, row.fingerprint, tunnel.host_friendly_name)).await?;
+    change.commit().await?;
     state.host_keys.invalidate(tunnel.id);
     // 新的 host key = 可能是另一台機器：探到的平台、檔案、快照都不算了，下一次同步全部核對（#734）。/ A new host key = maybe
     // another machine: what was probed no longer holds, and the next sync checks everything (#734).
     state.device_keys.machine_changed(&state, crate::device_keys::Device::of(&tunnel)).await;
-    let same = host_keys::same_machine_note(&others);
-    state
-        .gateway
-        .event("host_key_accepted", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("{} trusted the new device host key {} {} of '{}'{same}", user.username, row.key_type, row.fingerprint, tunnel.host_friendly_name))
-        .await;
     let _ = crate::api::notify::tunnel_updated(&state, &tunnel).await;
     Ok(Json(body(&state, user.id, tunnel.id, true).await?))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/host-key", tag = "Device host key", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "Forgotten; the next connection pins the key it sees", body = super::schemas::DeviceHostKeys), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn forget(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn forget(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (tunnel, can_manage) = load(&state, user.id, id).await?;
     if !can_manage {
         return Err(ApiError::forbidden("Only the owner or an ADMIN sharee can change the device's host key."));
     }
-    let _held = state.device_keys.lock_device(&state, tunnel.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    db::host_keys::forget(&state.db, tunnel.id).await?;
+    let _held = state.device_keys.lock_known(&state, tunnel.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let mut change = state.gateway.event_log().change().await?;
+    let forgotten = db::host_keys::forget(change.conn(), tunnel.id).await?;
+    if forgotten {
+        change.tell("host_key_forgotten", Some(tunnel.id), &format!("{by} cleared the device host keys kept for {}; the next connection pins again", tunnel.host_friendly_name)).await?;
+    }
+    change.commit().await?;
+    // 被拒的認領也一起忘掉，沒有釘選的時候也是。/ A refused claim is forgotten with them, also when nothing was pinned.
     state.host_keys.invalidate(tunnel.id);
-    state.device_keys.machine_changed(&state, crate::device_keys::Device::of(&tunnel)).await;
-    state
-        .gateway
-        .event("host_key_forgotten", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("{} cleared the pinned device host key of '{}'; the next connection pins again", user.username, tunnel.host_friendly_name))
-        .await;
+    if forgotten {
+        state.device_keys.machine_changed(&state, crate::device_keys::Device::of(&tunnel)).await;
+    }
     let _ = crate::api::notify::tunnel_updated(&state, &tunnel).await;
     Ok(Json(body(&state, user.id, tunnel.id, true).await?))
 }

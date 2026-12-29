@@ -3,7 +3,7 @@
 //! once. Scopes, an optional tunnel restriction and a required expiry (at most a year).
 
 use crate::util::TimeMath;
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -96,9 +96,11 @@ pub struct NewToken<'a> {
     pub proxy_destinations: Option<&'a [crate::proxy::destinations::Dest]>,
 }
 
-pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
+/// 在呼叫的人的連線上新增一把。/ Adds one, on the caller's connection.
+pub async fn create(conn: &mut SqliteConnection, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
     let tunnels = new.tunnel_ids.map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string()));
-    let id = sqlx::query(&format!("INSERT INTO {T} (user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, machine_tunnel_id, created_by, proxy_destinations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+    let sql = format!("INSERT INTO {T} (user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, machine_tunnel_id, created_by, proxy_destinations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {COLS}");
+    sqlx::query_as(&sql)
         .bind(new.user_id)
         .bind(new.name)
         .bind(new.prefix)
@@ -110,10 +112,8 @@ pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
         .bind(new.machine.map(|m| m.0))
         .bind(new.machine.map(|m| m.1))
         .bind(new.proxy_destinations.map(crate::proxy::destinations::to_db))
-        .execute(&db.write)
-        .await?
-        .last_insert_rowid();
-    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+        .fetch_one(conn)
+        .await
 }
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<ApiToken>> {
@@ -201,38 +201,33 @@ pub async fn live_machine_with_creator(db: &Db, tunnel: Option<i64>) -> sqlx::Re
     .await
 }
 
-/// 換建立者（擁有者把一個人建的通道 token 留下來＝接手）。/ Change the creator (the owner keeps someone's token).
-pub async fn set_created_by(db: &Db, id: i64, user_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET created_by = ? WHERE id = ?")).bind(user_id).bind(id).execute(&db.write).await?;
-    Ok(())
+/// 換建立者（留下一個人建的通道 token＝接手），在呼叫的人的連線上；已經撤銷的留不住 = false。
+/// Changes the creator (whoever keeps somebody's tunnel token takes it over), on the caller's connection; false for one that was revoked, which can't be kept.
+pub async fn set_created_by(conn: &mut SqliteConnection, id: i64, user_id: i64) -> sqlx::Result<bool> {
+    let r = sqlx::query(&format!("UPDATE {T} SET created_by = ? WHERE id = ? AND revoked_at IS NULL")).bind(user_id).bind(id).execute(conn).await?;
+    Ok(r.rows_affected() == 1)
 }
 
-/// 撤銷；已撤銷的不動。回是否真的改了。/ Revoke; one that was revoked stays as it is. Returns whether it changed anything.
-pub async fn revoke(db: &Db, id: i64) -> sqlx::Result<bool> {
-    let n = sqlx::query(&format!("UPDATE {T} SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")).bind(now_db()).bind(id).execute(&db.write).await?.rows_affected();
-    Ok(n == 1)
+/// 撤銷，在呼叫的人的連線上；早就撤銷了的不動。`made_by` 有給的話，還要現在仍然算那個人建的：讀到之後被別人接過去的，就不是那個人的了，不動。回是否真的改了。
+/// Revokes one, on the caller's connection; one that was revoked stays as it is. With `made_by`, only while it still counts as made by them: one that somebody took over
+/// since it was read is no longer theirs and stays. Returns whether it changed anything.
+pub async fn revoke(conn: &mut SqliteConnection, id: i64, made_by: Option<i64>) -> sqlx::Result<bool> {
+    let sql = format!("UPDATE {T} SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL AND (?3 IS NULL OR created_by = ?3)");
+    Ok(sqlx::query(&sql).bind(now_db()).bind(id).bind(made_by).execute(conn).await?.rows_affected() == 1)
 }
 
-/// 同上，還要現在仍然算 `creator` 建的：讀到之後被別人接過去的，就不是那個人的了，不動。
-/// The same, only while it still counts as made by `creator`: one that somebody took over since it was read is no longer theirs and stays.
-pub async fn revoke_made_by(db: &Db, id: i64, creator: i64) -> sqlx::Result<bool> {
-    let n = sqlx::query(&format!("UPDATE {T} SET revoked_at = ? WHERE id = ? AND created_by = ? AND revoked_at IS NULL")).bind(now_db()).bind(id).bind(creator).execute(&db.write).await?.rows_affected();
-    Ok(n == 1)
-}
-
-/// 隧道刪除：從每把 token 的隧道清單拿掉（限制不會因此變成「全部」）。/ A deleted tunnel leaves every token's list.
-pub async fn detach_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<usize> {
-    let rows: Vec<ApiToken> = sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE tunnel_ids IS NOT NULL")).fetch_all(&db.read).await?;
-    let mut n: usize = 0;
+/// 隧道刪除：從每把 token 的隧道清單拿掉（限制不會因此變成「全部」），在刪它的那個交易裡。/ A deleted tunnel leaves every token's list (which doesn't make it "every
+/// tunnel"), in the transaction that deletes it.
+pub async fn detach_tunnel(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<()> {
+    let rows: Vec<ApiToken> = sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE tunnel_ids IS NOT NULL")).fetch_all(&mut *conn).await?;
     for t in rows {
         let ids = t.tunnel_id_list().unwrap_or_default();
         if ids.contains(&tunnel_id) {
             let rest: Vec<i64> = ids.into_iter().filter(|i| *i != tunnel_id).collect();
-            sqlx::query(&format!("UPDATE {T} SET tunnel_ids = ? WHERE id = ?")).bind(serde_json::to_string(&rest).unwrap_or_else(|_| "[]".into())).bind(t.id).execute(&db.write).await?;
-            n = n.saturating_add(1);
+            sqlx::query(&format!("UPDATE {T} SET tunnel_ids = ? WHERE id = ?")).bind(serde_json::to_string(&rest).unwrap_or_else(|_| "[]".into())).bind(t.id).execute(&mut *conn).await?;
         }
     }
-    Ok(n)
+    Ok(())
 }
 
 /// 不會到期、還沒撤銷、擁有者仍啟用、還沒提醒過的 token（要不要提醒由 `ApiToken::unused_too_long` 決定）。

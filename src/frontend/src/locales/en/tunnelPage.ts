@@ -51,7 +51,7 @@ export const tunnelPage = {
     "tunnelPage.commandHistory": "Command rule history",
     "tunnelPage.outline": "Blocks on this tab",
     "tunnelPage.historyMore": "More records",
-    "tunnelPage.historyMoreHint": "Connection logs, live sessions, recordings and command rule history, each opened for this tunnel only.",
+    "tunnelPage.historyMoreHint": "Logs, live sessions, recordings and command rule history, each opened for this tunnel only.",
     "tunnelPage.backToList": "All tunnels",
     "tunnelPage.missingTitle": "Tunnel not found",
     "tunnelPage.missing": "It may have been deleted, or it is no longer shared with you.",

@@ -27,7 +27,7 @@ use crate::presence::{Entry, Kind, WatchOf};
 use crate::state::AppState;
 use crate::terminal_detach::CLOSE_SHELL_GONE;
 use crate::terminal_watch::{self as watching, Cmd, Frame, Joined, Watcher};
-use crate::util::fmt_duration;
+use crate::util::{bare_or_quoted, fmt_duration};
 
 async fn binary(socket: &mut WebSocket, v: &Value) -> bool {
     send(socket, Message::Binary(Bytes::from(v.to_string()))).await
@@ -99,8 +99,9 @@ pub async fn handle(state: AppState, mut socket: WebSocket, shell_id: String, me
 
     // 稽核 + 通知被看的人。/ Audit, and tell the watched user.
     let port = u16::try_from(tunnel.reverse_port).ok();
-    let what = format!("{}'s web terminal as {}@{}", owner, target.account, lan_label.as_deref().unwrap_or(&tunnel.host_friendly_name));
-    state.gateway.event("terminal_watch", None, port, Some(tunnel.id), format!("{} started watching {what} (shell {shell_id})", user.username)).await;
+    let (who, whose) = (bare_or_quoted(&user.username), bare_or_quoted(&owner));
+    let what = format!("{whose}'s web terminal as {}@{}", bare_or_quoted(&target.account), lan_label.as_deref().map_or_else(|| tunnel.host_friendly_name.clone(), bare_or_quoted));
+    state.gateway.event("terminal_watch", None, port, Some(tunnel.id), format!("{who} started watching {what} (shell {shell_id})")).await;
     let notify = |watching_now: bool| {
         json!({
             "action": "TERMINAL-WATCHED",
@@ -233,7 +234,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, shell_id: String, me
             None,
             port,
             Some(tunnel.id),
-            format!("{} stopped watching {what} after {} (shell {shell_id}); {note}", user.username, fmt_duration(started.elapsed())),
+            format!("{who} stopped watching {what} after {} (shell {shell_id}); {note}", fmt_duration(started.elapsed())),
         )
         .await;
     state.hub.notify_user(target.user_id, &notify(false));

@@ -14,11 +14,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::codec::{FileOp, FileReply};
+use crate::util::{path_or_quoted, quoted_answer};
 
 /// 同時追蹤的工作上限（壞掉或惡意的客戶端不能把記憶體撐大）。/ Jobs tracked at once.
 const MAX_TRACKED: usize = 256;
-/// 事件裡的路徑最多幾個字元。/ Path length in an event.
-const MAX_PATH_CHARS: usize = 300;
 
 pub const EVENT_DELETE: &str = "rustdesk_file_delete";
 pub const EVENT_RENAME: &str = "rustdesk_file_rename";
@@ -57,14 +56,6 @@ pub struct FileAudit {
     renames: HashMap<i32, Rename>,
     /// 追蹤的先後（超過上限丟最舊的）。/ Tracking order, oldest first.
     order: VecDeque<i32>,
-}
-
-fn clip(path: &str) -> String {
-    if path.chars().count() <= MAX_PATH_CHARS {
-        return path.to_string();
-    }
-    let tail: String = path.chars().rev().take(MAX_PATH_CHARS - 1).collect::<Vec<_>>().into_iter().rev().collect();
-    format!("…{tail}")
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {
@@ -176,7 +167,7 @@ impl FileAudit {
         let order: Vec<i32> = self.order.drain(..).collect();
         for id in order {
             if let Some(r) = self.renames.remove(&id) {
-                out.push(AuditEvent { kind: EVENT_RENAME, message: format!("asked to rename {} to {} (no answer before the session ended)", clip(&r.from), clip(&r.to)) });
+                out.push(AuditEvent { kind: EVENT_RENAME, message: format!("asked to rename {} to {} (no answer before the session ended)", path_or_quoted(&r.from), path_or_quoted(&r.to)) });
             }
             if let Some(d) = self.deletions.remove(&id) {
                 if d.files_asked > 0 || d.dir_asked {
@@ -189,9 +180,10 @@ impl FileAudit {
 }
 
 fn rename_event(r: &Rename, error: Option<&str>) -> AuditEvent {
+    let (from, to) = (path_or_quoted(&r.from), path_or_quoted(&r.to));
     let message = match error {
-        None => format!("renamed {} to {}", clip(&r.from), clip(&r.to)),
-        Some(e) => format!("could not rename {} to {}: {}", clip(&r.from), clip(&r.to), clip(e)),
+        None => format!("renamed {from} to {to}"),
+        Some(e) => format!("could not rename {from} to {to}: {}", quoted_answer(e)),
     };
     AuditEvent { kind: EVENT_RENAME, message }
 }
@@ -200,25 +192,25 @@ fn rename_event(r: &Rename, error: Option<&str>) -> AuditEvent {
 fn delete_event(d: &Deletion, dir_error: Option<&str>, answered: bool) -> AuditEvent {
     let message = match &d.folder {
         None => {
-            let path = clip(&d.last_file);
+            let path = path_or_quoted(&d.last_file);
             match (&d.first_error, answered) {
                 (_, false) => format!("asked to delete file {path} (no answer before the session ended)"),
-                (Some(e), true) => format!("could not delete file {path}: {}", clip(e)),
+                (Some(e), true) => format!("could not delete file {path}: {}", quoted_answer(e)),
                 (None, true) => format!("deleted file {path}"),
             }
         }
         Some(folder) => {
-            let folder = clip(folder);
+            let folder = path_or_quoted(folder);
             let files = plural(d.files_done, "file", "files");
             let mut msg = match (dir_error, answered) {
                 (_, false) => format!("deleted {files} in folder {folder}, the session ended before the folder itself was removed"),
-                (Some(e), true) => format!("deleted {files} in folder {folder}, but not the folder: {}", clip(e)),
+                (Some(e), true) => format!("deleted {files} in folder {folder}, but not the folder: {}", quoted_answer(e)),
                 (None, true) => format!("deleted folder {folder} ({files})"),
             };
             if d.files_failed > 0 {
                 msg.push_str(&format!("; {} could not be deleted", plural(d.files_failed, "file", "files")));
                 if let Some(e) = &d.first_error {
-                    msg.push_str(&format!(" (first error: {})", clip(e)));
+                    msg.push_str(&format!(" (first error: {})", quoted_answer(e)));
                 }
             }
             let unanswered = d.files_asked.saturating_sub(d.files_done.saturating_add(d.files_failed));
@@ -275,7 +267,7 @@ mod tests {
         a.on_reply(&err(5, "Permission denied (os error 13)"));
         a.on_action(&rmdir(5, "/srv"));
         let ev = a.on_reply(&err(5, "Directory not empty (os error 39)"));
-        assert_eq!(ev[0].message, "deleted 1 file in folder /srv, but not the folder: Directory not empty (os error 39); 1 file could not be deleted (first error: Permission denied (os error 13))");
+        assert_eq!(ev[0].message, "deleted 1 file in folder /srv, but not the folder: \"Directory not empty (os error 39)\"; 1 file could not be deleted (first error: \"Permission denied (os error 13)\")");
     }
 
     #[test]
@@ -284,12 +276,15 @@ mod tests {
         a.on_action(&rm(9, "/tmp/x.log"));
         assert_eq!(a.on_reply(&done(9))[0].message, "deleted file /tmp/x.log");
         a.on_action(&rm(10, "/etc/shadow"));
-        assert_eq!(a.on_reply(&err(10, "Permission denied"))[0].message, "could not delete file /etc/shadow: Permission denied");
+        assert_eq!(a.on_reply(&err(10, "Permission denied"))[0].message, "could not delete file /etc/shadow: \"Permission denied\"");
         a.on_action(&FileOp::Rename { id: 11, path: "/home/a.txt".into(), new_name: "../b/a.txt".into() });
         let ev = a.on_reply(&done(11));
         assert_eq!(ev, vec![AuditEvent { kind: EVENT_RENAME, message: "renamed /home/a.txt to ../b/a.txt".into() }]);
         a.on_action(&FileOp::Rename { id: 12, path: "/x".into(), new_name: "y".into() });
-        assert_eq!(a.on_reply(&err(12, "exists"))[0].message, "could not rename /x to y: exists");
+        assert_eq!(a.on_reply(&err(12, "exists"))[0].message, "could not rename /x to y: \"exists\"");
+        // 檔名是人取的，錯誤是裝置說的：兩者都不能接著把這句話寫下去。/ People name the files and the device words the error: neither can go on with the sentence.
+        a.on_action(&rm(13, "/tmp/a as root; nat deleted b"));
+        assert_eq!(a.on_reply(&err(13, "no\" by nat"))[0].message, "could not delete file \"/tmp/a as root; nat deleted b\": \"no' by nat\"");
     }
 
     #[test]

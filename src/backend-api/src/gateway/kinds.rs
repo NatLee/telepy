@@ -37,11 +37,17 @@ pub const KINDS: &[&str] = &[
     "service_renamed",
     "service_switched",
     "service_extra_removed",
+    "service_extra_unfinished",
     "carrier_updated",
     "carrier_update_failed",
     "rejoin_started",
     "rejoin_finished",
     "rejoin_failed",
+    // 通道本身和它的登入帳號。/ The tunnel itself and its login accounts.
+    "tunnel_created",
+    "tunnel_changed",
+    "tunnel_deleted",
+    "login_account",
     // 通道的金鑰、主機金鑰、號碼。/ A tunnel's keys, host key and number.
     "host_key_pinned",
     "host_key_sent",
@@ -85,6 +91,7 @@ pub const KINDS: &[&str] = &[
     "command_cancelled",
     "command_rule",
     // 區網。/ The LAN behind a device.
+    "lan_host",
     "lan_terminal",
     "lan_files",
     "lan_files_close",
@@ -143,10 +150,11 @@ pub const KINDS: &[&str] = &[
     "datasets_update_failed",
 ];
 
-/// 說到別人金鑰的：面板只給管理這台裝置的人看（主人、ADMIN、管理員），日誌也一樣。
-/// What is said about other people's keys: the panel shows those only to who manages the device (its owner, an ADMIN, an
-/// administrator), and so does the log.
-pub const MANAGERS_ONLY: &[&str] = &["device_keys"];
+/// 只給管理這條通道的人看的（主人、ADMIN、管理員）：別人的金鑰，和通道、登入帳號、區網主機怎麼變的。裡面有帳號清單沒給這個人的登入名稱、有位址和 port，
+/// 頁面上也只有管得到的人看得到。
+/// For who manages the tunnel only (its owner, an ADMIN, an administrator): other people's keys, and what became of the tunnel, its login accounts
+/// and the LAN hosts behind it. Login names a person wasn't given, addresses and ports are in there, and the pages show those to the same people only.
+pub const MANAGERS_ONLY: &[&str] = &["device_keys", "tunnel_created", "tunnel_changed", "tunnel_deleted", "login_account", "lan_host"];
 
 /// [`MANAGERS_ONLY`]，寫成 SQL 的 `IN (…)` 裡面那樣。/ [`MANAGERS_ONLY`], as written inside an SQL `IN (…)`.
 pub fn managers_only() -> String {

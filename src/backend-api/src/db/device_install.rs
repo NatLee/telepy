@@ -4,7 +4,7 @@
 use crate::util::TimeMath;
 use std::collections::HashMap;
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -140,8 +140,8 @@ pub struct Retired {
     pub retired_at: String,
 }
 
-/// 隧道刪除時：代號記進帳本，再刪這一列。/ On tunnel delete: put the id in the ledger, then drop the row.
-pub async fn retire(db: &Db, tunnel_id: i64, tunnel_name: &str, user_id: i64) -> sqlx::Result<()> {
+/// 隧道刪除時：代號記進帳本，再刪這一列，在刪它的那個交易裡。/ On tunnel delete: put the id in the ledger, then drop the row, in the transaction that deletes it.
+pub async fn retire(conn: &mut SqliteConnection, tunnel_id: i64, tunnel_name: &str, user_id: i64) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO telepy_device_install_retired (install_id, tunnel_id, tunnel_name, user_id, retired_at)
          SELECT install_id, tunnel_id, ?, ?, ? FROM telepy_device_install WHERE tunnel_id = ?
@@ -151,9 +151,9 @@ pub async fn retire(db: &Db, tunnel_id: i64, tunnel_name: &str, user_id: i64) ->
     .bind(user_id)
     .bind(now_db())
     .bind(tunnel_id)
-    .execute(&db.write)
+    .execute(&mut *conn)
     .await?;
-    sqlx::query("DELETE FROM telepy_device_install WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?;
+    sqlx::query("DELETE FROM telepy_device_install WHERE tunnel_id = ?").bind(tunnel_id).execute(conn).await?;
     Ok(())
 }
 

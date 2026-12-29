@@ -399,6 +399,56 @@ async fn reconnecting_an_app_can_replace_the_old_connection() {
     assert_eq!(app.get("/api/oauth/grants", Some(&web)).await.json.as_array().unwrap().len(), 2);
 }
 
+/// 新的連線、它取代的舊的，和說這兩件事的那幾行一起成立：有一行寫不進去，就沒有新的，舊的也還在，客戶端聽到的是沒接成。
+/// A new connection, the earlier one it replaces and the lines about both hold together: when one of the lines can't be written there is no new one, the earlier one
+/// is still there, and the client hears that it isn't connected.
+#[tokio::test]
+async fn a_connection_and_what_it_replaces_hold_together() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let client_id = register_public(&app).await;
+    let connect = async |extra: Value| {
+        let code = approve(&app, &web, &client_id, "", extra).await;
+        exchange(&app, &client_id, &code).await
+    };
+    let connected = async || app.get("/api/oauth/grants", Some(&web)).await.json.as_array().unwrap().iter().map(|g| g["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    let first = connect(json!({})).await.json["access_token"].as_str().unwrap().to_string();
+    let only_the_first = connected().await;
+    for refused in ["%admin connected %", "% ended: replaced by sign-in %"] {
+        let no_line = format!("CREATE TRIGGER no_line BEFORE INSERT ON telepy_gateway_event WHEN NEW.message LIKE '{refused}' BEGIN SELECT RAISE(ABORT, 'no room'); END");
+        sqlx::query(&no_line).execute(&app.state.db.write).await.unwrap();
+        let (r, lines) = common::lines_of(&app, connect(json!({"replace": true}))).await;
+        assert_eq!((r.status, connected().await, lines), (StatusCode::INTERNAL_SERVER_ERROR, only_the_first.clone(), vec![]), "{refused}: {}", r.text);
+        assert!(mcp::resolve(&app.state, &first).await.is_ok(), "{refused}");
+        sqlx::query("DROP TRIGGER no_line").execute(&app.state.db.write).await.unwrap();
+    }
+    let r = connect(json!({"replace": true})).await;
+    assert_eq!((r.status, connected().await.len()), (StatusCode::OK, 1), "{}", r.text);
+    assert!(mcp::resolve(&app.state, &first).await.is_err());
+}
+
+/// 要被取代的那個，看的時候已經過期，新的還在等著寫的時候它剛好續了約：寫的時候它有效，一樣被取代。
+/// The one to be replaced has expired when it is looked at, and renews itself just while the new one waits for its turn to write: it is good again by then, and is
+/// replaced all the same.
+#[tokio::test]
+async fn an_earlier_connection_renewed_in_between_is_replaced_too() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let client_id = register_public(&app).await;
+    let code = approve(&app, &web, &client_id, "", json!({})).await;
+    let first = exchange(&app, &client_id, &code).await.json["access_token"].as_str().unwrap().to_string();
+    let instead = approve(&app, &web, &client_id, "", json!({"replace": true})).await;
+    let mut writer = app.state.db.write.acquire().await.unwrap();
+    sqlx::query("UPDATE telepy_oauth_grant SET refresh_expires_at = '2026-01-01 00:00:00.000000'").execute(&mut *writer).await.unwrap();
+    let renewed = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        sqlx::query("UPDATE telepy_oauth_grant SET refresh_expires_at = '2099-01-01 00:00:00.000000'").execute(&mut *writer).await.unwrap();
+        drop(writer);
+    };
+    let (r, ()) = tokio::join!(exchange(&app, &client_id, &instead), renewed);
+    assert_eq!((r.status, mcp::resolve(&app.state, &first).await.unwrap_err()), (StatusCode::OK, McpAuthError::Invalid), "{}", r.text);
+}
+
 async fn register_named(app: &TestApp, name: &str) -> String {
     let r = app.post("/api/oauth/register", None, json!({"client_name": name, "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
@@ -703,12 +753,19 @@ async fn code_exchange_refresh_rotation_and_revocation() {
 }
 
 /// refresh token 重複使用偵測：剛輪替掉的舊 token 馬上再出現（同一個客戶端重送、兩個行程同時更新）只是被拒，grant 還在；
-/// 過了寬限才出現 = 外流的 token，整個 grant 撤銷——目前那把 refresh token 與 access token 一起失效，不管是幾代以前的舊 token。
+/// 過了寬限才出現 = 外流的 token，整個 grant 撤銷——目前那把 refresh token 與 access token 一起失效，不管是幾代以前的舊 token。日誌寫不進去也一樣：那一行就只在文字檔裡。
 /// Refresh token reuse detection: a just-rotated token seen again at once (a retry, two processes refreshing) is only
 /// refused and the grant lives on; seen after the grace it is a leaked token and the whole grant is revoked, the
-/// current refresh and access tokens with it, however many rotations ago the old token was.
+/// current refresh and access tokens with it, however many rotations ago the old token was. So it is with a log that takes nothing: the
+/// line is in the text file only.
 #[tokio::test]
 async fn a_rotated_refresh_token_used_again_later_revokes_the_grant() {
+    for log_works in [true, false] {
+        a_leaked_refresh_token_ends_its_grant(log_works).await;
+    }
+}
+
+async fn a_leaked_refresh_token_ends_its_grant(log_works: bool) {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
     let client_id = register_public(&app).await;
@@ -729,14 +786,19 @@ async fn a_rotated_refresh_token_used_again_later_revokes_the_grant() {
     // 過了寬限（把紀錄的時間往回撥）：兩代以前的舊 token 再出現 → 整個 grant 撤銷。
     // Past the grace (the recorded times moved back): the token from two rotations ago shows up → the grant is revoked.
     sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = '2020-01-01 00:00:00.000000'").execute(&app.state.db.write).await.unwrap();
+    if !log_works {
+        sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ROLLBACK, 'no room'); END").execute(&app.state.db.write).await.unwrap();
+    }
     assert_eq!(refresh(first).await.json["error"], "invalid_grant");
     let r = refresh(third).await;
     assert_eq!(r.json["error"], "invalid_grant", "the current refresh token died with the grant: {}", r.text);
     assert!(mcp::resolve(&app.state, &access).await.is_err(), "and so did its access token");
     let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
     assert_eq!(grants, json!([]), "no longer a connected app");
-    let ended = said(&app, "connected_app").await.pop().unwrap();
-    assert!(ended.ends_with("(sign-in 1) of admin ended: a refresh token it had already replaced was used again, so someone else may hold it"), "{ended}");
+    let ended = "(sign-in 1) of admin ended: a refresh token it had already replaced was used again, so someone else may hold it";
+    let in_the_log = said(&app, "connected_app").await.iter().filter(|line| line.ends_with(ended)).count();
+    let in_the_file = std::fs::read_to_string(&app.state.config.ssh_logs_path).unwrap().lines().filter(|line| line.ends_with(ended)).count();
+    assert_eq!((in_the_log, in_the_file), (usize::from(log_works), 1));
 }
 
 #[tokio::test]

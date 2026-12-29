@@ -516,22 +516,27 @@ pub async fn removals_purge(db: &Db) -> sqlx::Result<u64> {
     Ok(sqlx::query("DELETE FROM telepy_device_key_removal WHERE removed_at < ?").bind(cutoff).execute(&db.write).await?.rows_affected())
 }
 
-/// 通道要刪了，或已經不在了：Telepy 在那台裝置上做過什麼的紀錄都清掉。清單在通道還在的時候不動，它跟通道同一筆交易刪
-/// （[`super::tunnels::delete_and`]）：刪到一半停下來的通道才不會沒了清單。
-/// A tunnel about to be deleted, or gone already: what Telepy did on its device is forgotten. The list is left alone while the tunnel
-/// is still there and goes in the transaction that deletes it ([`super::tunnels::delete_and`]), so a tunnel whose delete stopped
-/// half way doesn't lose its list.
+/// 這條通道的裝置上，Telepy 做過什麼、對過了沒，都忘掉。跟通道同一筆交易（[`super::tunnels::delete_and`]）：沒刪成的通道還知道它的裝置上有什麼。
+/// What Telepy did on this tunnel's device, and whether it was checked, is forgotten. In the transaction that deletes the tunnel
+/// ([`super::tunnels::delete_and`]): one that isn't deleted after all still knows what is on its device.
+pub async fn forget_device(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<()> {
+    for rows in [
+        "DELETE FROM telepy_device_key_installed WHERE tunnel_id = ?",
+        "DELETE FROM telepy_device_key_sync WHERE tunnel_id = ?",
+        "DELETE FROM telepy_device_key_removal WHERE tunnel_id = ?",
+        "DELETE FROM telepy_device_key_stranded WHERE tunnel_id = ?",
+    ] {
+        sqlx::query(rows).bind(tunnel_id).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+/// 通道已經不在了，收拾還寫著它的。/ The tunnel is gone already: what still names it is cleared.
 pub async fn delete_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
     let mut tx = db.begin_write().await?;
-    for table in ["telepy_device_key_installed", "telepy_device_key_sync", "telepy_device_key_removal", "telepy_device_key_stranded"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *tx).await?;
-    }
-    sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ?1 AND NOT EXISTS (SELECT 1 FROM authorized_keys_reverseserverauthorizedkeys WHERE id = ?1)")
-        .bind(tunnel_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(())
+    forget_device(&mut tx, tunnel_id).await?;
+    sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ?").bind(tunnel_id).execute(&mut *tx).await?;
+    tx.commit().await
 }
 
 /// 記下這條通道的裝置最後一次成功的探測。/ Remember the last successful probe of this tunnel's device.

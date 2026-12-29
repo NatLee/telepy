@@ -472,7 +472,7 @@ pub async fn end_denied_sessions(state: &AppState, by: &str) -> usize {
         let Some(Some(user)) = users.get(&entry.user_id) else { continue };
         let Some(f) = Feature::needed_by(entry.kind, false).into_iter().find(|f| !policy.allowed(user, *f)) else { continue };
         let why = format!("{} was turned off for this account", f.label());
-        if crate::api::sessions::end_entry(state, &entry, by, Some(&why)).await {
+        if crate::api::sessions::end_entry(state, &entry, by, Some(&why)).await == presence::Ending::Now {
             ended = ended.saturating_add(1);
             state.hub.notify_user(
                 entry.user_id,

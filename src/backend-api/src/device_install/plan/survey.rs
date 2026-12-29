@@ -124,6 +124,19 @@ pub fn extra_services(parts: &[Part]) -> Vec<String> {
     out
 }
 
+/// 不是用安裝代號取名的服務 / 容器，不管這次盤點把它歸到哪一類：拆過東西之後再看，在跑的程序變了，同一個服務的歸類也會跟著變。
+/// Every service / container not named after the install id, whatever this survey calls it: looked at again after something was taken down, other
+/// processes run, and what the same service counts as changes with them.
+pub fn other_services(parts: &[Part]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in parts.iter().filter(|p| (p.kind == "service" || p.kind == "container") && !p.private) {
+        if !out.contains(&p.name) {
+            out.push(p.name.clone());
+        }
+    }
+    out
+}
+
 /// 能不能把多出來的那份拿掉（經現在這條連線，`relabel` 模式：留下金鑰與用代號取名的一切）。
 /// Can the extra copies be removed (over the current connection, relabel mode: the key and everything named after
 /// the install id stay)?

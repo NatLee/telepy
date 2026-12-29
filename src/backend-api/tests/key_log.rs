@@ -15,6 +15,7 @@ use common::wait::{self, LIMIT};
 use common::{lines_of, share, TestApp};
 use telepy_server::db;
 use telepy_server::device_keys::authorized_keys::parse_public_key;
+use telepy_server::gateway::kinds::MANAGERS_ONLY;
 use telepy_server::permissions::Permission;
 use telepy_server::state::AppState;
 
@@ -368,13 +369,13 @@ async fn by_hand_in_the_file_all_administrators_share() {
     assert_eq!((r.status, lines), (StatusCode::OK, common::line("device_keys", back)), "{}", r.text);
 }
 
-/// 面板只給管理這台裝置的人看別人的金鑰，日誌也一樣：主人、管理者、管理員看得到這些行，只能用它的人看不到，也不會因此少看到幾行。
+/// 面板只給管理這台裝置的人看別人的金鑰和這條通道的設定，日誌也一樣：主人、管理者、管理員看得到這些行，只能用它的人看不到，也不會因此少看到幾行。
 /// 通道狀態那個 MCP 工具一律不說：token 本來就讀不到清單。
-/// The panel shows other people's keys only to those who manage the device, and so does the log: the owner, an ADMIN and an
+/// The panel shows other people's keys and the tunnel's settings only to those who manage the device, and so does the log: the owner, an ADMIN and an
 /// administrator read these lines; somebody who only uses it doesn't, and doesn't get fewer lines for it. The MCP tool about a
 /// tunnel's status never tells them: a token can't read the list in the first place.
 #[tokio::test]
-async fn only_those_who_manage_the_device_read_about_its_keys() {
+async fn only_those_who_manage_the_device_read_what_was_changed_about_it() {
     let rig = Rig::start().await;
     let app = &rig.app;
     let (kim, lee) = (app.login("kim", "pw").await, app.login("lee", "pw").await);
@@ -408,10 +409,20 @@ async fn only_those_who_manage_the_device_read_about_its_keys() {
     // 每條通道各自算：自己那條的照看。/ Tunnel by tunnel: one's own is read all the same.
     let all = events(&kim, "limit=200").await;
     assert!(all.contains(&told("den")) && !all.contains(&told("nas")), "{all:?}");
+    // 不只金鑰：這樣的每一種都是，kim 讀到的還是它們前面那一行。/ Not only the keys: each kind of this sort; what kim reads is still the line before them.
+    let for_managers = ["device_keys", "tunnel_created", "tunnel_changed", "tunnel_deleted", "login_account", "lan_host"];
+    assert_eq!(MANAGERS_ONLY, for_managers);
+    for kind in for_managers {
+        app.state.gateway.event(kind, None, None, Some(nas), "for its managers".into()).await;
+        for (token, newest) in [(&lee, kind), (&kim, "disconnect")] {
+            assert_eq!(events(token, &last).await, [("nas".to_string(), newest.to_string())], "{kind}");
+        }
+    }
 
     let (agent, _) = common::mcp::oauth_token(app, &rig.bob, "tunnels:read", json!([nas])).await;
     let (failed, status) = common::mcp::call(app, &agent, "tunnel_status", json!({"tunnel_id": nas})).await;
-    assert!(!failed && status.to_string().contains("nas went away") && !status.to_string().contains("key list"), "{status}");
+    let status = status.to_string();
+    assert!(!failed && status.contains("nas went away") && !status.contains("key list") && !status.contains("for its managers"), "{status}");
 }
 
 /// 排隊等著寫的時候情況變了（權限收回、通道刪了、群組刪了、登入帳號沒了、金鑰能用多久改了）：回答的是現在，跟先變好了才送出一樣，什麼都沒寫。

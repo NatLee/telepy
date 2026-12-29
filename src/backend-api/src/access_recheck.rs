@@ -24,7 +24,7 @@ use crate::db;
 use crate::error::ApiResult;
 use crate::features::{Feature, Policy as FeaturePolicy};
 use crate::permissions::{self, Effective, Permission};
-use crate::presence::Kind;
+use crate::presence::{Ending, Kind};
 use crate::state::AppState;
 use crate::terminal_detach::{grace_for, Decider};
 use crate::util::plural;
@@ -304,7 +304,7 @@ async fn recheck_entries(state: &AppState, entries: Vec<crate::presence::Entry>,
             access.grace = grace_for(state, e.user_id, e.tunnel_id).await;
         }
         let Some(why) = lost(&view, &access) else { continue };
-        if state.presence.end_because(e.id, by, &why.why()).is_none() {
+        if state.presence.end_because(e.id, by, &why.why()) != Ending::Now {
             continue;
         }
         ended = ended.saturating_add(1);

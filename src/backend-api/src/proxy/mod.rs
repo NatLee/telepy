@@ -44,6 +44,7 @@ use crate::permissions::{self, Permission};
 use crate::ssh::pool::Lease;
 use crate::ssh::resolve::Resolver;
 use crate::state::AppState;
+use crate::util::bare_or_quoted;
 
 pub const SCOPE: &str = "proxy:use";
 /// 沒有任何連線多久後 session 關閉。/ How long a session with no connections stays before it closes.
@@ -117,7 +118,7 @@ pub struct Traffic {
 /// 關閉事件的那一句（純函式）。/ The sentence of the close event (pure).
 pub fn close_summary(who: &str, account: &str, reason: &str, traffic: Traffic, targets: &[String], more: usize) -> String {
     let Traffic { connections, up, down } = traffic;
-    let mut s = format!("{who}: proxy through the device as {account} closed ({reason}) — {connections} connection(s), {} sent, {} received", human_bytes(up), human_bytes(down));
+    let mut s = format!("{who}: proxy through the device as {} closed ({reason}) — {connections} connection(s), {} sent, {} received", bare_or_quoted(account), human_bytes(up), human_bytes(down));
     if !targets.is_empty() {
         s.push_str(&format!("; to {}", targets.join(", ")));
         if more > 0 {
@@ -512,7 +513,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     };
     state
         .gateway
-        .event("proxy_open", None, None, Some(t.id), format!("{}: proxy through the device as {account} opened", session.who))
+        .event("proxy_open", None, None, Some(t.id), format!("{}: proxy through the device as {} opened", session.who, bare_or_quoted(&account)))
         .await;
     notify(state, &session, "PROXY-SESSION-OPENED", None);
     Ok((session, max))
@@ -631,8 +632,8 @@ mod tests {
         assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MB");
         let s = close_summary("alice via API token \"ci\"", "ubuntu", "idle", Traffic { connections: 3, up: 2048, down: 5 * 1024 * 1024 }, &["10.0.0.5:5432".into(), "example.com:443".into()], 0);
         assert_eq!(s, "alice via API token \"ci\": proxy through the device as ubuntu closed (idle) — 3 connection(s), 2.0 KB sent, 5.0 MB received; to 10.0.0.5:5432, example.com:443");
-        let s = close_summary("bob", "root", "revoked", Traffic { connections: 0, up: 0, down: 0 }, &[], 0);
-        assert!(s.ends_with("0 B received"), "{s}");
+        let s = close_summary("bob", "Jane Doe", "revoked", Traffic { connections: 0, up: 0, down: 0 }, &[], 0);
+        assert!(s.starts_with("bob: proxy through the device as \"Jane Doe\" closed (revoked)") && s.ends_with("0 B received"), "{s}");
         assert!(close_summary("bob", "root", "idle", Traffic { connections: 30, up: 1, down: 1 }, &["a:1".into()], 4).ends_with("to a:1 and 4 more"));
         assert_eq!(refused_note(0, &[]), "");
         assert_eq!(refused_note(3, &["www.google.com:443".into(), "10.0.0.9:22".into()]), "; 3 refused (not on the token's destination list): www.google.com:443, 10.0.0.9:22");

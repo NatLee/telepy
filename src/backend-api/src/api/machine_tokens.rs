@@ -20,19 +20,22 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::api_tokens::{call_json, check_expiry, token_json, web_only, CALLS_DEFAULT_LIMIT, CALLS_MAX_LIMIT};
 use super::Body;
+use crate::access_change::{Actor, Doer};
 use crate::auth::api_tokens::{self, MAX_PER_TUNNEL, NEVER};
 use crate::auth::extractor::Delegated;
 use crate::auth::mcp::Credential;
 use crate::auth::AuthUser;
 use crate::db::{self, api_tokens::ApiToken, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
+use crate::gateway::event_log::Lines;
 use crate::permissions;
 use crate::state::AppState;
-use crate::util::{db_time, quoted};
+use crate::util::{bare_or_quoted, db_time, quoted};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(list, create)).routes(routes!(revoke)).routes(routes!(calls)).routes(routes!(mine))
@@ -101,25 +104,27 @@ async fn machine_json(state: &AppState, t: &ApiToken, tunnel: &Tunnel, accounts:
     Ok(v)
 }
 
-/// 撤銷一把：寫 DB、清快取、關掉它開的 session、停用它的身分、在這條隧道的日誌記一筆。
-/// Revoke one: DB, cache, its sessions, its identity retired, an event on this tunnel's log.
-pub async fn revoke_one(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str, why: &str) -> ApiResult<bool> {
-    let revoked = db::api_tokens::revoke(&state.db, t.id).await?;
-    if revoked {
-        after_revoking(state, t, tunnel_id, by, why).await?;
+/// 撤銷一把、停用它的身分，連同它那條通道日誌裡的那一行，都在呼叫的人的交易裡；提交之後還有 [`after_revoking`]。`made_by` 同
+/// [`db::api_tokens::revoke`]。沒有撤銷到 = false。
+/// Revokes one and retires its identity, with the line on its tunnel's log, all in the caller's transaction; [`after_revoking`] follows its commit.
+/// `made_by` as in [`db::api_tokens::revoke`]. False when it revoked nothing.
+async fn revoke_on(state: &AppState, conn: &mut SqliteConnection, lines: &mut Lines, t: &ApiToken, made_by: Option<i64>, by: &Actor, why: &str) -> sqlx::Result<bool> {
+    if !db::api_tokens::revoke(&mut *conn, t.id, made_by).await? {
+        return Ok(false);
     }
-    Ok(revoked)
+    db::machines::retire(&mut *conn, t.user_id).await?;
+    if let Some(which) = super::api_tokens::ended(t, crate::ai::held_by(state, Credential::Token(t.id))) {
+        lines.tell(conn, "machine_token", t.machine_tunnel_id, &format!("{by} revoked the tunnel token {} ({which}){why}", quoted(&t.name))).await?;
+    }
+    Ok(true)
 }
 
-/// DB 裡已經撤銷之後的那些事。/ What follows once it is revoked in the DB.
-async fn after_revoking(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str, why: &str) -> ApiResult<()> {
+/// 撤銷成立了：清快取，關掉它們開的 session。/ The revocation stands: the cache is cleared and the sessions they opened are closed.
+pub async fn after_revoking(state: &AppState, revoked: &[i64]) {
     state.api_tokens.invalidate();
-    let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
-    db::machines::retire(&state.db, t.user_id).await?;
-    if let Some(which) = super::api_tokens::ended(t, closed) {
-        state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token {} ({which}){why}", quoted(&t.name))).await;
+    for id in revoked {
+        crate::ai::close_for(state, Credential::Token(*id), crate::ai::CloseReason::Revoked).await;
     }
-    Ok(())
 }
 
 /// 一個人在這條隧道建的、還有效的通道 token（擁有者自己建的不算：那些本來就跟人脫鉤）。
@@ -132,17 +137,21 @@ pub async fn made_by(state: &AppState, t: &Tunnel, creator: i64) -> ApiResult<Ve
 }
 
 /// 留下一把通道 token：**留下的人**（`keeper`）成為建立者、從此由他負責——擁有者留下的就跟人脫鉤；ADMIN 分享對象留下的跟著
-/// 那位 ADMIN（他不再管這條隧道時一樣結束）。記一筆事件。留不留得住看 `access_change::ending`：接手的人之後得還管得了這條通道，
+/// 那位 ADMIN（他不再管這條隧道時一樣結束）。同時已經被撤銷的留不住，也就沒有那一行。留不留得住看 `access_change::ending`：接手的人之後得還管得了這條通道，
 /// 所以沒有人能在自己被降級 / 取消分享時把 token 掛到擁有者名下。
 /// Keep one tunnel token: **whoever keeps it** (`keeper`) becomes its creator and answers for it from then on. Kept by the
-/// owner it is decoupled from people; kept by an ADMIN sharee it follows that ADMIN. Logs an event. Whether it can be kept
+/// owner it is decoupled from people; kept by an ADMIN sharee it follows that ADMIN. One that was revoked in the same
+/// moment can't be kept, and then there is no line. Whether it can be kept
 /// is for `access_change::ending`: whoever takes it over has to manage the tunnel afterwards, so nobody can park a token
 /// under the owner's name on their own way out.
-pub async fn adopt(state: &AppState, t: &Tunnel, k: &ApiToken, made_by: &str, keeper: &User) -> ApiResult<()> {
-    db::api_tokens::set_created_by(&state.db, k.id, keeper.id).await?;
-    let by = &keeper.username;
-    let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{by} looks after it now, and it ends when {by} no longer manages the tunnel") };
-    state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token {} ({}…) made by {made_by}; {now}", quoted(&k.name), k.prefix)).await;
+pub async fn adopt(state: &AppState, t: &Tunnel, k: &ApiToken, made_by: &str, Doer(keeper, by): &Doer) -> ApiResult<()> {
+    let mut change = state.gateway.event_log().change().await?;
+    if db::api_tokens::set_created_by(change.conn(), k.id, keeper.id).await? {
+        let name = &keeper.username;
+        let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{name} looks after it now, and it ends when {name} no longer manages the tunnel") };
+        change.tell("machine_token", Some(t.id), &format!("{by} kept the tunnel token {} ({}…) made by {made_by}; {now}", quoted(&k.name), k.prefix)).await?;
+        change.commit().await?;
+    }
     Ok(())
 }
 
@@ -174,24 +183,29 @@ pub async fn end_those_over(state: &AppState, read: Vec<ApiToken>) -> ApiResult<
             Some(_) if permissions::effective_for(&state.db, creator, &t).await?.is_some_and(|e| e.satisfies(permissions::Permission::Admin)) => continue,
             Some(_) => " because the person who made it no longer manages the tunnel",
         };
-        if db::api_tokens::revoke_made_by(&state.db, k.id, creator).await? {
-            after_revoking(state, &k, t.id, "Telepy", why).await?;
+        let ended = state.gateway.event_log().take_back(async |change| {
+            let (conn, lines) = change.parts();
+            revoke_on(state, conn, lines, &k, Some(creator), &Actor::time(), why).await
+        });
+        if ended.await? {
+            after_revoking(state, &[k.id]).await;
             n = n.saturating_add(1);
         }
     }
     Ok(n)
 }
 
-/// 隧道刪除：它的通道 token 全部撤銷（呼叫端之後會把隧道從 token 的清單拿掉）。回撤銷了幾把。
-/// The tunnel is being deleted: every tunnel token of it is revoked. Returns how many.
-pub async fn revoke_for_tunnel(state: &AppState, tunnel_id: i64, by: &str) -> ApiResult<usize> {
-    let mut n: usize = 0;
+/// 隧道刪除：它的通道 token 全部撤銷，在刪它的那個交易裡（它們只為這條隧道存在）。回撤銷了哪幾把，提交之後交給 [`after_revoking`]。
+/// The tunnel is being deleted: every tunnel token of it is revoked, in the transaction that deletes it (they exist for this tunnel only). Returns which
+/// ones, for [`after_revoking`] once it is committed.
+pub async fn revoke_for_tunnel(state: &AppState, conn: &mut SqliteConnection, lines: &mut Lines, tunnel_id: i64, by: &Actor) -> sqlx::Result<Vec<i64>> {
+    let mut revoked = Vec::new();
     for t in db::api_tokens::live_for_machine_tunnel(&state.db, tunnel_id).await? {
-        if revoke_one(state, &t, tunnel_id, by, " because the tunnel was deleted").await? {
-            n = n.saturating_add(1);
+        if revoke_on(state, &mut *conn, &mut *lines, &t, None, by, " because the tunnel was deleted").await? {
+            revoked.push(t.id);
         }
     }
-    Ok(n)
+    Ok(revoked)
 }
 
 #[utoipa::path(get, path = "/api/reverse/server/{id}/machine-tokens", tag = "Tunnel Tokens", security(("bearer" = [])), params(("id" = i64, Path)), responses(
@@ -252,7 +266,7 @@ async fn mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
     (status = 403, description = "reauth_required, not the owner / ADMIN, or the Tunnel tokens feature is off", body = super::schemas::ErrorBody),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
-async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me): AuthUser, d: Delegated, Path(id): Path<i64>, body: Body) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create(State(state): State<AppState>, headers: HeaderMap, Doer(me, by): Doer, d: Delegated, Path(id): Path<i64>, body: Body) -> ApiResult<(StatusCode, Json<Value>)> {
     web_only(&d)?;
     let t = managed_tunnel(&state, &me, id).await?;
     let body = body.0;
@@ -293,15 +307,20 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let hash = crate::oauth::hash_token(&secret);
     let prefix = api_tokens::shown_prefix(&secret);
     let scope = scopes.join(" ");
-    let machine = db::machines::create(&state.db, t.id, &account, me.id, &db::machines::base_name(&t.host_friendly_name, &name)).await?;
+    let mut change = state.gateway.event_log().change().await?;
+    // 檢查的時候通道還在，現在呢。/ The tunnel was there when it was checked; is it still?
+    let t = db::tunnels::by_id(&state.db, t.id).await?.ok_or_else(|| ApiError::not_found("Reverse server keys not found"))?;
+    let machine = db::machines::create(change.conn(), t.id, &account, me.id, &db::machines::base_name(&t.host_friendly_name, &name)).await?;
     let row = db::api_tokens::create(
-        &state.db,
+        change.conn(),
         db::api_tokens::NewToken { user_id: machine.user_id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: Some(&[t.id]), expires_at: &expires_db, machine: Some((t.id, me.id)), proxy_destinations: destinations.as_deref() },
     )
     .await?;
-    state.api_tokens.invalidate();
     let life = row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into());
-    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token {} ({prefix}…; {scope}{}; account {account}; {life})", me.username, quoted(&name), super::api_tokens::destinations_note(destinations.as_deref()))).await;
+    let line = format!("{by} created the tunnel token {} ({prefix}…; {scope}{}; account {}; {life})", quoted(&name), super::api_tokens::destinations_note(destinations.as_deref()), bare_or_quoted(&account));
+    change.tell("machine_token", Some(t.id), &line).await?;
+    change.commit().await?;
+    state.api_tokens.invalidate();
     Ok((StatusCode::CREATED, Json(json!({ "token": machine_json(&state, &row, &t, &accounts).await?, "secret": secret }))))
 }
 
@@ -310,11 +329,16 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     (status = 403, body = super::schemas::ErrorBody),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
-async fn revoke(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Path((id, tid)): Path<(i64, i64)>) -> ApiResult<StatusCode> {
+async fn revoke(State(state): State<AppState>, Doer(me, by): Doer, d: Delegated, Path((id, tid)): Path<(i64, i64)>) -> ApiResult<StatusCode> {
     web_only(&d)?;
     let t = managed_tunnel(&state, &me, id).await?;
     let tok = db::api_tokens::by_id(&state.db, tid).await?.filter(|k| k.machine_tunnel_id == Some(t.id)).ok_or_else(ApiError::drf_not_found)?;
-    revoke_one(&state, &tok, t.id, &me.username, "").await?;
+    let mut change = state.gateway.event_log().change().await?;
+    let (conn, lines) = change.parts();
+    if revoke_on(&state, conn, lines, &tok, None, &by, "").await? {
+        change.commit().await?;
+        after_revoking(&state, &[tok.id]).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

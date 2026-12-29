@@ -3,7 +3,7 @@
 //! and rotated on every use).
 
 use crate::util::TimeMath;
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::{db_time, now_db};
@@ -155,11 +155,12 @@ pub struct NewGrant<'a> {
     pub refresh_expires_at: &'a str,
 }
 
-pub async fn grant_create(db: &Db, new: NewGrant<'_>) -> sqlx::Result<Grant> {
+/// 在呼叫的人的連線上。/ On the caller's connection.
+pub async fn grant_create(conn: &mut SqliteConnection, new: NewGrant<'_>) -> sqlx::Result<Grant> {
     let tunnels = new.tunnel_ids.map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string()));
     let now = now_db();
-    let id = sqlx::query(&format!(
-        "INSERT INTO {G} (user_id, client_id, scope, tunnel_ids, resource, refresh_token_hash, refresh_expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    sqlx::query_as(&format!(
+        "INSERT INTO {G} (user_id, client_id, scope, tunnel_ids, resource, refresh_token_hash, refresh_expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {G_COLS}"
     ))
     .bind(new.user_id)
     .bind(new.client_id)
@@ -170,10 +171,8 @@ pub async fn grant_create(db: &Db, new: NewGrant<'_>) -> sqlx::Result<Grant> {
     .bind(new.refresh_expires_at)
     .bind(&now)
     .bind(&now)
-    .execute(&db.write)
-    .await?
-    .last_insert_rowid();
-    grant_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    .fetch_one(conn)
+    .await
 }
 
 pub async fn grant_by_id(db: &Db, id: i64) -> sqlx::Result<Option<Grant>> {
@@ -217,16 +216,16 @@ pub async fn grant_touch(db: &Db, id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// 撤銷：標記時間並丟掉 refresh token 雜湊（之後的 refresh / access 都失效）。回傳結束掉的那一個；先前撤銷過的、早就過期的，
+/// 撤銷，在呼叫的人的連線上：標記時間並丟掉 refresh token 雜湊（之後的 refresh / access 都失效）。回傳結束掉的那一個；先前撤銷過的、早就過期的，
 /// 沒有東西可以結束。
-/// Revoke: note when, and drop the refresh token's hash (every later refresh and access fails). Returns the grant that ended by
-/// this; one revoked before, or long expired, had nothing left to end.
-pub async fn grant_revoke(db: &Db, id: i64) -> sqlx::Result<Option<Grant>> {
+/// Revoke, on the caller's connection: note when, and drop the refresh token's hash (every later refresh and access fails). Returns the grant that
+/// ended by this; one revoked before, or long expired, had nothing left to end.
+pub async fn grant_revoke(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Grant>> {
     let now = now_db();
     let revoked: Option<Grant> = sqlx::query_as(&format!("UPDATE {G} SET revoked_at = ?, refresh_token_hash = NULL WHERE id = ? AND revoked_at IS NULL RETURNING {G_COLS}"))
         .bind(&now)
         .bind(id)
-        .fetch_optional(&db.write)
+        .fetch_optional(conn)
         .await?;
     Ok(revoked.filter(|g| g.refresh_expires_at.as_ref().is_some_and(|end| *end > now)))
 }
@@ -276,14 +275,14 @@ pub async fn active_grant_overview(db: &Db) -> sqlx::Result<Vec<GrantOverview>> 
 }
 
 /// 限制清單裡有這條隧道的 grant（含已撤銷 / 過期的）。/ Grants whose restriction list names the tunnel.
-pub async fn grants_naming_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Grant>> {
-    let rows: Vec<Grant> = sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE tunnel_ids IS NOT NULL")).fetch_all(&db.read).await?;
+pub async fn grants_naming_tunnel(conn: &mut SqliteConnection, tunnel_id: i64) -> sqlx::Result<Vec<Grant>> {
+    let rows: Vec<Grant> = sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE tunnel_ids IS NOT NULL")).fetch_all(conn).await?;
     Ok(rows.into_iter().filter(|g| g.tunnel_id_list().is_some_and(|ids| ids.contains(&tunnel_id))).collect())
 }
 
-pub async fn grant_set_tunnels(db: &Db, id: i64, tunnel_ids: &[i64]) -> sqlx::Result<()> {
+pub async fn grant_set_tunnels(conn: &mut SqliteConnection, id: i64, tunnel_ids: &[i64]) -> sqlx::Result<()> {
     let raw = serde_json::to_string(tunnel_ids).unwrap_or_else(|_| "[]".to_string());
-    sqlx::query(&format!("UPDATE {G} SET tunnel_ids = ? WHERE id = ?")).bind(raw).bind(id).execute(&db.write).await?;
+    sqlx::query(&format!("UPDATE {G} SET tunnel_ids = ? WHERE id = ?")).bind(raw).bind(id).execute(conn).await?;
     Ok(())
 }
 

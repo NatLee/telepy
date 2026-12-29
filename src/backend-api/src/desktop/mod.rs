@@ -44,7 +44,7 @@ use crate::db::{self, Db};
 use crate::permissions::{self, Permission};
 use crate::ssh::pool::Lease;
 use crate::state::AppState;
-use crate::util::random_alnum;
+use crate::util::{bare_or_quoted, random_alnum};
 
 /// 票證壽命：start 回來後瀏覽器要在這段時間內開 WS。/ The browser must open the WebSocket within this.
 pub const TICKET_TTL: Duration = Duration::from_secs(60);
@@ -352,12 +352,13 @@ impl Session {
         self.ticket.locked().as_ref().map(|(_, exp)| *exp <= Instant::now()).unwrap_or(false)
     }
 
-    pub fn request_stop(&self, reason: &'static str) {
-        let mut r = self.stop_reason.locked();
-        if r.is_none() {
-            *r = Some(reason);
-        }
+    /// 請中繼結束；回這是不是第一次：原因留的是先到的那個。/ Asks the relay to end; answers whether this was the first time: the reason kept is the first one's.
+    pub fn request_stop(&self, reason: &'static str) -> bool {
+        let mut kept = self.stop_reason.locked();
+        let first = kept.is_none();
+        kept.get_or_insert(reason);
         self.stop.notify_one();
+        first
     }
 
     pub fn stop_reason(&self) -> Option<&'static str> {
@@ -368,7 +369,7 @@ impl Session {
     /// One-line description for the logs.
     pub fn describe(&self) -> String {
         let to = if self.target.lan_host_id.is_some() { format!("{}:{}", self.target.host, self.target.port) } else { format!("device:{}", self.target.port) };
-        let saved = self.saved_label.as_deref().map(|l| format!(" with saved login '{l}'")).unwrap_or_default();
+        let saved = self.saved_label.as_deref().map(|l| format!(" with {}", crate::session_audit::saved_login(l))).unwrap_or_default();
         let sound = if self.audio { ", sound" } else { "" };
         // 和預設不同時才寫：RDP 固定解析度 / VNC 跟著視窗改。/ Only when it differs from the protocol's default.
         let size = match (self.protocol, self.resize) {
@@ -377,7 +378,7 @@ impl Session {
             _ => "",
         };
         let security = self.rdp_security.map(|s| format!(", {s}")).unwrap_or_default();
-        format!("Remote desktop ({}{security}{sound}{size}) by {} to {} through {}@{}{saved}", self.protocol.label(), self.user_name, to, self.hop_username, self.tunnel_name)
+        format!("Remote desktop ({}{security}{sound}{size}) by {} to {} through {}@{}{saved}", self.protocol.label(), bare_or_quoted(&self.user_name), to, bare_or_quoted(&self.hop_username), self.tunnel_name)
     }
 }
 
@@ -481,19 +482,17 @@ impl Desktop {
         self.sessions.remove(id).map(|(_, s)| s)
     }
 
-    /// REST stop：連線中 → 請中繼結束（它收尾時移除）；還沒連 → 直接移除。回「原本是否存在」；別人的 session → Err。
-    /// REST stop: a connected session is asked to end, an unclaimed one is dropped. Someone else's → Err.
-    pub fn stop(&self, id: &str, by_user: i64, is_admin: bool) -> Result<bool, crate::rustdesk::NotOwner> {
-        let Some(session) = self.get(id) else { return Ok(false) };
+    /// REST stop：連線中 → 請中繼結束（它收尾時移除）；還沒連 → 直接移除。回那個 session（沒有 = None），和是不是這一次結束了它：
+    /// 兩個人同一刻要停，只有先到的那個是。別人的 session → Err。
+    /// REST stop: a connected session is asked to end, an unclaimed one is dropped. Answers the session (None = there is none) and whether this call
+    /// ended it: when two stop it in the same moment, only the first did. Someone else's → Err.
+    pub fn stop(&self, id: &str, by_user: i64, is_admin: bool) -> Result<Option<(Arc<Session>, bool)>, crate::rustdesk::NotOwner> {
+        let Some(session) = self.get(id) else { return Ok(None) };
         if session.user_id != by_user && !is_admin {
             return Err(crate::rustdesk::NotOwner);
         }
-        if session.connected.load(Ordering::SeqCst) {
-            session.request_stop("stopped");
-        } else {
-            self.sessions.remove(id);
-        }
-        Ok(true)
+        let ended = if session.connected.load(Ordering::SeqCst) { session.request_stop("stopped") } else { self.sessions.remove(id).is_some() };
+        Ok(Some((session, ended)))
     }
 
     /// 沒認領的過期票證 → 移除（通道與 lease 隨之關閉）；連線中閒置超過 `idle`（0 = 不限）→ 請中繼結束。

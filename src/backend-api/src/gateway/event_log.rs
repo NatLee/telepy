@@ -8,8 +8,9 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use sqlx::SqliteConnection;
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 use tokio::sync::Mutex;
 
 use super::{kinds, logfile::RotatingLog};
@@ -30,10 +31,75 @@ pub struct EventLog {
     written: AtomicU64,
 }
 
-/// 寫在改動的交易裡、還沒提交的一行（[`EventLog::within`]）。/ A line in a change's transaction, not committed yet ([`EventLog::within`]).
-pub struct Within {
-    id: i64,
-    message: String,
+/// 一個改動的那幾行，寫在它的交易裡：一起成立，行的順序就是改動的順序。寫不進去就不要提交；提交之後叫 [`Self::committed`]，文字檔才有它們。
+/// 自己開交易的才用它（[`EventLog::lines`]），其他的用 [`LoggedChange`]。
+/// The lines of a change, in its transaction: they hold together, and the lines are in the order of the changes. When one can't be written, don't
+/// commit; after the commit call [`Self::committed`], and only then does the text file have them. Only for who opens the transaction by itself
+/// ([`EventLog::lines`]); everybody else uses [`LoggedChange`].
+pub struct Lines {
+    log: Arc<EventLog>,
+    /// 每一行，和它在表裡的那一列（沒寫進表裡的沒有）。/ Every line, and its row in the table (none for one that isn't there).
+    told: Vec<(Option<i64>, String)>,
+    /// false = 只寫文字檔（[`EventLog::take_back`] 的第二次）。/ False: the text file alone (the second try of [`EventLog::take_back`]).
+    in_the_table: bool,
+}
+
+impl Lines {
+    /// `conn` 是那個改動的交易。通道那時候的 port 跟著記下來，之後換了號碼、整條刪了也還查得到。
+    /// `conn` is that change's transaction. The port the tunnel has by then is kept with the line, for when its number changes or it is gone.
+    pub async fn tell(&mut self, conn: &mut SqliteConnection, kind: &str, tunnel_id: Option<i64>, line: &str) -> sqlx::Result<()> {
+        let port = match tunnel_id.filter(|_| self.in_the_table) {
+            Some(id) => crate::db::tunnels::number_of(&mut *conn, id).await?.and_then(|port| u16::try_from(port).ok()),
+            None => None,
+        };
+        let (message, row) = row(kind, None, port, tunnel_id, line);
+        let id = if self.in_the_table { Some(audit_chain::append_on(conn, Table::Gateway, &row).await?) } else { None };
+        self.told.push((id, message));
+        Ok(())
+    }
+
+    /// 改動提交了。剩下的是清舊的，和文字檔裡的那幾行。/ The change is committed. What is left is clearing old rows, and the lines in the text file.
+    pub async fn committed(self) {
+        for (id, message) in self.told {
+            if let Some(id) = id.filter(|_| self.log.prune_is_due()) {
+                prune(&self.log.db, id).await;
+            }
+            self.log.text(&message).await;
+        }
+    }
+}
+
+/// 一個改動和它在日誌裡的那幾行，同一個寫入交易：一起成立，行的順序就是改動的順序，伺服器停在哪裡都不會改了卻沒說。先開（[`EventLog::change`]），
+/// 再問這個人能不能改、東西還在不在：答案到提交為止都不會變。這段時間 `db.read` 讀到的是已經提交的；拿著它的時候不能用 `db.write`，也不能用
+/// [`EventLog::event`]：都會等自己。還沒提交就丟掉的話，什麼都沒改。
+/// A change and its lines in the log, one write transaction: they hold together, the lines are in the order of the changes, and wherever the
+/// server stops nothing is changed without a word. Opened first ([`EventLog::change`]); whether this person may, and whether the thing is still
+/// there, is asked afterwards, and the answer holds until the commit. Meanwhile `db.read` reads what is committed, and neither `db.write` nor
+/// [`EventLog::event`] may be used: both would wait for it. Dropped without a commit, nothing has changed.
+pub struct LoggedChange {
+    tx: Transaction<'static, Sqlite>,
+    lines: Lines,
+}
+
+impl LoggedChange {
+    pub fn conn(&mut self) -> &mut SqliteConnection {
+        &mut self.tx
+    }
+
+    /// 交易和那幾行分開拿，給自己又寫又記的那一步（[`Lines::tell`]）。/ The transaction and the lines apart, for a step that both writes and tells ([`Lines::tell`]).
+    pub fn parts(&mut self) -> (&mut SqliteConnection, &mut Lines) {
+        (&mut *self.tx, &mut self.lines)
+    }
+
+    pub async fn tell(&mut self, kind: &str, tunnel_id: Option<i64>, line: &str) -> sqlx::Result<()> {
+        self.lines.tell(&mut self.tx, kind, tunnel_id, line).await
+    }
+
+    pub async fn commit(self) -> sqlx::Result<()> {
+        self.tx.commit().await?;
+        self.lines.committed().await;
+        Ok(())
+    }
 }
 
 impl EventLog {
@@ -80,23 +146,39 @@ impl EventLog {
         written
     }
 
-    /// 一行寫進它說的那個改動的交易裡：一起成立，行的順序就是改動的順序。寫不進去就不要提交；提交之後，把回傳的交給 [`Self::committed`]。
-    /// A line in the transaction of the change it tells: they hold together, and the lines are in the order of the changes. When it can't be
-    /// written, don't commit; after the commit, hand what this returns to [`Self::committed`].
-    pub async fn within(&self, conn: &mut SqliteConnection, kind: &str, tunnel_id: Option<i64>, message: &str) -> sqlx::Result<Within> {
-        let (message, row) = row(kind, None, None, tunnel_id, message);
-        let id = audit_chain::append_on(conn, Table::Gateway, &row).await?;
-        Ok(Within { id, message })
+    /// 開始一個改動，寫入的鎖從這裡起在手上。/ Begins a change; the write lock is held from here on.
+    pub async fn change(self: &Arc<Self>) -> sqlx::Result<LoggedChange> {
+        Ok(LoggedChange { tx: self.db.begin_write().await?, lines: self.lines() })
     }
 
-    /// 改動提交了。剩下的是清舊的，和文字檔裡的那幾行。/ The change is committed. What is left is clearing old rows, and the lines in the text file.
-    pub async fn committed(&self, lines: Vec<Within>) {
-        for Within { id, message } in lines {
-            if self.prune_is_due() {
-                prune(&self.db, id).await;
+    /// 給 Telepy 自己收回的東西（洩漏的登入、沒有人管得了的 token 和排程）：跟別的改動一樣做；做不成就不寫那幾行再做一次，不然能進來的東西會一直留著，也沒有人在那裡
+    /// 看到錯誤。整個重來，因為寫不進一行的時候，SQLite 可能把那個改動也一起退掉了（磁碟滿了）。寫不進去的那幾行在後端自己的 log 和文字檔裡。有人要求的改動不用這個：
+    /// 他會聽到為什麼沒改成。
+    /// For what Telepy takes back by itself (a leaked sign-in, a token or a schedule nobody answers for): made like any other change, and when that fails once more without
+    /// its lines, or what lets somebody in would stay, with nobody there to see the error. All of it anew, because a line that can't be written may have taken the change
+    /// with it (what SQLite does when the disk is full). The lines are then in the backend's own log and in the text file. Not for a change somebody asks for: they hear why
+    /// it wasn't made.
+    pub async fn take_back<T>(self: &Arc<Self>, work: impl AsyncFnOnce(&mut LoggedChange) -> sqlx::Result<T> + Copy) -> sqlx::Result<T> {
+        match self.make(true, work).await {
+            Ok(done) => Ok(done),
+            Err(e) => {
+                tracing::warn!(error = %e, "audit log: cannot record what is being taken back; taking it back all the same");
+                self.make(false, work).await
             }
-            self.text(&message).await;
         }
+    }
+
+    async fn make<T>(self: &Arc<Self>, in_the_table: bool, work: impl AsyncFnOnce(&mut LoggedChange) -> sqlx::Result<T>) -> sqlx::Result<T> {
+        let mut change = self.change().await?;
+        change.lines.in_the_table = in_the_table;
+        let done = work(&mut change).await?;
+        change.commit().await?;
+        Ok(done)
+    }
+
+    /// 給自己開交易的改動（[`Lines`]）。/ For a change that opens its transaction by itself ([`Lines`]).
+    pub fn lines(self: &Arc<Self>) -> Lines {
+        Lines { log: self.clone(), told: Vec::new(), in_the_table: true }
     }
 
     fn prune_is_due(&self) -> bool {
@@ -203,6 +285,65 @@ mod tests {
         let log = EventLog::new(&config, Db::open(&config.db_path).await.unwrap());
         assert!(log.record("site_settings", None, None, None, "no table yet".into()).await.is_err());
         assert!(std::fs::read_to_string(&config.ssh_logs_path).unwrap().ends_with("  no table yet\n"));
+    }
+
+    /// 改動和它的那幾行：提交了就都在，照說的順序；沒提交就都沒有，文字檔裡也沒有。
+    /// A change and its lines: once committed all of it is there, in the order told; without a commit none of it, nor in the text file.
+    #[tokio::test]
+    async fn a_change_and_its_lines_hold_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let db = Db::open(&config.db_path).await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let log = Arc::new(EventLog::new(&config, db.clone()));
+        for (commit, there) in [(false, &[][..]), (true, &["nat made it", "nat named it"][..])] {
+            let mut change = log.change().await.unwrap();
+            sqlx::query("INSERT INTO telepy_tunnel_label (tunnel_id, label) VALUES (1, 'prod')").execute(change.conn()).await.unwrap();
+            for line in ["nat made it", "nat named it"] {
+                change.tell("site_settings", None, line).await.unwrap();
+            }
+            if commit { change.commit().await.unwrap() } else { drop(change) }
+            let labels: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_tunnel_label").fetch_one(&db.read).await.unwrap();
+            let text = std::fs::read_to_string(&config.ssh_logs_path).unwrap_or_default();
+            assert_eq!((labels, messages(&db).await, text.lines().count()), (i64::from(commit), there.iter().map(|l| l.to_string()).collect(), there.len()));
+        }
+        assert!(audit_chain::verify(&db).await.unwrap().ok);
+    }
+
+    /// 日誌寫不進去的時候：有人要求的改動跟著不成立；Telepy 自己收回的照樣成立，那一行只在文字檔裡。寫到一半的那一列（雜湊寫不進去）不會留在鏈上；SQLite 連那個改動都一起
+    /// 退掉（磁碟滿了）也一樣收回。日誌好好的時候，收回的跟別的一樣有它的一行。
+    /// When the log can't take a line: a change somebody asked for doesn't hold either, and what Telepy takes back by itself holds, its line in the text file alone.
+    /// No row that was half written (its hash refused) stays in the chain, and it is taken back as well when SQLite ends the whole transaction (what a full disk does). With
+    /// nothing wrong with the log, what is taken back has its line like anything else.
+    #[tokio::test]
+    async fn what_telepy_takes_back_holds_without_its_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let db = Db::open(&config.db_path).await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let log = Arc::new(EventLog::new(&config, db.clone()));
+        log.event("site_settings", None, None, None, "before".into()).await;
+        let label = async |change: &mut LoggedChange, tunnel: i64, line: &str| {
+            sqlx::query("INSERT INTO telepy_tunnel_label (tunnel_id, label) VALUES (?, ?)").bind(tunnel).bind(line).execute(change.conn()).await?;
+            change.tell("site_settings", None, line).await
+        };
+        log.take_back(async |change| label(change, 2, "ALL WELL").await).await.unwrap();
+        for (refused, how) in [("INSERT", "ABORT"), ("UPDATE", "ABORT"), ("INSERT", "ROLLBACK")] {
+            sqlx::query(&format!("CREATE TRIGGER no_lines BEFORE {refused} ON telepy_gateway_event BEGIN SELECT RAISE({how}, 'no room'); END")).execute(&db.write).await.unwrap();
+            let line = &format!("{refused} {how}");
+            let mut asked_for = log.change().await.unwrap();
+            assert!(label(&mut asked_for, 1, line).await.is_err(), "{line}");
+            drop(asked_for);
+            log.take_back(async |change| label(change, 2, line).await).await.unwrap();
+            sqlx::query("DROP TRIGGER no_lines").execute(&db.write).await.unwrap();
+        }
+        log.event("site_settings", None, None, None, "after".into()).await;
+        let changed: Vec<(i64, String)> = sqlx::query_as("SELECT tunnel_id, label FROM telepy_tunnel_label ORDER BY label").fetch_all(&db.read).await.unwrap();
+        assert_eq!(changed, ["ALL WELL", "INSERT ABORT", "INSERT ROLLBACK", "UPDATE ABORT"].map(|label| (2, label.to_string())));
+        assert_eq!(messages(&db).await, ["before", "ALL WELL", "after"]);
+        let text = std::fs::read_to_string(&config.ssh_logs_path).unwrap();
+        assert_eq!(text.lines().map(|l| l.split_once("  ").unwrap().1).collect::<Vec<_>>(), ["before", "ALL WELL", "INSERT ABORT", "UPDATE ABORT", "INSERT ROLLBACK", "after"]);
+        assert!(audit_chain::verify(&db).await.unwrap().ok);
     }
 
     /// 維護指令：有資料庫就寫進去、鏈接得上，伺服器的文字檔不碰；沒有資料庫就什麼都不留下。

@@ -34,7 +34,7 @@ use tokio::sync::Notify;
 
 use crate::db::Db;
 use crate::desktop::{Prepared, Target};
-use crate::util::random_alnum;
+use crate::util::{bare_or_quoted, random_alnum};
 
 /// 票證壽命：start 回來後瀏覽器要在這段時間內開兩條 WS（hbbs 角色、relay 角色）。/ Both sockets must open within this.
 pub const TICKET_TTL: Duration = Duration::from_secs(60);
@@ -112,12 +112,13 @@ impl Session {
         self.ticket.locked().as_ref().map(|(_, exp)| *exp <= Instant::now()).unwrap_or(true)
     }
 
-    pub fn request_stop(&self, reason: &'static str) {
-        let mut r = self.stop_reason.locked();
-        if r.is_none() {
-            *r = Some(reason);
-        }
+    /// 請中繼結束；回這是不是第一次：原因留的是先到的那個。/ Asks the relay to end; answers whether this was the first time: the reason kept is the first one's.
+    pub fn request_stop(&self, reason: &'static str) -> bool {
+        let mut kept = self.stop_reason.locked();
+        let first = kept.is_none();
+        kept.get_or_insert(reason);
         self.stop.notify_one();
+        first
     }
 
     pub fn stop_reason(&self) -> Option<&'static str> {
@@ -127,12 +128,12 @@ impl Session {
     /// 日誌用的一句話。/ One line for the logs.
     pub fn describe(&self) -> String {
         let to = if self.target.lan_host_id.is_some() { format!("{}:{}", self.target.host, self.target.port) } else { format!("device:{}", self.target.port) };
-        let saved = self.saved_label.as_deref().map(|l| format!(" with saved login '{l}'")).unwrap_or_default();
+        let saved = self.saved_label.as_deref().map(|l| format!(" with {}", crate::session_audit::saved_login(l))).unwrap_or_default();
         let what = match self.kind {
             Kind::Screen => "RustDesk in the browser",
             Kind::Files => "RustDesk file transfer",
         };
-        format!("{what} by {} to {} through {}@{}{saved}", self.user_name, to, self.hop_username, self.tunnel_name)
+        format!("{what} by {} to {} through {}@{}{saved}", bare_or_quoted(&self.user_name), to, bare_or_quoted(&self.hop_username), self.tunnel_name)
     }
 }
 
@@ -256,18 +257,17 @@ impl RustDesk {
         self.sessions.remove(id).map(|(_, s)| s)
     }
 
-    /// REST stop：自己的（或管理員）；連線中 → 請中繼結束，否則直接丟。/ Stop: own or admin; connected = ask, else drop.
-    pub fn stop(&self, id: &str, by_user: i64, is_admin: bool) -> Result<bool, NotOwner> {
-        let Some(session) = self.get(id) else { return Ok(false) };
+    /// REST stop：自己的（或管理員）；連線中 → 請中繼結束，否則直接丟。回那個 session（沒有 = None），和是不是這一次結束了它：
+    /// 兩個人同一刻要停，只有先到的那個是。
+    /// Stop: own or admin; connected = ask, else drop. Answers the session (None = there is none) and whether this call ended it: when two stop it
+    /// in the same moment, only the first did.
+    pub fn stop(&self, id: &str, by_user: i64, is_admin: bool) -> Result<Option<(Arc<Session>, bool)>, NotOwner> {
+        let Some(session) = self.get(id) else { return Ok(None) };
         if session.user_id != by_user && !is_admin {
             return Err(NotOwner);
         }
-        if session.connected.load(Ordering::SeqCst) {
-            session.request_stop("stopped");
-        } else {
-            self.sessions.remove(id);
-        }
-        Ok(true)
+        let ended = if session.connected.load(Ordering::SeqCst) { session.request_stop("stopped") } else { self.sessions.remove(id).is_some() };
+        Ok(Some((session, ended)))
     }
 
     /// 沒連上的過期票證 → 移除（通道與 lease 隨之關閉）。/ Drop sessions whose ticket expired unclaimed.

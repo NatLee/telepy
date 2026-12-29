@@ -211,18 +211,19 @@ pub async fn confirm(state: &AppState, tunnel_id: i64, reverse_port: u16, key: &
     let same = same_machine_note(&others);
     state
         .gateway
-        .event("host_key_pinned", None, Some(reverse_port), Some(tunnel_id), format!("Pinned the device host key {} {} of '{}' ({how}){same}", key.key_type, key.fingerprint, tunnel.host_friendly_name))
+        .event("host_key_pinned", None, Some(reverse_port), Some(tunnel_id), format!("Pinned the device host key {} {} of {} ({how}){same}", key.key_type, key.fingerprint, tunnel.host_friendly_name))
         .await;
     Ok(Decision::Trust)
 }
 
-/// 「— the same machine as 'x', 'y'」（自己的其他隧道）。/ A note naming the user's other tunnels on this machine.
+/// 主人還有幾條通道通到這台。只說幾條：這一行跟這條通道分享到的人都看得到，那些人不一定看得到其他幾條（管得到的人在頁面上看得到是哪幾條）。
+/// How many more of its owner's tunnels lead to this machine. The number only: whoever this one is shared with reads the line, and may not see
+/// the others (who manages it finds them named on the page).
 pub fn same_machine_note(same: &[Claimant]) -> String {
     if same.is_empty() {
         return String::new();
     }
-    let names: Vec<String> = same.iter().map(|c| format!("'{}'", c.host_friendly_name)).collect();
-    format!(" — the same machine as {}", names.join(", "))
+    format!(" — the same machine as {} of its owner", crate::util::plural(same.len(), "other tunnel", "other tunnels"))
 }
 
 /// 拒絕：這把金鑰屬於別的帳號的機器。被拒的隧道記 `claim_refused`（它的擁有者才知道為什麼連不上），那台機器的隧道記
@@ -243,7 +244,7 @@ async fn refuse_claim(state: &AppState, tunnel: &db::tunnels::Tunnel, reverse_po
             None,
             Some(reverse_port),
             Some(tunnel.id),
-            format!("Refused to connect to '{}': {CLAIMED_HINT} (host key {} {})", tunnel.host_friendly_name, key.key_type, key.fingerprint),
+            format!("Refused to connect to {}: {CLAIMED_HINT} (host key {} {})", tunnel.host_friendly_name, key.key_type, key.fingerprint),
         )
         .await;
     let by = db::users::by_id(&state.db, tunnel.user_id).await?.map(|u| u.username).unwrap_or_else(|| format!("user #{}", tunnel.user_id));
@@ -255,7 +256,7 @@ async fn refuse_claim(state: &AppState, tunnel: &db::tunnels::Tunnel, reverse_po
 /// 加入腳本的註冊被拒時也用這個。/ Tell the machine's owner another account's tunnel reached it; the join path uses it too.
 pub async fn report_claim_attempt(state: &AppState, owner: &Claimant, by: &str, by_tunnel: &str, key: &KeyInfo) {
     let Ok(Some(t)) = db::tunnels::by_id(&state.db, owner.tunnel_id).await else { return };
-    let message = format!("Tunnel '{by_tunnel}' of {by} pointed at this device's SSH server and was refused (same host key {} {})", key.key_type, key.fingerprint);
+    let message = format!("The tunnel {by_tunnel} of {by} pointed at this device's SSH server and was refused (same host key {} {})", key.key_type, key.fingerprint);
     state.gateway.event("claim_attempt", None, u16::try_from(t.reverse_port).ok(), Some(t.id), message).await;
     let mut audience = vec![t.user_id];
     audience.extend(db::sharing::admin_sharee_ids(&state.db, t.id).await.unwrap_or_default());
@@ -281,7 +282,7 @@ async fn reject(state: &AppState, tunnel_id: i64, reverse_port: u16, key: &KeyIn
         let name = tunnel_name(state, tunnel_id).await;
         state
             .gateway
-            .event("host_key_mismatch", None, Some(reverse_port), Some(tunnel_id), format!("Refused to connect to '{name}': the device presented host key {} {}, which is not the pinned one", key.key_type, key.fingerprint))
+            .event("host_key_mismatch", None, Some(reverse_port), Some(tunnel_id), format!("Refused to connect to {name}: the device presented host key {} {}, which is not the pinned one", key.key_type, key.fingerprint))
             .await;
         if let Ok(Some(t)) = db::tunnels::by_id(&state.db, tunnel_id).await {
             let _ = crate::api::notify::tunnel_users(state, &t, "HOST-KEY-CHANGED", &format!("The device '{name}' presented a different SSH host key ({}). Connections are blocked until the owner reviews it.", key.fingerprint)).await;
@@ -337,6 +338,7 @@ mod tests {
         assert!(foreign_claimant(&[mine.clone()], 7).is_none());
         assert_eq!(foreign_claimant(&[mine.clone(), theirs.clone()], 7).map(|c| c.tunnel_id), Some(2));
         assert_eq!(same_machine_note(&[]), "");
-        assert_eq!(same_machine_note(&[mine, theirs]), " — the same machine as 'a', 'b'");
+        assert_eq!(same_machine_note(&[mine.clone()]), " — the same machine as 1 other tunnel of its owner");
+        assert_eq!(same_machine_note(&[mine, theirs]), " — the same machine as 2 other tunnels of its owner");
     }
 }

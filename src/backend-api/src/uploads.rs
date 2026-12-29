@@ -167,10 +167,10 @@ pub async fn reap_once(state: &AppState, now: DateTime<Utc>) -> usize {
                     removed = removed.saturating_add(1);
                     let msg = format!(
                         "Removed an unfinished upload of {} ({} of {} bytes) as {}, idle for {} h",
-                        row.target,
+                        crate::util::path_or_quoted(&row.target),
                         row.received,
                         row.total,
-                        row.username,
+                        crate::util::bare_or_quoted(&row.username),
                         RETENTION.as_secs() / 3600
                     );
                     state.gateway.event("files_upload_cleaned", None, Some(port), Some(t.id), msg).await;

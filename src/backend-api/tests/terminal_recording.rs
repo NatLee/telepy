@@ -6,7 +6,7 @@ use crate::common;
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use common::lab::{Lab, LabUser};
 use serde_json::{json, Value};
 use telepy_server::recording;
@@ -89,7 +89,8 @@ async fn terminal_sessions_can_be_recorded() {
     let r = lab.app.get("/api/recordings?scope=all", Some(&carol.token)).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("admin_only")), "{}", r.text);
     assert_eq!(lab.app.delete(&format!("/api/recordings/{id}"), Some(&bob.token)).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(lab.app.delete(&format!("/api/recordings/{id}"), Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
+    let deleted = common::log::said_of(&lab.app, &alice.token, "recording_deleted", Method::DELETE, &format!("/api/recordings/{id}"), json!({})).await;
+    assert!(deleted.len() == 1 && deleted[0].starts_with("alice deleted the recording of bob's terminal on box ("), "{deleted:?}");
     assert!(recordings(&lab, &alice).await.is_empty());
     let dir = recording::root(&lab.app.state).join(dev.tunnel_id.to_string());
     assert_eq!(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0), 0, "the file is gone too");
