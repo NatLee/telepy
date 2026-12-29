@@ -145,7 +145,7 @@ pub async fn count_for_user(db: &Db, user_id: i64) -> sqlx::Result<i64> {
 }
 
 pub async fn delete(db: &Db, id: i64) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_webhook_delivery WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_webhook_optout WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
@@ -169,7 +169,7 @@ pub async fn tunnels_of(db: &Db, webhook_id: i64) -> sqlx::Result<Vec<i64>> {
 }
 
 pub async fn set_tunnels(db: &Db, webhook_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(webhook_id).execute(&mut *tx).await?;
     for t in tunnel_ids {
         sqlx::query("INSERT OR IGNORE INTO telepy_webhook_tunnel (webhook_id, tunnel_id) VALUES (?, ?)").bind(webhook_id).bind(t).execute(&mut *tx).await?;
@@ -211,7 +211,7 @@ pub async fn optouts_of(db: &Db, webhook_id: i64, user_id: i64) -> sqlx::Result<
 /// 換掉某人對某個 webhook 的退出清單。回傳 (新加的, 拿掉的) 隧道。
 /// Replace one person's opt-outs for one webhook. Returns the tunnels (added, removed).
 pub async fn set_optouts(db: &Db, webhook_id: i64, user_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let before: Vec<i64> = sqlx::query_scalar("SELECT tunnel_id FROM telepy_webhook_optout WHERE webhook_id = ? AND user_id = ?")
         .bind(webhook_id)
         .bind(user_id)

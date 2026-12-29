@@ -91,7 +91,7 @@ pub async fn labels_of(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<String>> {
 
 /// 整組換掉（呼叫前先 [`normalize_labels`]）。/ Replace the whole set (normalise first).
 pub async fn replace_labels(db: &Db, tunnel_id: i64, labels: &[String]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM {LABEL} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *tx).await?;
     for l in labels {
         sqlx::query(&format!("INSERT INTO {LABEL} (tunnel_id, label) VALUES (?, ?)")).bind(tunnel_id).bind(l).execute(&mut *tx).await?;

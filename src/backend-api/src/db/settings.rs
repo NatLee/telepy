@@ -1,6 +1,6 @@
 //! SiteSettings 單一列（pk=1）。/ The SiteSettings singleton row.
 
-use sqlx::{Connection, FromRow};
+use sqlx::FromRow;
 
 use super::Db;
 
@@ -269,8 +269,7 @@ pub async fn save(db: &Db, mut values: Vec<(&'static str, SettingValue)>, names:
     // makes it when it is not, through the writer, hence before the transaction is taken).
     get_solo(db).await?;
     let row = format!("SELECT {COLS} FROM site_settings_sitesettings WHERE id = 1");
-    let mut writer = db.write.acquire().await?;
-    let mut tx = writer.begin().await?;
+    let mut tx = db.begin_write().await?;
     let before: SiteSettings = sqlx::query_as(&row).fetch_one(&mut *tx).await?;
     if let Some(NamesChange { add, remove }) = names {
         match crate::tunnel_names_refused::changed(&before.tunnel_names_refused, &add, &remove) {

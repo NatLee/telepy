@@ -46,7 +46,7 @@ impl Registration {
 /// without any account the first one is still active and files no request (the returned account's `is_active` is
 /// true; the caller treats it as open registration).
 pub async fn create_account(db: &Db, new: super::users::NewUser<'_>, method: &str, google_sub: Option<&str>, note: &str, ip: Option<&str>) -> sqlx::Result<super::users::User> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let (id, first) = super::users::insert(&mut tx, &new, false).await?;
     if let Some(sub) = google_sub {
         sqlx::query("INSERT INTO social_account (provider, unique_id, user_id) VALUES ('google', ?, ?)").bind(sub).bind(id).execute(&mut *tx).await?;
@@ -124,7 +124,7 @@ pub async fn forget_addresses(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
 /// Delete accounts declined more than 7 days ago (only while still disabled; an account an admin enabled anyway just
 /// loses the request row). Returns how many accounts went.
 pub async fn purge_declined(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     // 在同一個交易裡挑、刪：只刪還停用著、而且從來沒登入過的帳號；帳號真的刪掉了才清它的其他列。
     // Picked and deleted in one transaction: only accounts still disabled that never signed in, and an account's other
     // rows go only once the account itself did.

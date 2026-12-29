@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Connection, Sqlite, SqliteConnection, Transaction};
 
 #[derive(Clone)]
 pub struct Db {
@@ -39,6 +40,18 @@ impl Db {
         Ok(Self { read, write, audit: Default::default() })
     }
 
+    /// 開一個寫入交易，寫入鎖從一開始就在手上，所以在裡面讀到的到提交為止都不會變。SQLite 自己要到第一次寫入才去拿鎖：先讀再寫的話，別的
+    /// 程序（在伺服器旁邊執行的 `telepy-server` 指令）在那中間寫了，這個交易就再也寫不進去，等再久都一樣。所以寫入交易都從這裡開（有測試看著）。
+    /// Opens a write transaction that holds the write lock from the start, so what is read in it stays true until the commit. SQLite by itself
+    /// takes the lock only at the first write: when a transaction reads first and another process (a `telepy-server` command run beside the
+    /// server) writes in between, it can never write any more, however long it waits. So every write transaction is opened here (a test
+    /// watches over that).
+    pub async fn begin_write(&self) -> sqlx::Result<Transaction<'static, Sqlite>> {
+        let mut tx = self.write.begin().await?;
+        take_write_lock(&mut tx).await?;
+        Ok(tx)
+    }
+
     /// 測試用：記憶體資料庫（讀寫同一條連線才看得到同一份資料）。
     #[cfg(test)]
     pub async fn open_memory() -> anyhow::Result<Self> {
@@ -61,5 +74,80 @@ impl Db {
             true
         });
         steps
+    }
+}
+
+/// 同 [`Db::begin_write`]，開在已經拿在手上的寫入連線上：提交之後還要做一件事才放手的人用（`db::tunnels::create_and`）。
+/// As [`Db::begin_write`], on a write connection already held: for whoever has one more thing to do between the commit and letting go of it
+/// (`db::tunnels::create_and`).
+pub(super) async fn begin_write_on(writer: &mut SqliteConnection) -> sqlx::Result<Transaction<'_, Sqlite>> {
+    let mut tx = writer.begin().await?;
+    take_write_lock(&mut tx).await?;
+    Ok(tx)
+}
+
+/// 這一句什麼都不改，但 SQLite 要拿到寫入鎖才執行它。不用 `begin_with("BEGIN IMMEDIATE")`：sqlx 0.8 在交易開始之後還要再等一步，
+/// 在那一步被丟掉（請求的人走了）的話，沒有人收回那個交易，唯一的寫入連線從此就卡在裡面。
+/// This changes nothing, but SQLite takes the write lock to run it. Not `begin_with("BEGIN IMMEDIATE")`: once the transaction
+/// has begun sqlx 0.8 waits for one more step, and dropped there (the caller left) nobody ends that transaction: the only
+/// write connection would stay inside it for good.
+async fn take_write_lock(conn: &mut SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query("UPDATE telepy_audit_anchor SET id = id WHERE FALSE").execute(conn).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::users::{self, NewUser};
+
+    /// 在伺服器旁邊執行的指令（另一個程序）寫到一半，伺服器這時要建一個帳號：建帳號先看有沒有別人（第一位是管理員）再寫，它等對方寫完才看，
+    /// 所以寫得進去，看到的也是真的。先看再去拿寫入鎖的話，看過的已經是舊的，SQLite 馬上說不行，等也沒有用。
+    /// A command run beside the server (another process) is halfway through writing when the server makes an account. That looks whether there
+    /// is anybody yet (the first one is an administrator) before it writes: it waits for the other to be done and looks then, so the write goes
+    /// through and what it saw is true. Were it to look first and take the write lock after, what it saw would be old already, and SQLite
+    /// refuses at once, however long one is willing to wait.
+    #[tokio::test]
+    async fn a_write_transaction_waits_for_other_processes_before_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let (server, command) = (Db::open(&path).await.unwrap(), Db::open(&path).await.unwrap());
+        crate::db::schema::ensure_schema(&server.write).await.unwrap();
+        let mut writing = command.write.begin().await.unwrap();
+        sqlx::query("INSERT INTO auth_user (password, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) VALUES ('', 1, 'ann', '', '', 1, 1, '', '')")
+            .execute(&mut *writing)
+            .await
+            .unwrap();
+        let bob = tokio::spawn(async move { users::create(&server, NewUser { username: "bob", password_hash: "", email: "", first_name: "", last_name: "" }).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        writing.commit().await.unwrap();
+        assert!(!bob.await.unwrap().unwrap().is_superuser, "ann was the first");
+    }
+
+    /// 上面那件事對每一個寫入交易都要成立，所以都從 [`Db::begin_write`]（或 [`begin_write_on`]）開。
+    /// The above has to hold for every write transaction, so all of them are opened by [`Db::begin_write`] (or [`begin_write_on`]).
+    #[test]
+    fn every_write_transaction_is_opened_here() {
+        let tests = regex::Regex::new(r"(?ms)^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod \w+ \{.*?^\}").unwrap();
+        let begins = regex::Regex::new(r"(\w+)\s*\.\s*begin(?:_with)?\([^)]*\)\s*\.\s*await").unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut left, mut folders) = (Vec::new(), vec![src.clone()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let file = path.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
+                // 升級資料表的時候還沒有別人在用。/ Nobody else is at work yet while the tables are upgraded.
+                if !file.ends_with(".rs") || file == "db/pool.rs" || file.starts_with("db/schema/") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                left.extend(begins.captures_iter(&tests.replace_all(&text, "")).filter(|found| &found[1] != "read").map(|found| format!("{file}: {}", &found[0])));
+            }
+        }
+        assert!(left.is_empty(), "{}", left.join("\n"));
     }
 }

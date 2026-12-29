@@ -186,7 +186,7 @@ pub fn placeholder(prefix: &str) -> String {
 
 /// 建一個管理員維護的群組，連同成員。/ Creates an admin-kept group with its members.
 pub async fn create_share_group(db: &Db, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     // `shareable` = 1 只是給退回舊版用（新程式不讀）。/ `shareable` = 1 only helps a rollback (nothing reads it now).
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, display_name, purpose, shareable) VALUES (?, ?, ?, ?, 'group', 1)"))
         .bind(placeholder("group"))
@@ -247,7 +247,7 @@ pub async fn personal_name_taken(db: &Db, owner: i64, name: &str, except: Option
 /// Creates a personal group. The table-wide UNIQUE `name` gets a placeholder that never collides (32 random
 /// letters and digits); the shown name lives in `display_name`.
 pub async fn create_personal(db: &Db, owner: i64, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, owner_id, display_name, purpose) VALUES (?, ?, ?, ?, ?, 'group')"))
         .bind(placeholder(&format!("personal:{owner}")))
         .bind(description)
@@ -310,7 +310,7 @@ pub async fn sso_groups_of(db: &Db, user_id: i64) -> sqlx::Result<std::collectio
 
 /// 換掉角色的成員名單；`role` 不是角色的話什麼都不動。/ Replaces a role's member list; does nothing when `role` is not one.
 pub async fn set_role_members(db: &Db, role: i64, users: &[i64]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND {OF_A_ROLE}")).bind(role).execute(&mut *tx).await?;
     for uid in users {
         join_role(&mut tx, role, *uid).await?;
@@ -322,7 +322,7 @@ pub async fn set_role_members(db: &Db, role: i64, users: &[i64]) -> sqlx::Result
 /// Applies a role's member delta in one transaction (already in / not in is ignored); returns (really added, really
 /// removed), so two concurrent edits never overwrite each other like a whole-list replace would.
 pub async fn apply_role_delta(db: &Db, role: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     // 又加又拿掉的人留在裡面，跟原來就在的一樣。/ Someone both added and taken out stays in, like one who was in already.
     for uid in remove.iter().filter(|uid| !add.contains(uid)) {
@@ -347,7 +347,7 @@ async fn join_role(c: &mut SqliteConnection, role: i64, user: i64) -> sqlx::Resu
 
 /// 刪一個角色，連同成員和指向它的允許 / 拒絕。/ Deletes a role with its members and the allow / deny rows pointing at it.
 pub async fn delete_role(db: &Db, id: i64) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND {OF_A_ROLE}")).bind(id).execute(&mut *tx).await?;
     let gone = sqlx::query(&format!("DELETE FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
     if gone {

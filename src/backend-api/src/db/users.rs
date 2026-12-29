@@ -160,7 +160,7 @@ pub async fn create(db: &Db, new: NewUser<'_>) -> sqlx::Result<User> {
 
 /// 同 [`create`]；`active` 見 [`insert`]。/ As [`create`]; `active` as in [`insert`].
 pub async fn create_as(db: &Db, new: NewUser<'_>, active: bool) -> sqlx::Result<User> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let (id, _) = insert(&mut tx, &new, active).await?;
     tx.commit().await?;
     by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)

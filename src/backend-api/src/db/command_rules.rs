@@ -86,7 +86,7 @@ pub struct NewRule<'a> {
 /// 新增規則與它的隧道清單（同一個 transaction）。/ Add a rule and its tunnel list (one transaction).
 pub async fn create_rule(db: &Db, r: &NewRule<'_>, tunnel_ids: &[i64], by: i64) -> sqlx::Result<RuleRow> {
     let now = now_db();
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let id = sqlx::query(&format!(
         "INSERT INTO {R} (tunnel_id, scope, user_id, all_tunnels, mode, approval_timeout, action, kind, pattern, who, via, note, enabled, approver_ids, created_by_id, created_at, updated_at) \
          VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -119,7 +119,7 @@ pub async fn create_rule(db: &Db, r: &NewRule<'_>, tunnel_ids: &[i64], by: i64) 
 
 /// 整列換掉（範圍與主人不變），隧道清單一起換。/ Replace a rule's fields (scope and owner stay) and its tunnel list.
 pub async fn update_rule(db: &Db, id: i64, r: &NewRule<'_>, tunnel_ids: &[i64]) -> sqlx::Result<Option<RuleRow>> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!(
         "UPDATE {R} SET all_tunnels = ?, mode = ?, approval_timeout = ?, action = ?, kind = ?, pattern = ?, who = ?, via = ?, note = ?, enabled = ?, approver_ids = ?, updated_at = ? WHERE id = ?"
     ))
@@ -147,7 +147,7 @@ pub async fn update_rule(db: &Db, id: i64, r: &NewRule<'_>, tunnel_ids: &[i64]) 
 }
 
 pub async fn delete_rule(db: &Db, id: i64) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM {RT} WHERE rule_id = ?")).bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM {OT} WHERE override_id IN (SELECT id FROM {O} WHERE rule_id = ?)")).bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM {O} WHERE rule_id = ?")).bind(id).execute(&mut *tx).await?;
@@ -247,7 +247,7 @@ const O_SELECT: &str = "SELECT o.id, o.rule_id, o.user_id, u.username, o.kind, o
 
 /// 設定（取代）我對這條規則的一種覆寫。/ Set (replace) my override of one kind on a rule.
 pub async fn set_override(db: &Db, rule_id: i64, user_id: i64, kind: &str, all_tunnels: bool, tunnel_ids: &[i64]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let old: Option<i64> = sqlx::query_scalar(&format!("SELECT id FROM {O} WHERE rule_id = ? AND user_id = ? AND kind = ?")).bind(rule_id).bind(user_id).bind(kind).fetch_optional(&mut *tx).await?;
     let id = match old {
         Some(id) => {
@@ -273,7 +273,7 @@ pub async fn set_override(db: &Db, rule_id: i64, user_id: i64, kind: &str, all_t
 
 /// 拿掉我的覆寫；回傳原本有沒有。/ Remove my override; whether there was one.
 pub async fn clear_override(db: &Db, rule_id: i64, user_id: i64, kind: &str) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let old: Option<i64> = sqlx::query_scalar(&format!("SELECT id FROM {O} WHERE rule_id = ? AND user_id = ? AND kind = ?")).bind(rule_id).bind(user_id).bind(kind).fetch_optional(&mut *tx).await?;
     if let Some(id) = old {
         sqlx::query(&format!("DELETE FROM {OT} WHERE override_id = ?")).bind(id).execute(&mut *tx).await?;

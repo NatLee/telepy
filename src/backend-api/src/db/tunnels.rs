@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use sqlx::{Connection, FromRow};
+use sqlx::FromRow;
 
 use super::Db;
 use crate::util::now_db;
@@ -271,8 +271,8 @@ pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
 /// would wait for itself.
 pub async fn create_and<P, E: From<sqlx::Error>>(db: &Db, decide: impl Future<Output = Result<Creation, E>>, published: impl FnOnce(&Tunnel) -> P) -> Result<(Tunnel, P), E> {
     let mut writer = db.write.acquire().await?;
+    let mut tx = super::pool::begin_write_on(&mut writer).await?;
     let new = decide.await?;
-    let mut tx = writer.begin().await?;
     let now = now_db();
     let id = sqlx::query(&format!("INSERT INTO {T} (user_id, host_friendly_name, key, reverse_port, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"))
         .bind(new.user_id)
@@ -331,7 +331,7 @@ pub enum NameStopped {
 /// = `Err(NameStopped)`, with nothing written.
 pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnOnce(&Tunnel, &Tunnel) -> P) -> sqlx::Result<Result<Option<(Tunnel, Tunnel, P)>, NameStopped>> {
     let mut writer = db.write.acquire().await?;
-    let mut tx = writer.begin().await?;
+    let mut tx = super::pool::begin_write_on(&mut writer).await?;
     let Some(before) = sqlx::query_as::<_, Tunnel>(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *tx).await? else { return Ok(Ok(None)) };
     if let Some(v) = p.host_friendly_name.filter(|v| *v != before.host_friendly_name) {
         let list: Option<String> = sqlx::query_scalar("SELECT tunnel_names_refused FROM site_settings_sitesettings WHERE id = 1").fetch_optional(&mut *tx).await?;
@@ -380,7 +380,7 @@ pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) ->
 /// `access_change::delete_tunnel` only: it has to wait for the change of access being made. `published` as in [`create_and`].
 pub(crate) async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
     let mut writer = db.write.acquire().await?;
-    let mut tx = writer.begin().await?;
+    let mut tx = super::pool::begin_write_on(&mut writer).await?;
     sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE tunnel_id = ?)")
         .bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM tunnels_tunnelsharingallowedusername WHERE reverse_server_username_id IN (SELECT id FROM {U} WHERE reverse_server_id = ?)"))

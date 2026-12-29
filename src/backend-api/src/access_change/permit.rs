@@ -14,7 +14,7 @@ pub struct AccessTx(Transaction<'static, Sqlite>);
 
 impl AccessTx {
     pub(super) async fn begin(db: &Db) -> sqlx::Result<AccessTx> {
-        Ok(AccessTx(db.write.begin().await?))
+        Ok(AccessTx(db.begin_write().await?))
     }
 
     pub(super) async fn commit(self) -> sqlx::Result<()> {

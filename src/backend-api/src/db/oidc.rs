@@ -228,7 +228,7 @@ pub async fn rules(db: &Db, provider_id: i64) -> sqlx::Result<Vec<Rule>> {
 
 /// 換掉一個提供者的整組規則。/ Replace a provider's rules.
 pub async fn set_rules(db: &Db, provider_id: i64, rules: &[Rule]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM {RULE} WHERE provider_id = ?")).bind(provider_id).execute(&mut *tx).await?;
     for r in rules {
         sqlx::query(&format!("INSERT INTO {RULE} (provider_id, idp_group, target, group_id) VALUES (?, ?, ?, ?)"))

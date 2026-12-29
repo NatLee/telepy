@@ -171,7 +171,7 @@ pub async fn fresh_id(db: &Db) -> sqlx::Result<String> {
 /// 換連線方式成功：隧道改用新代號，舊代號進紀錄（同一條隧道，所以留下的東西認得出是它以前的安裝）。
 /// After a switch: the tunnel uses the new id, the old one goes to the ledger under the same tunnel.
 pub async fn adopt(db: &Db, tunnel_id: i64, new_id: &str, tunnel_name: &str, user_id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(
         "INSERT INTO telepy_device_install_retired (install_id, tunnel_id, tunnel_name, user_id, retired_at)
          SELECT install_id, tunnel_id, ?, ?, ? FROM telepy_device_install WHERE tunnel_id = ? AND install_id <> ?

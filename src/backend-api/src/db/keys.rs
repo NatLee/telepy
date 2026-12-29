@@ -145,7 +145,7 @@ pub async fn user_key_update(
     description: Option<Option<&str>>,
     expires_at: Option<Option<&str>>,
 ) -> sqlx::Result<UserKey> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     if let Some(v) = name {
         sqlx::query(&format!("UPDATE {UK} SET host_friendly_name = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
     }

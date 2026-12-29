@@ -111,7 +111,7 @@ pub async fn claim_totp_step(db: &Db, user_id: i64, step: i64) -> sqlx::Result<b
 
 /// 關掉驗證器 App（設定到一半的也清掉），回傳它原本開著沒有。/ Turn the authenticator app off (a set-up half done goes too); returns whether it was on.
 pub async fn disable_totp(db: &Db, user_id: i64) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let was_on = clear_totp_on(&mut tx, user_id).await?;
     tx.commit().await?;
     Ok(was_on)
@@ -146,7 +146,7 @@ impl Removed {
 
 /// 管理員重設：TOTP、passkey、復原碼全部清掉（WebAuthn user handle 保留）。/ Admin reset of every factor.
 pub async fn reset(db: &Db, user_id: i64) -> sqlx::Result<Removed> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     let removed = reset_on(&mut tx, user_id).await?;
     tx.commit().await?;
     Ok(removed)
@@ -209,7 +209,7 @@ pub async fn passkey_delete(db: &Db, id: i64) -> sqlx::Result<bool> {
 
 /// 整組換新（舊的全部作廢）。/ Replace the whole set.
 pub async fn recovery_replace(db: &Db, user_id: i64, hashes: &[String]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    let mut tx = db.begin_write().await?;
     sqlx::query(&format!("DELETE FROM {R} WHERE user_id = ?")).bind(user_id).execute(&mut *tx).await?;
     let now = now_db();
     for h in hashes {
