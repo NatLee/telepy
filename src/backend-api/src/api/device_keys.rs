@@ -24,18 +24,21 @@ use serde_json::{json, Value};
 
 use super::detached::to_the_end;
 use super::AppJson;
+use crate::access_change::Doer;
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, device_keys::Installed, device_keys::SyncStatus, tunnels::Tunnel};
 use crate::device_keys::authorized_keys::{parse_authorized_keys, parse_public_key, plan_removal, remove_key_lines, restore_lines, ParsedKey};
+use crate::device_keys::change::{KeyChange, Of};
 use crate::device_keys::ssh_check::{self, InFile};
+use crate::device_keys::told;
 use crate::device_keys::view::{self, KnownKey};
 use crate::device_keys::{self as dk, remote::AuthorizedKeysFile, Desired, Device};
 use crate::error::{ApiError, ApiResult};
 use crate::operation::{self, Kind};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
-use crate::util::{db_to_iso, json_str, parse_db_datetime};
+use crate::util::{db_to_iso, json_str, parse_db_datetime, utc_minutes};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -595,7 +598,8 @@ async fn chosen_accounts(state: &AppState, t: &Tunnel, body: &Value) -> ApiResul
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceKeysAdd, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Missing ids, a key that is not yours, or bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
+async fn add(State(state): State<AppState>, Doer(me, by): Doer, delegated: Delegated, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
+    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
     let (t, _) = access(&state, me.id, id).await?;
     let ids: Vec<i64> = match body.get("user_key_ids") {
         Some(Value::Array(a)) if !a.is_empty() => a.iter().filter_map(Value::as_i64).collect(),
@@ -608,16 +612,14 @@ async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: D
         }
     }
     let accounts = chosen_accounts(&state, &t, &body).await?;
-    // 有沒有改到，看寫入本身（加進了一列、改了帳號），不是前後比：別人同時的寫入不會讓這次看起來「沒改」。
-    // Whether it changed anything is what the writes themselves report (a row added, accounts changed), not a
-    // before / after comparison: someone else's write in between cannot make this one look like a no-op.
     let mut same = true;
     for kid in ids {
-        let added = db::device_keys::add_entry(&state.db, t.id, kid, me.id, me.id, accounts.as_deref()).await?;
+        let added = db::device_keys::add_entry(change.tx(), t.id, kid, me.id, me.id, accounts.as_deref()).await?;
         // 已在清單上又帶了 accounts：改成這次的選擇。/ Already listed and `accounts` given: take the new choice.
-        let changed = added || (body.get("accounts").is_some() && db::device_keys::set_entry_accounts(&state.db, t.id, kid, accounts.as_deref()).await?);
+        let changed = added || (body.get("accounts").is_some() && db::device_keys::set_entry_accounts(change.tx(), t.id, kid, accounts.as_deref()).await?);
         same &= !changed;
     }
+    change.commit(&state, &by).await?;
     if !same {
         state.device_keys.kick(t.id);
     }
@@ -625,7 +627,8 @@ async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: D
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), request_body = super::schemas::DeviceKeyAccounts, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
+async fn set_accounts(State(state): State<AppState>, Doer(me, by): Doer, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
+    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
@@ -633,7 +636,8 @@ async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, del
         require_manager(eff)?;
     }
     let accounts = chosen_accounts(&state, &t, &body).await?;
-    let same = !db::device_keys::set_entry_accounts(&state.db, t.id, key_id, accounts.as_deref()).await?;
+    let same = !db::device_keys::set_entry_accounts(change.tx(), t.id, key_id, accounts.as_deref()).await?;
+    change.commit(&state, &by).await?;
     if !same {
         state.device_keys.kick(t.id);
     }
@@ -641,14 +645,16 @@ async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, del
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+async fn remove(State(state): State<AppState>, Doer(me, by): Doer, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+    let mut change = KeyChange::begin(&state.db, Of::Device(id)).await?;
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
     if entry.user_id != me.id {
         require_manager(eff)?;
     }
-    db::device_keys::delete_entry(&state.db, t.id, key_id).await?;
+    db::device_keys::delete_entry(change.tx(), t.id, key_id).await?;
+    change.commit(&state, &by).await?;
     state.device_keys.kick(t.id);
     Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }
@@ -783,7 +789,7 @@ async fn audit(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): 
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/remove", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::AuthorizedKeyRemove, responses((status = 200, body = super::schemas::AuthorizedKeyRemoved), (status = 400, description = "Service key (code service_key) or bad request", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "In the device key list (code in_key_list) or device offline (code device_offline); or the tunnel is being deleted (code deleting); or which accounts are Windows administrators cannot be told yet (code platform_unknown)", body = super::schemas::ErrorBody)))]
-async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn audit_remove(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
     // `fingerprint`：一把（找不到 / 不能移時回錯誤）；`fingerprints`：一次多把，不能移的列在 `skipped`。
@@ -835,7 +841,12 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let mut removal_id = None;
     if !plan.remove.is_empty() {
         let (new, lines) = remove_key_lines(&content, &plan.remove);
+        // 名稱先讀好，檔案一改完就說：後面的步驟出了錯，它也已經改了。/ The names are read first and the change is told as soon as the
+        // file is written: it stays changed, whatever goes wrong in the steps after it.
+        let telepy = telepy_keys(&state).await?;
         file.write(&content, &new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+        let (count, keys) = told::on_lines(&lines, &telepy);
+        by_hand(&state, &t, format!("{by} removed {count} by hand from {}: {keys}", told::the_file(file.path(), &acct, &t.host_friendly_name))).await;
         // 只有記在這個檔（或沒記檔案）的紀錄跟著走：記在別的檔的那份還在那個檔裡，紀錄拿掉就再也沒人移得掉。/ Only records
         // of this very file (or with no file) go: a record of another file still has its line there, and without the
         // record nothing could ever remove it.
@@ -856,6 +867,11 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     }
     let skipped: Vec<Value> = plan.skipped.iter().map(|(fp, code)| json!({ "fingerprint": fp, "code": code })).collect();
     Ok(Json(json!({ "removed": removed, "keys": plan.remove.len(), "skipped": skipped, "removal_id": removal_id })))
+}
+
+/// 有人直接改了裝置上的檔案，沒有經過清單。/ Somebody changed the file on the device itself, not through the list.
+async fn by_hand(state: &AppState, t: &Tunnel, what: String) {
+    state.gateway.event("device_keys", None, None, Some(t.id), what).await;
 }
 
 fn removal_json(r: &db::device_keys::Removal, tz: i32) -> Value {
@@ -883,7 +899,7 @@ async fn audit_removals(State(state): State<AppState>, AuthUser(me): AuthUser, P
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting); or which accounts are Windows administrators cannot be told yet (code platform_unknown); or the lines came from another file or machine (code file_moved / machine_changed)", body = super::schemas::ErrorBody)))]
-async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, removal_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+async fn audit_restore(State(state): State<AppState>, Doer(me, by): Doer, Path((id, removal_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
     let Some(record) = db::device_keys::removal_by_id(&state.db, t.id, removal_id).await? else {
@@ -921,13 +937,17 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let r = restore_lines(&content, &record.raw_lines());
     if let Some(new) = &r.content {
+        let telepy = telepy_keys(&state).await?;
         file.write(&content, new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
-        tracing::info!(tunnel_id = t.id, account = %record.username, lines = r.restored, by = %me.username, "device keys: restored removed lines to authorized_keys");
+        let (count, keys) = told::on_lines(&r.restored, &telepy);
+        let (into, when) = (told::the_file(file.path(), &record.username, &t.host_friendly_name), utc_minutes(&record.removed_at));
+        by_hand(&state, &t, format!("{by} put {count} back into {into}: {keys} (removed by {} on {when})", record.removed_by)).await;
+        tracing::info!(tunnel_id = t.id, account = %record.username, lines = r.restored.len(), by = %me.username, "device keys: restored removed lines to authorized_keys");
         let audience = super::notify::tunnel_audience(&state, &t).await?;
         state.hub.notify_users(audience, &json!({ "action": "DEVICE-KEYS-UPDATED", "tunnel_id": t.id }));
     }
     db::device_keys::removal_mark_restored(&state.db, record.id).await?;
-    Ok(Json(json!({ "restored": r.restored, "skipped": r.skipped, "username": record.username })))
+    Ok(Json(json!({ "restored": r.restored.len(), "skipped": r.skipped, "username": record.username })))
 }
 
 /// 一次最多移除幾把（1 MiB 的檔案大約一萬把 Ed25519）。/ Batch cap (a 1 MiB file holds about 10k Ed25519 keys).

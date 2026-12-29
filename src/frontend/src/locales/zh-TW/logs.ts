@@ -103,6 +103,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.host_key_forgotten": "清除主機金鑰",
     "logs.event.service_key_migrated": "改用自己的服務金鑰",
     "logs.event.device_key_owner_disabled": "已移除停用帳號的金鑰",
+    "logs.event.device_keys": "裝置上的金鑰",
     "logs.verify.button": "驗證完整性",
     "logs.verify.title": "稽核紀錄完整性",
     "logs.verify.description": "每一筆稽核紀錄都帶著前一筆的雜湊值，修改、刪除或調換順序都會讓鏈斷掉。",

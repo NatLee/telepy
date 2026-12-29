@@ -152,6 +152,8 @@ Find it: **Keys → How it works**.
 
 Your key → the device's key list → the accounts you may use there (and picked) → each account's `authorized_keys`. Telepy only removes keys it added itself, and if you lose access, your keys come off again.
 
+A tunnel's **Logs** say who put which key on the device's list and for which accounts, who took one off, and who removed keys from a file on the device by hand. A key that came through a key group is marked as such. These lines are for the tunnel's owner, its ADMIN sharees and administrators: nobody else is shown other people's keys.
+
 ![Where your public key goes: list, allowed accounts, authorized_keys](images/en/key-placement.png)
 
 Find it: **Keys → Key groups → How key groups work**.

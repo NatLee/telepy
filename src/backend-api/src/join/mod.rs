@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::{watch, Notify};
 
+use crate::access_change::Actor;
 use crate::oauth::{hash_token, random_token};
 use crate::ports::Device;
 
@@ -79,6 +80,11 @@ pub struct Ticket {
     pub token_hash: String,
     #[serde(skip)]
     pub user_id: i64,
+    /// 下這行指令的是誰、從哪裡來的：來兌現的是裝置，日誌說的是這個人。以前存的票、重新加入的票沒有。
+    /// Who made this command, and by what way in: the device redeems it, and the log names who made it. None for a ticket stored
+    /// before this was kept, and for a rejoin.
+    #[serde(skip)]
+    pub by: Option<Actor>,
     /// 指定的隧道名稱（沒指定就用裝置的 hostname）。/ Requested tunnel name.
     pub name: Option<String>,
     /// 建立時把我的金鑰放進裝置的金鑰清單。/ Seed the device key list with my keys.
@@ -168,6 +174,8 @@ struct Stored {
     id: String,
     token_hash: String,
     user_id: i64,
+    #[serde(default)]
+    by: Option<Actor>,
     name: Option<String>,
     key_list_mine: bool,
     transport: String,
@@ -209,6 +217,7 @@ impl Stored {
             id: t.id.clone(),
             token_hash: t.token_hash.clone(),
             user_id: t.user_id,
+            by: t.by.clone(),
             name: t.name.clone(),
             key_list_mine: t.key_list_mine,
             transport: t.transport.clone(),
@@ -247,6 +256,7 @@ impl Stored {
             id: self.id,
             token_hash: self.token_hash,
             user_id: self.user_id,
+            by: self.by,
             name: self.name,
             key_list_mine: self.key_list_mine,
             transport: self.transport,
@@ -383,6 +393,22 @@ enum Accepts {
     Tunnel(i64),
 }
 
+/// 新的一張票。/ A new ticket.
+struct New<'a> {
+    user_id: i64,
+    by: Option<Actor>,
+    name: Option<String>,
+    key_list_mine: bool,
+    transport: &'a str,
+    accepts: Accepts,
+}
+
+impl New<'_> {
+    fn rejoin(user_id: i64, tunnel_id: i64, transport: &str) -> New<'_> {
+        New { user_id, by: None, name: None, key_list_mine: false, transport, accepts: Accepts::Tunnel(tunnel_id) }
+    }
+}
+
 impl JoinTickets {
     fn sweep(&self, map: &mut HashMap<String, Ticket>) {
         let now = Instant::now();
@@ -477,24 +503,24 @@ impl JoinTickets {
     }
 
     /// 發一張票；回傳 (token 原文, 票)。超過每人上限回 None。/ Mint a ticket; None when the user has too many open.
-    pub fn mint(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, name, key_list_mine, transport, Accepts::Any)
+    pub fn mint(&self, user_id: i64, by: Actor, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
+        self.mint_with(New { user_id, by: Some(by), name, key_list_mine, transport, accepts: Accepts::Any })
     }
 
     /// 只准加入新裝置的票（[`Ticket::new_only`]）。/ A ticket for new devices only.
-    pub fn mint_new_only(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, name, key_list_mine, transport, Accepts::New)
+    pub fn mint_new_only(&self, user_id: i64, by: Actor, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
+        self.mint_with(New { user_id, by: Some(by), name, key_list_mine, transport, accepts: Accepts::New })
     }
 
     /// 重新加入這條通道的票（[`Ticket::rejoin`]）。/ A ticket that rejoins this tunnel only.
     pub fn mint_rejoin(&self, user_id: i64, tunnel_id: i64, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, None, false, transport, Accepts::Tunnel(tunnel_id))
+        self.mint_with(New::rejoin(user_id, tunnel_id, transport))
     }
 
-    fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, accepts: Accepts) -> Option<(String, Ticket)> {
+    fn mint_with(&self, new: New) -> Option<(String, Ticket)> {
         let mut map = self.inner.locked();
         self.sweep(&mut map);
-        self.mint_locked(&mut map, user_id, name, key_list_mine, transport, accepts)
+        self.mint_locked(&mut map, new)
     }
 
     /// 代跑的票：在同一把鎖裡確認這條通道沒有別的未完成的票、發票、標成代跑中，中間沒有空隙讓別的註冊插進來。
@@ -506,7 +532,7 @@ impl JoinTickets {
         if Self::unfinished_in(&map, tunnel_id) {
             return Err(RunMint::Busy);
         }
-        let (token, mut ticket) = self.mint_locked(&mut map, user_id, None, false, transport, Accepts::Tunnel(tunnel_id)).ok_or(RunMint::TooMany)?;
+        let (token, mut ticket) = self.mint_locked(&mut map, New::rejoin(user_id, tunnel_id, transport)).ok_or(RunMint::TooMany)?;
         if let Some(t) = map.get_mut(&ticket.token_hash) {
             t.run = Some(info);
             t.run_dir = Some(dir.to_string());
@@ -517,7 +543,8 @@ impl JoinTickets {
         Ok((token, ticket))
     }
 
-    fn mint_locked(&self, map: &mut HashMap<String, Ticket>, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, accepts: Accepts) -> Option<(String, Ticket)> {
+    fn mint_locked(&self, map: &mut HashMap<String, Ticket>, new: New) -> Option<(String, Ticket)> {
+        let New { user_id, by, name, key_list_mine, transport, accepts } = new;
         if map.values().filter(|t| t.user_id == user_id && t.open()).count() >= MAX_OPEN_PER_USER {
             return None;
         }
@@ -527,6 +554,7 @@ impl JoinTickets {
             id: crate::util::random_alnum(12),
             token_hash: hash_token(&token),
             user_id,
+            by,
             name,
             key_list_mine,
             transport: transport.to_string(),
@@ -962,10 +990,14 @@ mod tests {
         assert_eq!(facts_summary(&json!({"server": "OpenSSH_9.6"})), "server OpenSSH_9.6");
     }
 
+    fn nat() -> Actor {
+        Actor::web(1, "nat")
+    }
+
     #[test]
     fn tickets_are_single_use_and_scoped() {
         let s = JoinTickets::default();
-        let (token, t) = s.mint(1, None, false, "ssh").unwrap();
+        let (token, t) = s.mint(1, nat(), None, false, "ssh").unwrap();
         assert!(token.starts_with(TOKEN_PREFIX));
         assert_eq!(redact_tokens(&format!("/api/reverse/join/{token}")), "/api/reverse/join/tpj_…");
         assert_eq!(redact_tokens("/api/reverse/join/abc123"), "/api/reverse/join/abc123");
@@ -985,10 +1017,10 @@ mod tests {
         assert!(s.set_phase(&claimed.token_hash, Phase::Verified, None).is_none(), "no duplicate updates");
         assert!(!s.revoke(1, &t.id), "a used ticket is not revoked");
         for _ in 0..MAX_OPEN_PER_USER {
-            s.mint(3, None, false, "ssh").unwrap();
+            s.mint(3, nat(), None, false, "ssh").unwrap();
         }
-        assert!(s.mint(3, None, false, "ssh").is_none(), "per-user cap");
-        let (_, open) = s.mint(4, Some("x".into()), true, "websocket").unwrap();
+        assert!(s.mint(3, nat(), None, false, "ssh").is_none(), "per-user cap");
+        let (_, open) = s.mint(4, nat(), Some("x".into()), true, "websocket").unwrap();
         assert!(s.revoke(4, &open.id));
         assert!(s.by_id(4, &open.id).is_none());
     }
@@ -1000,9 +1032,9 @@ mod tests {
     #[test]
     fn a_newer_registration_ends_the_older_tickets_of_its_tunnel_and_a_result_is_final() {
         let s = JoinTickets::default();
-        let (a, _) = s.mint(1, None, false, "ssh").unwrap();
-        let (b, _) = s.mint(1, None, false, "ssh").unwrap();
-        let (c, _) = s.mint(1, None, false, "ssh").unwrap();
+        let (a, _) = s.mint(1, nat(), None, false, "ssh").unwrap();
+        let (b, _) = s.mint(1, nat(), None, false, "ssh").unwrap();
+        let (c, _) = s.mint(1, nat(), None, false, "ssh").unwrap();
         let ha = s.claim(&a).unwrap().token_hash;
         s.registered(&ha, reg(7));
         let hc = s.claim(&c).unwrap().token_hash;
@@ -1021,7 +1053,7 @@ mod tests {
     #[test]
     fn a_stored_ticket_comes_back_as_it_was_without_extra_time() {
         let s = JoinTickets::default();
-        let (token, _) = s.mint(1, None, false, "ssh").unwrap();
+        let (token, _) = s.mint(1, nat(), None, false, "ssh").unwrap();
         let claimed = s.claim(&token).unwrap();
         // 認領了、還沒有通道（註冊做到一半）：回到等待。/ Claimed with no tunnel yet (mid-registration): waiting again.
         // 失敗的註冊把認領時多給的時間收回。/ A failed registration takes the claim's extra time back.

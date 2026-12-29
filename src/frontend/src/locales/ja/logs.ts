@@ -103,6 +103,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.host_key_forgotten": "ホスト鍵を消去",
     "logs.event.service_key_migrated": "固有のサービスキーに移行",
     "logs.event.device_key_owner_disabled": "無効化されたアカウントのキーを削除",
+    "logs.event.device_keys": "デバイス上の鍵",
     "logs.verify.button": "完全性を検証",
     "logs.verify.title": "監査ログの完全性",
     "logs.verify.description": "監査ログの各行は直前の行のハッシュを持っているため、編集・削除・並べ替えをするとチェーンが切れます。",

@@ -4,9 +4,10 @@
 //! sync status, and lines removed from authorized_keys by hand (restorable for 7 days).
 
 use crate::util::TimeMath;
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
+use crate::device_keys::change::KeyTx;
 use crate::util::now_db;
 
 /// 清單的一列，連同金鑰本身與擁有者名稱。
@@ -159,35 +160,49 @@ pub async fn entries_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Ent
     sqlx::query_as(&format!("{ENTRY_SELECT} WHERE e.tunnel_id = ? ORDER BY e.id")).bind(tunnel_id).fetch_all(&db.read).await
 }
 
-pub async fn entries_for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<Entry>> {
-    sqlx::query_as(&format!("{ENTRY_SELECT} WHERE e.user_id = ? ORDER BY e.id")).bind(user_id).fetch_all(&db.read).await
+/// 哪些清單。/ Which lists.
+#[derive(Debug, Clone, Copy)]
+pub enum Of {
+    /// 這台裝置的，每個人的金鑰。/ This device's, with everybody's keys.
+    Device(i64),
+    /// 這個人的金鑰，在每台裝置上的。/ This person's keys, on every device.
+    Person(i64),
+    /// 這把金鑰，在每台裝置上的。/ This key, on every device.
+    Key(i64),
 }
 
-/// 經由金鑰群組來到這台裝置的列。/ Entries reaching this device through key group grants.
-pub async fn group_entries_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Entry>> {
-    sqlx::query_as(&format!("{GROUP_ENTRY_SELECT} AND g.tunnel_id = ? ORDER BY kg.id, m.user_key_id")).bind(tunnel_id).fetch_all(&db.read).await
+/// 讓金鑰出現在裝置上的全部來源：直接在清單上的 + 群組授予的（同一把金鑰可能有好幾列）。
+/// Everything that puts keys on devices: direct entries plus group grants (a key may appear more than once).
+pub async fn effective_entries(conn: &mut SqliteConnection, of: Of) -> sqlx::Result<Vec<Entry>> {
+    let (id, direct, through_groups) = match of {
+        Of::Device(id) => (id, "WHERE e.tunnel_id = ? ORDER BY e.id", "AND g.tunnel_id = ? ORDER BY kg.id, m.user_key_id, g.tunnel_group_id"),
+        Of::Person(id) => (id, "WHERE e.user_id = ? ORDER BY e.id", "AND kg.user_id = ? ORDER BY g.tunnel_id, kg.id, m.user_key_id, g.tunnel_group_id"),
+        Of::Key(id) => (id, "WHERE e.user_key_id = ? ORDER BY e.id", "AND m.user_key_id = ? ORDER BY g.tunnel_id, kg.id, g.tunnel_group_id"),
+    };
+    let mut entries: Vec<Entry> = sqlx::query_as(&format!("{ENTRY_SELECT} {direct}")).bind(id).fetch_all(&mut *conn).await?;
+    entries.extend(sqlx::query_as::<_, Entry>(&format!("{GROUP_ENTRY_SELECT} {through_groups}")).bind(id).fetch_all(conn).await?);
+    Ok(entries)
 }
 
-pub async fn group_entries_for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<Entry>> {
-    sqlx::query_as(&format!("{GROUP_ENTRY_SELECT} AND kg.user_id = ? ORDER BY g.tunnel_id, kg.id, m.user_key_id")).bind(user_id).fetch_all(&db.read).await
+/// 兩種來源從同一份快照讀：金鑰從群組改成直接加（或反過來）的那一刻，分兩次讀可能兩邊都讀不到。
+/// Both sources from one snapshot: read apart, a key going from a group to a direct entry (or back) could be missed by both.
+async fn effective_now(db: &Db, of: Of) -> sqlx::Result<Vec<Entry>> {
+    let mut tx = db.read.begin().await?;
+    let entries = effective_entries(&mut tx, of).await?;
+    tx.commit().await?;
+    Ok(entries)
 }
 
-/// 這台裝置「應該有」的全部來源：直接在清單上的 + 群組授予的（同一把金鑰可能有好幾列）。
-/// Everything that puts keys on this device: direct entries plus group grants (a key may appear more than once).
 pub async fn effective_entries_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Entry>> {
-    let mut v = entries_for_tunnel(db, tunnel_id).await?;
-    v.extend(group_entries_for_tunnel(db, tunnel_id).await?);
-    Ok(v)
+    effective_now(db, Of::Device(tunnel_id)).await
 }
 
 pub async fn effective_entries_for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<Entry>> {
-    let mut v = entries_for_user(db, user_id).await?;
-    v.extend(group_entries_for_user(db, user_id).await?);
-    Ok(v)
+    effective_now(db, Of::Person(user_id)).await
 }
 
 /// 加進清單；已存在回 false。`accounts` = 只裝到這些帳號（None = 全部）。/ Add to the list; false when it was already there.
-pub async fn add_entry(db: &Db, tunnel_id: i64, user_key_id: i64, user_id: i64, added_by_id: i64, accounts: Option<&[i64]>) -> sqlx::Result<bool> {
+pub async fn add_entry(tx: &mut KeyTx, tunnel_id: i64, user_key_id: i64, user_id: i64, added_by_id: i64, accounts: Option<&[i64]>) -> sqlx::Result<bool> {
     let r = sqlx::query("INSERT OR IGNORE INTO telepy_device_key (tunnel_id, user_key_id, user_id, added_by_id, created_at, accounts) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(tunnel_id)
         .bind(user_key_id)
@@ -195,14 +210,14 @@ pub async fn add_entry(db: &Db, tunnel_id: i64, user_key_id: i64, user_id: i64, 
         .bind(added_by_id)
         .bind(now_db())
         .bind(accounts.map(|a| serde_json::to_string(a).unwrap_or_default()))
-        .execute(&db.write)
+        .execute(tx.conn())
         .await?;
     Ok(r.rows_affected() > 0)
 }
 
 /// 一個人現有的每一把金鑰都加進新通道的清單，跟通道同一筆交易（之後新增的金鑰要自己勾）。/ Every key a person has now
 /// goes on a new tunnel's list, in the transaction that makes the tunnel (keys added later are theirs to tick).
-pub async fn add_keys_of(tx: &mut sqlx::SqliteConnection, tunnel_id: i64, user_id: i64) -> sqlx::Result<()> {
+pub async fn add_keys_of(tx: &mut SqliteConnection, tunnel_id: i64, user_id: i64) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO telepy_device_key (tunnel_id, user_key_id, user_id, added_by_id, created_at) SELECT ?, id, user_id, user_id, ? FROM authorized_keys_userauthorizedkeys WHERE user_id = ? ORDER BY id")
         .bind(tunnel_id)
         .bind(now_db())
@@ -214,26 +229,26 @@ pub async fn add_keys_of(tx: &mut sqlx::SqliteConnection, tunnel_id: i64, user_i
 
 /// 改這把金鑰只裝到哪些帳號（None = 全部）。回傳真的改了沒（沒這一列、或本來就是這樣 = false）。
 /// Change the chosen accounts (None = all); whether anything changed (not listed, or already so = false).
-pub async fn set_entry_accounts(db: &Db, tunnel_id: i64, user_key_id: i64, accounts: Option<&[i64]>) -> sqlx::Result<bool> {
+pub async fn set_entry_accounts(tx: &mut KeyTx, tunnel_id: i64, user_key_id: i64, accounts: Option<&[i64]>) -> sqlx::Result<bool> {
     let value = accounts.map(|a| serde_json::to_string(a).unwrap_or_default());
     let r = sqlx::query("UPDATE telepy_device_key SET accounts = ? WHERE tunnel_id = ? AND user_key_id = ? AND accounts IS NOT ?")
         .bind(&value)
         .bind(tunnel_id)
         .bind(user_key_id)
         .bind(&value)
-        .execute(&db.write)
+        .execute(tx.conn())
         .await?;
     Ok(r.rows_affected() > 0)
 }
 
-pub async fn delete_entry(db: &Db, tunnel_id: i64, user_key_id: i64) -> sqlx::Result<bool> {
-    let r = sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ? AND user_key_id = ?").bind(tunnel_id).bind(user_key_id).execute(&db.write).await?;
+pub async fn delete_entry(tx: &mut KeyTx, tunnel_id: i64, user_key_id: i64) -> sqlx::Result<bool> {
+    let r = sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ? AND user_key_id = ?").bind(tunnel_id).bind(user_key_id).execute(tx.conn()).await?;
     Ok(r.rows_affected() > 0)
 }
 
 /// 金鑰被刪除：從每台裝置的清單移除（已裝上的由同步移除）。
-pub async fn delete_entries_for_key(db: &Db, user_key_id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM telepy_device_key WHERE user_key_id = ?").bind(user_key_id).execute(&db.write).await?;
+pub async fn delete_entries_for_key(tx: &mut KeyTx, user_key_id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM telepy_device_key WHERE user_key_id = ?").bind(user_key_id).execute(tx.conn()).await?;
     Ok(())
 }
 
@@ -501,12 +516,20 @@ pub async fn removals_purge(db: &Db) -> sqlx::Result<u64> {
     Ok(sqlx::query("DELETE FROM telepy_device_key_removal WHERE removed_at < ?").bind(cutoff).execute(&db.write).await?.rows_affected())
 }
 
-/// 隧道被刪除：四張表都清掉。/ Tunnel deleted: drop its rows from all four tables.
+/// 通道要刪了，或已經不在了：Telepy 在那台裝置上做過什麼的紀錄都清掉。清單在通道還在的時候不動，它跟通道同一筆交易刪
+/// （[`super::tunnels::delete_and`]）：刪到一半停下來的通道才不會沒了清單。
+/// A tunnel about to be deleted, or gone already: what Telepy did on its device is forgotten. The list is left alone while the tunnel
+/// is still there and goes in the transaction that deletes it ([`super::tunnels::delete_and`]), so a tunnel whose delete stopped
+/// half way doesn't lose its list.
 pub async fn delete_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
     let mut tx = db.begin_write().await?;
-    for table in ["telepy_device_key", "telepy_device_key_installed", "telepy_device_key_sync", "telepy_device_key_removal", "telepy_device_key_stranded"] {
+    for table in ["telepy_device_key_installed", "telepy_device_key_sync", "telepy_device_key_removal", "telepy_device_key_stranded"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *tx).await?;
     }
+    sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ?1 AND NOT EXISTS (SELECT 1 FROM authorized_keys_reverseserverauthorizedkeys WHERE id = ?1)")
+        .bind(tunnel_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

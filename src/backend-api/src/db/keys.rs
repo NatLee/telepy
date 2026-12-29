@@ -1,8 +1,9 @@
 //! 使用者金鑰（UserAuthorizedKeys）與服務金鑰（ServiceAuthorizedKeys）。
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
+use crate::device_keys::change::KeyTx;
 use crate::util::now_db;
 
 #[derive(Debug, Clone, FromRow)]
@@ -121,7 +122,7 @@ pub async fn all_with_owner(db: &Db) -> sqlx::Result<Vec<(i64, String, String, i
         .await
 }
 
-pub async fn user_key_create(db: &Db, user_id: i64, name: &str, key: &str, description: Option<&str>, expires_at: Option<&str>) -> sqlx::Result<UserKey> {
+pub async fn user_key_create(conn: &mut SqliteConnection, user_id: i64, name: &str, key: &str, description: Option<&str>, expires_at: Option<&str>) -> sqlx::Result<UserKey> {
     let now = now_db();
     let id = sqlx::query(&format!("INSERT INTO {UK} (key, description, created_at, updated_at, user_id, host_friendly_name, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)"))
         .bind(key)
@@ -131,40 +132,38 @@ pub async fn user_key_create(db: &Db, user_id: i64, name: &str, key: &str, descr
         .bind(user_id)
         .bind(name)
         .bind(expires_at)
-        .execute(&db.write)
+        .execute(&mut *conn)
         .await?
         .last_insert_rowid();
-    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await
+    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(conn).await
 }
 
 pub async fn user_key_update(
-    db: &Db,
+    tx: &mut KeyTx,
     id: i64,
     name: Option<&str>,
     key: Option<&str>,
     description: Option<Option<&str>>,
     expires_at: Option<Option<&str>>,
 ) -> sqlx::Result<UserKey> {
-    let mut tx = db.begin_write().await?;
     if let Some(v) = name {
-        sqlx::query(&format!("UPDATE {UK} SET host_friendly_name = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {UK} SET host_friendly_name = ? WHERE id = ?")).bind(v).bind(id).execute(tx.conn()).await?;
     }
     if let Some(v) = key {
-        sqlx::query(&format!("UPDATE {UK} SET key = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {UK} SET key = ? WHERE id = ?")).bind(v).bind(id).execute(tx.conn()).await?;
     }
     if let Some(v) = description {
-        sqlx::query(&format!("UPDATE {UK} SET description = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {UK} SET description = ? WHERE id = ?")).bind(v).bind(id).execute(tx.conn()).await?;
     }
     if let Some(v) = expires_at {
-        sqlx::query(&format!("UPDATE {UK} SET expires_at = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE {UK} SET expires_at = ? WHERE id = ?")).bind(v).bind(id).execute(tx.conn()).await?;
     }
-    sqlx::query(&format!("UPDATE {UK} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await
+    sqlx::query(&format!("UPDATE {UK} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(tx.conn()).await?;
+    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(tx.conn()).await
 }
 
 /// 刪掉；回傳是不是這一次刪的。/ Delete; returns whether this call did it.
-pub async fn user_key_delete(db: &Db, id: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query(&format!("DELETE FROM {UK} WHERE id = ?")).bind(id).execute(&db.write).await?.rows_affected() > 0)
+pub async fn user_key_delete(tx: &mut KeyTx, id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query(&format!("DELETE FROM {UK} WHERE id = ?")).bind(id).execute(tx.conn()).await?.rows_affected() > 0)
 }
 

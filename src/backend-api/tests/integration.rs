@@ -57,6 +57,7 @@ mod join_api;
 mod join_script;
 mod key_expiry;
 mod key_identified;
+mod key_log;
 mod lan_api;
 mod lan_files;
 mod lan_paths;

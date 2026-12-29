@@ -9,10 +9,11 @@
 //!
 //! 可見範圍（`?scope=`）：`mine`（預設，管理員也一樣）= 自己擁有或被分享的隧道的事件，指定別人的 tunnel_id 回 404
 //! （管理員指定任何一條都可以）；`all` 只給管理員 = 全部，含 listening / 群組 / token 這類沒有隧道的事件
-//! （`tunnel_id=none` 只看這些）。
+//! （`tunnel_id=none` 只看這些）。說到別人金鑰的（`kinds::MANAGERS_ONLY`）只給管理那條隧道的人（主人、ADMIN、管理員）。
 //! Scope (`?scope=`): `mine` (default, admins too) = events of tunnels you own or that are shared with you, another
 //! tunnel is a 404 (admins may name any); `all`, admins only = everything, including tunnel-less events such as
-//! listening / groups / tokens (`tunnel_id=none` = only those).
+//! listening / groups / tokens (`tunnel_id=none` = only those). What is said about other people's keys
+//! (`kinds::MANAGERS_ONLY`) is only for who manages that tunnel (its owner, an ADMIN, an administrator).
 
 use std::collections::HashMap;
 
@@ -25,6 +26,8 @@ use super::ViewScope;
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
+use crate::gateway::kinds::managers_only;
+use crate::permissions::{self, Permission};
 use crate::state::AppState;
 use crate::util::db_to_iso;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -92,7 +95,8 @@ pub struct GatewayEvent {
 /// 使用者看得到哪些隧道的事件。/ Which tunnels' events a user may see.
 enum Scope {
     All,
-    Tunnels(Vec<i64>),
+    /// `managed`：其中他管理的（主人、ADMIN）。/ `managed`: those of them this person manages (its owner, an ADMIN).
+    Tunnels { seen: Vec<i64>, managed: Vec<i64> },
 }
 
 /// `?tunnel_id=`：一條隧道、`none` = 沒有隧道的站台事件（listening、群組、token…），或不限。
@@ -120,29 +124,38 @@ async fn scope_for(state: &AppState, user: &User, wanted: ViewScope, filter: Tun
     if wanted == ViewScope::All || (user.is_superuser && matches!(filter, TunnelFilter::One(_))) {
         return Ok(Scope::All);
     }
-    Ok(Scope::Tunnels(db::tunnels::visible_to(&state.db, user.id).await?.into_iter().map(|t| t.id).collect()))
+    let (levels, _) = db::sharing::permission_context(&state.db, user.id).await?;
+    let tunnels = db::tunnels::visible_to(&state.db, user.id).await?;
+    let manages = |t: &&db::tunnels::Tunnel| permissions::effective(user.id, t.user_id, levels.get(&t.id).map(String::as_str)).is_some_and(|e| e.satisfies(Permission::Admin));
+    Ok(Scope::Tunnels { managed: tunnels.iter().filter(manages).map(|t| t.id).collect(), seen: tunnels.iter().map(|t| t.id).collect() })
+}
+
+/// 這幾個編號，寫成 SQL 的 `IN (…)` 裡面那樣（空的也可以）。/ These ids, as written inside an SQL `IN (…)` (none is fine too).
+fn ids(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
 }
 
 async fn recent_events(state: &AppState, limit: i64, filter: TunnelFilter, scope: &Scope) -> ApiResult<Vec<GatewayEvent>> {
     let limit = limit.clamp(1, 5000);
-    // 只有整數進 SQL（tunnel id），不會有注入問題。/ Only integers reach the SQL text.
+    // 進 SQL 的只有整數（tunnel id）和寫死的種類，不會有注入問題。/ Only integers and the fixed kinds reach the SQL text.
+    let theirs = |managed: &[i64]| format!("(e.event NOT IN ({}) OR e.tunnel_id IN ({}))", managers_only(), ids(managed));
     let filter = match (filter, scope) {
         (TunnelFilter::One(t), Scope::All) => format!("WHERE e.tunnel_id = {t}"),
-        (TunnelFilter::One(t), Scope::Tunnels(ids)) => {
-            if !ids.contains(&t) {
+        (TunnelFilter::One(t), Scope::Tunnels { seen, managed }) => {
+            if !seen.contains(&t) {
                 return Err(ApiError::not_found("Reverse server keys not found"));
             }
-            format!("WHERE e.tunnel_id = {t}")
+            format!("WHERE e.tunnel_id = {t} AND {}", theirs(managed))
         }
         (TunnelFilter::Site, Scope::All) => "WHERE e.tunnel_id IS NULL".to_string(),
         // 站台事件只在 `all` 裡。/ Site events only exist in `all`.
-        (TunnelFilter::Site, Scope::Tunnels(_)) => return Ok(Vec::new()),
+        (TunnelFilter::Site, Scope::Tunnels { .. }) => return Ok(Vec::new()),
         (TunnelFilter::Any, Scope::All) => String::new(),
-        (TunnelFilter::Any, Scope::Tunnels(ids)) => {
-            if ids.is_empty() {
+        (TunnelFilter::Any, Scope::Tunnels { seen, managed }) => {
+            if seen.is_empty() {
                 return Ok(Vec::new());
             }
-            format!("WHERE e.tunnel_id IN ({})", ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
+            format!("WHERE e.tunnel_id IN ({}) AND {}", ids(seen), theirs(managed))
         }
     };
     let rows: Vec<GatewayEvent> = sqlx::query_as(&format!(
@@ -169,7 +182,7 @@ fn render_line(e: &GatewayEvent, tz: i32) -> String {
     format!("{ts}  {}", crate::util::one_line(&e.message))
 }
 
-#[utoipa::path(get, path = "/api/log/ssh", tag = "Logs", security(("bearer" = [])), params(("scope" = Option<String>, Query, description = "mine (default: tunnels you own or that are shared with you) or all (admins only)")), responses((status = 200, description = "Last 500 gateway events in the scope rendered as sshd-style lines, as one JSON string", body = String), (status = 403, description = "scope=all from a non-admin (code admin_only)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(get, path = "/api/log/ssh", tag = "Logs", security(("bearer" = [])), params(("scope" = Option<String>, Query, description = "mine (default: tunnels you own or that are shared with you; what is said about other people's keys only for tunnels you manage) or all (admins only)")), responses((status = 200, description = "Last 500 gateway events in the scope rendered as sshd-style lines, as one JSON string", body = String), (status = 403, description = "scope=all from a non-admin (code admin_only)", body = super::schemas::ErrorBody)))]
 async fn ssh_logs(State(state): State<AppState>, AuthUser(user): AuthUser, Query(q): Query<HashMap<String, String>>) -> ApiResult<Json<Value>> {
     let wanted = ViewScope::parse(q.get("scope").map(String::as_str), user.is_superuser)?;
     let scope = scope_for(&state, &user, wanted, TunnelFilter::Any).await?;
@@ -183,7 +196,7 @@ async fn ssh_logs(State(state): State<AppState>, AuthUser(user): AuthUser, Query
 #[utoipa::path(get, path = "/api/log/ssh/events", tag = "Logs", security(("bearer" = [])), params(
     ("limit" = Option<i64>, Query, description = "Default 200, max 5000"),
     ("tunnel_id" = Option<String>, Query, description = "Only events of this tunnel (must be visible to you; admins may name any tunnel), or `none` = the tunnel-less site events (scope=all only)"),
-    ("scope" = Option<String>, Query, description = "mine (default, also for admins: tunnels you own or that are shared with you) or all (admins only: every event, tunnel-less ones included)"),
+    ("scope" = Option<String>, Query, description = "mine (default, also for admins: tunnels you own or that are shared with you; `device_keys` events, about other people's keys, only for tunnels you manage) or all (admins only: every event, tunnel-less ones included)"),
 ), responses((status = 200, description = "Oldest first", body = Vec<super::schemas::GatewayEvent>), (status = 403, description = "scope=all from a non-admin (code admin_only)", body = super::schemas::ErrorBody), (status = 404, description = "tunnel_id is not a tunnel you can see", body = super::schemas::ErrorBody)))]
 async fn ssh_events(State(state): State<AppState>, AuthUser(user): AuthUser, Query(q): Query<HashMap<String, String>>) -> ApiResult<Json<Value>> {
     let limit = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(200);

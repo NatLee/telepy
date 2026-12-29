@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -258,18 +258,24 @@ pub async fn set_require_step_up(db: &Db, id: i64, required: bool) -> sqlx::Resu
 /// `api::tunnels::make`).
 pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
     let c = Creation { user_id: new.user_id, name: new.host_friendly_name.into(), key: new.key.into(), port: new.reverse_port, description: new.description.map(Into::into), own_keys: false, joined: None };
-    create_and(db, async { sqlx::Result::Ok(c) }, |_| ()).await.map(|(t, ())| t)
+    create_and(db, async { sqlx::Result::Ok(c) }, async |_, _| Ok(()), |_| ()).await.map(|(t, (), ())| t)
 }
 
-/// 建一條通道，連同它的金鑰名單與登入帳號，一筆交易。唯一的寫入連線從頭到尾在手上：`decide` 拿到它之後才跑，這時讀到的（名稱、port、金鑰
-/// 有沒有人用，代碼還在不在）到提交為止都不會變；`published` 在提交之後、放手之前叫（把這個 port 的新主人發布出去，
-/// `crate::ports`），所以發布的順序就是提交的順序。`decide` 只能讀（`db.read`），寫會等自己。
+/// 建一條通道，連同它的金鑰清單與登入帳號，一筆交易。唯一的寫入連線從頭到尾在手上：`decide` 拿到它之後才跑，這時讀到的（名稱、port、金鑰
+/// 有沒有人用，代碼還在不在）到提交為止都不會變；`tell` 在提交之前、同一個交易裡叫（把這件事寫進日誌），它不行就什麼都沒建；`published`
+/// 在提交之後、放手之前叫（把這個 port 的新主人發布出去，`crate::ports`），所以發布的順序就是提交的順序。`decide` 只能讀（`db.read`），寫會等自己。
 /// Make a tunnel together with its key list and login account, in one transaction. The one writer connection is held throughout: `decide`
 /// runs once it is, so what it reads (whether the name, port and key are free, whether a token still stands) holds until
-/// the commit; `published` is called once committed and before it is let go (it publishes the port's new owner,
+/// the commit; `tell` is called before the commit, in the same transaction (it writes this into the log), and when it can't nothing is made;
+/// `published` is called once committed and before it is let go (it publishes the port's new owner,
 /// `crate::ports`), so the order of publishing is the order of committing. `decide` may only read (`db.read`): a write
 /// would wait for itself.
-pub async fn create_and<P, E: From<sqlx::Error>>(db: &Db, decide: impl Future<Output = Result<Creation, E>>, published: impl FnOnce(&Tunnel) -> P) -> Result<(Tunnel, P), E> {
+pub async fn create_and<L, P, E: From<sqlx::Error>>(
+    db: &Db,
+    decide: impl Future<Output = Result<Creation, E>>,
+    tell: impl AsyncFnOnce(&mut SqliteConnection, &Tunnel) -> sqlx::Result<L>,
+    published: impl FnOnce(&Tunnel) -> P,
+) -> Result<(Tunnel, L, P), E> {
     let mut writer = db.write.acquire().await?;
     let mut tx = super::pool::begin_write_on(&mut writer).await?;
     let new = decide.await?;
@@ -293,9 +299,10 @@ pub async fn create_and<P, E: From<sqlx::Error>>(db: &Db, decide: impl Future<Ou
         sqlx::query(&format!("UPDATE {T} SET default_username_id = ?, way_in = ? WHERE id = ?")).bind(login).bind(joined.way_in).bind(id).execute(&mut *tx).await?;
     }
     let t: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
+    let told = tell(&mut tx, &t).await?;
     tx.commit().await?;
     let p = published(&t);
-    Ok((t, p))
+    Ok((t, told, p))
 }
 
 pub struct TunnelPatch<'a> {
@@ -401,7 +408,9 @@ pub(crate) async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> 
     sqlx::query("DELETE FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_tunnel_pin WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_notify_tunnel_mute WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
-    // 每個人的分組與金鑰群組對它的授予。/ Everyone's grouping of it and key group grants to it.
+    // 它的金鑰清單：直接加的、每個人的分組、金鑰群組對它的授予。/ Its key list: the direct entries, everyone's grouping of it and
+    // the key groups given to it.
+    sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_tunnel_group_member WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_grant WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_tunnel_session WHERE tunnel_id = ?").bind(id).execute(&mut *tx).await?;
@@ -490,9 +499,13 @@ async fn insert_username(writer: impl sqlx::SqliteExecutor<'_>, user_id: i64, tu
     Ok(r.last_insert_rowid())
 }
 
-/// 某隧道最近的 gateway 事件 (at, event, message)，新到舊。/ Latest gateway events of a tunnel, newest first.
+/// 某隧道最近的 gateway 事件 (at, event, message)，新到舊，給 MCP 工具用。說到別人金鑰的不在裡面，不管是誰在問：token 讀不到面板上的
+/// 清單，也就不從這裡讀到。
+/// Latest gateway events of a tunnel, newest first, for the MCP tools. Without what is said about other people's keys, whoever asks: a
+/// token can't read the list on the panel, so it doesn't read about it here either.
 pub async fn recent_gateway_events(db: &Db, tunnel_id: i64, limit: i64) -> sqlx::Result<Vec<(String, String, String)>> {
-    sqlx::query_as("SELECT at, event, message FROM telepy_gateway_event WHERE tunnel_id = ? ORDER BY id DESC LIMIT ?")
+    let not_these = crate::gateway::kinds::managers_only();
+    sqlx::query_as(&format!("SELECT at, event, message FROM telepy_gateway_event WHERE tunnel_id = ? AND event NOT IN ({not_these}) ORDER BY id DESC LIMIT ?"))
         .bind(tunnel_id)
         .bind(limit)
         .fetch_all(&db.read)

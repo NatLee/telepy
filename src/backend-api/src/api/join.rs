@@ -19,9 +19,10 @@ use serde_json::{json, Value};
 
 use super::reverse_keys::KeyProblem;
 use super::{notify, AppJson};
+use crate::access_change::{Actor, Doer};
 use crate::auth::AuthUser;
 use crate::auth::extractor::Delegated;
-use crate::db;
+use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::join::{self, Phase, Registration, TakeError, Ticket};
 use crate::monitor::find_free_port;
@@ -257,7 +258,7 @@ pub(super) fn notify_owner(state: &AppState, t: &Ticket) {
 }
 
 #[utoipa::path(post, path = "/api/reverse/join", tag = "Device join", security(("bearer" = [])), request_body = super::schemas::JoinRequest, responses((status = 201, body = super::schemas::JoinTicketCreated), (status = 400, body = Object), (status = 429, description = "Too many open join commands", body = super::schemas::JoinError)))]
-async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_ticket(State(state): State<AppState>, Doer(user, by): Doer, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = json_str(&body, "name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if let Some(n) = &name {
         // 與建立通道同一個問題：規則，再來是管理員的名單。/ The same question as creating a tunnel: the rule, then
@@ -272,7 +273,7 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let mine = super::device_keys::key_list_choice(&body)?;
     let transport = parse_device_transport(json_str(&body, "transport"))?;
     let new_only = body.get("new_only").and_then(Value::as_bool).unwrap_or(false);
-    let minted = if new_only { state.join.mint_new_only(user.id, name, mine, transport) } else { state.join.mint(user.id, name, mine, transport) };
+    let minted = if new_only { state.join.mint_new_only(user.id, by, name, mine, transport) } else { state.join.mint(user.id, by, name, mine, transport) };
     let (token, t) = minted
         .ok_or_else(|| join_error(StatusCode::TOO_MANY_REQUESTS, "too_many_join_tokens", "Too many open join commands; use or cancel one first."))?;
     let base = base_url(&state, &headers);
@@ -779,7 +780,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             // was asked about).
             let base = proposed_name.clone();
             let description = if hostname.is_empty() { format!("Joined with one command ({os})") } else { format!("Joined from {hostname} ({os})") };
-            let created = create_tunnel(state, user.id, base, key.clone(), description, t.key_list_mine, db::tunnels::Joined { username: username.clone(), way_in: settings.way_in.clone() }).await?;
+            let created = create_tunnel(state, t, &user, base, key.clone(), description, db::tunnels::Joined { username: username.clone(), way_in: settings.way_in.clone() }).await?;
             if let Some(f) = &facts {
                 let _ = db::device_install::record_join_facts(&state.db, created.id, &f.to_string()).await;
             }
@@ -914,9 +915,12 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, operation: &Operati
     Ok(join::kv_lines(&lines))
 }
 
-/// 建新隧道：名稱撞到就加 `-2`…，反向 port 挑沒人用的。/ Create with the first free name and a free port.
-async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String, description: String, own_keys: bool, joined: db::tunnels::Joined) -> DeviceResult<db::tunnels::Tunnel> {
-    let read = state.clone();
+/// 建新隧道：名稱撞到就加 `-2`…，反向 port 挑沒人用的。做這件事的是下那行指令的人（[`Ticket::by`]；沒有記的就是主人）。
+/// Create with the first free name and a free port. Who does it is who made the command ([`Ticket::by`]; the owner when that
+/// wasn't kept).
+async fn create_tunnel(state: &AppState, t: &Ticket, user: &User, base: String, key: String, description: String, joined: db::tunnels::Joined) -> DeviceResult<db::tunnels::Tunnel> {
+    let by = t.by.clone().unwrap_or_else(|| Actor::web(user.id, &user.username));
+    let (read, user_id, own_keys) = (state.clone(), user.id, t.key_list_mine);
     let decide = async move {
         // 撞名時加的 `-2`、`-3` 也是新名稱：規則或名單不收的跳過（`office` 被用掉、名單有 `office-2` 時用 `office-3`）。
         // The `-2`, `-3` put on a taken name are new names too: one the rule or the list refuses is passed over
@@ -943,7 +947,7 @@ async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String
         let port = find_free_port(&read.status.used_ports(&read.db).await?).map_err(|e| ApiError::error(StatusCode::SERVICE_UNAVAILABLE, e))?;
         Ok(db::tunnels::Creation { user_id, name, key, port, description: Some(description), own_keys, joined: Some(joined) })
     };
-    super::tunnels::make(state, decide, || ()).await.map_err(|e| match e.body.get("error").and_then(Value::as_str) {
+    super::tunnels::make(state, by, decide, || ()).await.map_err(|e| match e.body.get("error").and_then(Value::as_str) {
         Some(msg) if e.status != StatusCode::INTERNAL_SERVER_ERROR => (e.status, msg.to_string()),
         _ => internal(&e.body),
     })

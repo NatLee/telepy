@@ -315,9 +315,13 @@ pub fn listed(names: &[String], shown: usize) -> String {
 /// A run of names for the log when every one matters (who came to a role, who left it): all of them, and only a really long one ends in "and N more".
 /// Two such runs and the words around them fit into a line (4000 characters at most, `event_log`), so what comes after them is never cut off.
 pub fn listed_whole(names: &[String]) -> String {
-    const AT_MOST: usize = 1500;
+    listed_within(names, 1500)
+}
+
+/// 同 [`listed_whole`]，最多 `chars` 個字：一行裡有三串以上的人用。/ As [`listed_whole`], in at most `chars` characters: for a line with three runs or more.
+pub fn listed_within(names: &[String], chars: usize) -> String {
     const COMMA: usize = 2;
-    let mut left = AT_MOST.saturating_add(COMMA);
+    let mut left = chars.saturating_add(COMMA);
     let fits = names.iter().take_while(|name| {
         let after = left.checked_sub(name.chars().count().saturating_add(COMMA));
         left = after.unwrap_or(0);
@@ -488,7 +492,7 @@ fn origin(text: &str) -> Option<String> {
 /// Every http(s) address in a text goes no further than its host, as in [`origin_only`]. For failures: they copy the whole address that was asked,
 /// with a mirror's path or the signature a redirect carried. One that can't be read isn't copied out either.
 pub fn origins_only(text: &str) -> String {
-    static ADDRESS: LazyLock<regex::Regex> = LazyLock::new(|| static_regex(r"(?i)\bhttps?://\S+"));
+    static ADDRESS: LazyLock<regex::Regex> = LazyLock::new(|| static_regex(r"(?i)https?://\S+"));
     let shown = |found: &regex::Captures<'_>| {
         let all = found.get(0).map_or("", |m| m.as_str());
         // 句子自己的標點不算網址的。/ The sentence's own punctuation isn't part of the address.
@@ -748,6 +752,9 @@ mod tests {
             ("cannot read http://[::1]:9: timed out", "cannot read http://[::1]:9: timed out"),
             // 看不懂的也不照抄。/ One that can't be read isn't copied out either.
             ("GET https://:9/s3cret failed", "GET https://… failed"),
+            // 前面沒有空格也認得：中文、底線、別的字母。/ Known without a space before it too: after Chinese, an underscore, another letter.
+            ("詳見https://ci.example.org/job/7?token=abc", "詳見https://ci.example.org/…"),
+            ("ci_https://ci.example.org/job/7 xhttps://ci.example.org/8", "ci_https://ci.example.org/… xhttps://ci.example.org/…"),
             ("no address in here", "no address in here"),
         ] {
             assert_eq!(origins_only(text), shown, "{text}");

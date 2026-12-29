@@ -134,7 +134,7 @@ async fn a_key_that_differs_only_in_letter_case_is_another_key() {
     let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: u.id, host_friendly_name: "box", key: &format!("{device} root@box"), reverse_port: 40001, description: None })
         .await
         .unwrap();
-    db::keys::user_key_create(db, u.id, "laptop", &format!("{personal} alice@laptop"), None, None).await.unwrap();
+    db::keys::user_key_create(&mut *db.write.acquire().await.unwrap(), u.id, "laptop", &format!("{personal} alice@laptop"), None, None).await.unwrap();
     db::tunnel_keys::insert(db, t.id, &format!("{service} telepy-tunnel-{}", t.id), "sealed", "SHA256:x").await.unwrap();
 
     // 原樣：認得（有沒有註解都一樣）。/ As registered: found, comment or not.

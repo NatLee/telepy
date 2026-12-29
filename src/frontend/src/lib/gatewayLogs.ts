@@ -151,6 +151,7 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     host_key_sent: { key: "logs.event.host_key_sent", tone: "outline", category: "change" },
     service_key_migrated: { key: "logs.event.service_key_migrated", tone: "success", category: "change" },
     device_key_owner_disabled: { key: "logs.event.device_key_owner_disabled", tone: "warning", category: "change" },
+    device_keys: { key: "logs.event.device_keys", tone: "outline", category: "change" },
     host_key_accepted: { key: "logs.event.host_key_accepted", tone: "warning", category: "change" },
     host_key_forgotten: { key: "logs.event.host_key_forgotten", tone: "secondary", category: "change" },
     device_key_changed: { key: "logs.event.device_key_changed", tone: "warning", category: "change" },

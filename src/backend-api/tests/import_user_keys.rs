@@ -112,20 +112,25 @@ async fn imports_keys_like_the_api() {
     assert!(!import_keys::failed(&again));
     assert_eq!(count().await, 2);
 
-    // --- 站台到期上限跟 API 一樣套用。/ The site's key lifetime limit applies as in the API.
-    let r = app.post("/api/site/settings", Some(&admin), json!({"user_key_max_days": 30})).await;
+    // --- 站台到期上限跟 API 一樣套用；匯入到一半才設的，對剩下的也算。
+    // The site's key lifetime limit applies as in the API; one set while the import runs counts for what is left.
+    let r = app.post("/api/site/settings", Some(&admin), json!({"user_key_max_days": 0})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let k3 = KEY_B;
+    let meanwhile = "CREATE TRIGGER meanwhile AFTER INSERT ON authorized_keys_userauthorizedkeys BEGIN UPDATE site_settings_sitesettings SET user_key_max_days = 30; END";
+    sqlx::query(meanwhile).execute(&db.write).await.unwrap();
+    let (k3, k4) = (KEY_B, common::device_key("before"));
     let items = import_keys::parse_items(&format!(
-        r#"[{{"username": "alice", "name": "too-long", "key": "{k3}", "expires_at": "2099-12-31"}},
+        r#"[{{"username": "alice", "name": "unlimited", "key": "{k4}"}},
+            {{"username": "alice", "name": "too-long", "key": "{k3}", "expires_at": "2099-12-31"}},
             {{"username": "alice", "name": "limited", "key": "{k3}"}}]"#
     ))
     .unwrap();
     let lines = import_keys::run(&app.state, &items, false).await.unwrap();
-    assert!(skipped(&lines[0].outcome, "expires_at:"), "{:?}", lines[0].outcome);
-    assert_eq!(lines[1].outcome, Outcome::Added);
-    let limited = db::keys::user_keys(db, alice.id).await.unwrap().into_iter().find(|k| k.host_friendly_name == "limited").unwrap();
-    assert!(limited.expires_at.is_some(), "defaulted to the site limit");
+    assert_eq!((&lines[0].outcome, &lines[2].outcome), (&Outcome::Added, &Outcome::Added));
+    assert!(skipped(&lines[1].outcome, "expires_at:"), "{:?}", lines[1].outcome);
+    let keys = db::keys::user_keys(db, alice.id).await.unwrap();
+    let ends = |name: &str| keys.iter().find(|k| k.host_friendly_name == name).unwrap().expires_at.is_some();
+    assert_eq!((ends("unlimited"), ends("limited")), (false, true), "defaulted to the site limit, once there was one");
 }
 
 /// 真的 binary：報告格式與結束碼。/ The real binary: report format and exit code.
