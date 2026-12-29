@@ -164,6 +164,14 @@ pub enum V6 {
     Around,
 }
 
+/// 這個位址出得了它自己那條線嗎。link-local（`fe80::/10`）出不去：路由器不轉送它，所以只有它的電腦等於沒有 IPv6 可以出去，就算
+/// 路由表裡有一條預設路由。
+/// Whether an address can leave its own link. A link-local one (`fe80::/10`) can't: no router forwards it, so a computer with
+/// nothing else has no way out over IPv6, whatever default route its table holds.
+pub fn v6_leaves(ip: Ipv6Addr) -> bool {
+    !(ip.is_unspecified() || ip.is_loopback() || ip.segments()[0] & 0xffc0 == 0xfe80)
+}
+
 /// `routed` = 兩條路由都加上了；`source` = 之後連 IPv6 網際網路會用的位址。/ `routed` = both routes are in; `source` = the address the IPv6 internet would be reached from afterwards.
 pub fn v6_outcome(routed: bool, source: Option<Ipv6Addr>) -> V6 {
     match source {

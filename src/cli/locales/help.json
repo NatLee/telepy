@@ -1710,5 +1710,9 @@
   "Only the device's own networks Telepy knows; everything else, websites too, stays on your own network": {
     "ja": "Telepy が知っているデバイス自身のネットワークだけ。それ以外はウェブサイトも含めて自分のネットワークのままです",
     "zh-TW": "只走 Telepy 知道的、裝置自己的網段；其他的都走你自己的網路，網站也是"
+  },
+  "With everything going through the device, leave IPv6 on your own network: sites that support IPv6 see this computer's own address (without it, a computer whose IPv6 can't be taken into the VPN doesn't start one)": {
+    "zh-TW": "全部流量都經過裝置時，讓 IPv6 留在你自己的網路：支援 IPv6 的網站看到的是這台電腦自己的位址（不加的話，IPv6 收不進 VPN 的電腦不會啟動 VPN）",
+    "ja": "すべての通信をデバイス経由にするとき、IPv6 は自分のネットワークに残します：IPv6 に対応するサイトには、このコンピューター自身のアドレスが見えます（付けない場合、IPv6 を VPN に入れられないコンピューターでは VPN を開始しません）"
   }
 }

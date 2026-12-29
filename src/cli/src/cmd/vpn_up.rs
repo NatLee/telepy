@@ -23,6 +23,8 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
     }
     if plan.block_v6 {
         ui::tell_out(color::PLAIN, ts!("  This computer's own networks stay local. IPv6 is refused while it runs."));
+    } else if everything {
+        ui::tell_out(color::PLAIN, ts!("  This computer's own networks stay local. IPv6 stays on your own network (--keep-ipv6): sites that support IPv6 see this computer's own address."));
     }
     if !plan.bypass.is_empty() {
         ui::tell_out(color::PLAIN, &tr!("  Kept on your own network: {} (the Telepy server; the VPN's own connection)", plan.bypass.join(ts!(", "))));
@@ -89,7 +91,11 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
     source.end();
     if failed == 0 {
         // 開始的指令跟這次檢查的範圍一樣（自己指定的網段要寫回去）。/ The start command covers what was just checked (named networks included).
-        let scope = if everything { " --all".to_string() } else { plan.nets.iter().map(|n| format!(" {}", if n.prefix == 32 { n.addr.to_string() } else { n.to_string() })).collect::<String>() };
+        let scope = if everything {
+            " --all".to_string()
+        } else { plan.nets.iter().map(|n| format!(" {}", if n.prefix == 32 { n.addr.to_string() } else { n.to_string() })).collect::<String>() };
+        // 不收 IPv6 是這個人說的，開始的指令也要帶著。/ Leaving IPv6 alone is what this person said, and the start command says it too.
+        let scope = if everything && !plan.block_v6 { format!("{scope} --keep-ipv6") } else { scope };
         ui::tell_out(color::PLAIN, &tr!("The path works. Start it: telepy vpn {target}{scope}"));
     } else if failed == tries.len() {
         ui::tell_out(color::PLAIN, ts!("Nothing was reached. If the device's sshd forbids forwarding (AllowTcpForwarding) nothing can go through it; otherwise those hosts may be off or on another network."));
@@ -297,6 +303,9 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
                 wintun,
                 stop: None,
             })
+            // 引擎說的是英文（服務與舊版都認得的那一種）：在同一個程序裡也照樣翻給這個人。
+            // The engine speaks English (what a service and an older version know): said in this person's language here too.
+            .map_err(|e| lang::wire::wire(&format!("{e:#}")).map_or(e, |said| anyhow!(said)))
             .map(|_| 0)
         }
         Some(how) => {

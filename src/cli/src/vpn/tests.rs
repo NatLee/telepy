@@ -467,6 +467,15 @@ fn ipv6_is_told_as_it_turned_out() {
     for (routed, source, want) in [(true, Some(TUN_V6), V6::Refused), (true, own, V6::Refused), (true, None, V6::Refused), (false, Some(TUN_V6), V6::Refused), (false, None, V6::Absent), (false, own, V6::Around)] {
         assert_eq!(v6_outcome(routed, source), want, "{routed} {source:?}");
     }
+    // 出不了自己那條線的位址不算有路出去。/ An address that can't leave its own link is no way out.
+    for (ip, leaves) in [("2001:db8::5", true), ("fd77:7465:6c65::2", true), ("fe80::1", false), ("febf::1", false), ("::1", false), ("::", false)] {
+        assert_eq!(v6_leaves(ip.parse().unwrap()), leaves, "{ip}");
+    }
+    // 舊版服務在收不進來時照樣起來，只說這一句：這一邊認得它，把 VPN 停下來（`vpn_link::drive`）。
+    // An older service comes up all the same when it can't take IPv6 in, and says only this: this side knows the line and stops the VPN (`vpn_link::drive`).
+    for (line, older) in [(up_line("IPv6", "could not be taken into the VPN (x): sites that support IPv6 may still see this computer's own address"), true), (up_line("IPv6", "refused while it runs, so nothing leaves around the VPN"), false), (up_line("kept", "could not be taken into the VPN"), false)] {
+        assert_eq!(v6_went_around(&line), older, "{line}");
+    }
 }
 
 #[test]

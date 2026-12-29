@@ -47,6 +47,10 @@
     "ja": "IPv6",
     "zh-TW": "IPv6"
   },
+  "IPv6 could not be taken into the VPN ({why}), and this computer has a way out over IPv6: sites that support IPv6 would see its own address, so the VPN was not started. To start it with IPv6 left on your own network, add --keep-ipv6.": {
+    "ja": "IPv6 を VPN に入れられず（{why}）、このコンピューターには IPv6 で外へ出る経路があります。IPv6 に対応するサイトにはこのコンピューター自身のアドレスが見えてしまうため、VPN は開始しませんでした。IPv6 を自分のネットワークに残したまま開始するには --keep-ipv6 を付けてください。",
+    "zh-TW": "IPv6 沒辦法收進 VPN（{why}），而這台電腦有 IPv6 可以出去：支援 IPv6 的網站會看到這台電腦自己的位址，所以 VPN 沒有啟動。要讓 IPv6 留在你自己的網路、照樣啟動，請加上 --keep-ipv6。"
+  },
   "It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.": {
     "ja": "このコンピューター自身のネットワークにあるので、そのままにします。以後、そこへの問い合わせは VPN を通りません。",
     "zh-TW": "它在這台電腦自己的網路上，所以留在那裡：之後查名稱問它時不再經過 VPN。"
@@ -386,6 +390,10 @@
   "starting the service": {
     "ja": "サービスの起動",
     "zh-TW": "啟動服務"
+  },
+  "stays on your own network (--keep-ipv6): sites that support IPv6 see this computer's own address": {
+    "ja": "自分のネットワークのままです（--keep-ipv6）：IPv6 に対応するサイトには、このコンピューター自身のアドレスが見えます",
+    "zh-TW": "留在你自己的網路（--keep-ipv6）：支援 IPv6 的網站看到的是這台電腦自己的位址"
   },
   "the SOCKS reply was cut short": {
     "ja": "SOCKS の応答が途中で切れました",
