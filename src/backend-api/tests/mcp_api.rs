@@ -681,6 +681,7 @@ async fn command_rules_block_and_hold_agent_commands() {
         json!({"action": "block", "pattern": "rm", "note": "Nothing gets deleted here"}),
         json!({"action": "approve", "pattern": "touch"}),
         json!({"action": "block", "pattern": "cat", "via": "terminal"}),
+        json!({"action": "block", "kind": "regex", "pattern": "^mkfs|`"}),
     ] {
         let r = app.post(&rules, Some(&s.web), body).await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
@@ -696,6 +697,7 @@ async fn command_rules_block_and_hold_agent_commands() {
     let msg = v.as_str().unwrap();
     assert!(msg.contains("`rm`") && msg.contains("Nothing gets deleted here"), "{msg}");
     assert!(s.home.path().join("keep.txt").exists());
+    assert!(call(app, &token, "ssh_exec", json!({"session_id": sid, "command": "mkfs x"})).await.0);
     // 只管終端機的規則不管 agent。/ A terminal-only rule leaves agents alone.
     let (err, v) = call(app, &token, "ssh_exec", json!({"session_id": sid, "command": "cat keep.txt"})).await;
     assert!(!err && v["stdout"] == "x", "{v}");
@@ -744,6 +746,7 @@ async fn command_rules_block_and_hold_agent_commands() {
     let r = app.get("/api/ai/activity", Some(&s.web)).await;
     let failed: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["tool"] == "ssh_exec" && e["ok"] == false).map(|e| e["error"].as_str().unwrap_or_default()).collect();
     assert!(failed.iter().any(|e| e.contains("blocked by the rule `rm`")), "{failed:?}");
+    assert!(failed.contains(&"blocked by the rule `^mkfs|'`"), "the pattern's own backtick can't close the pair: {failed:?}");
     assert!(failed.iter().any(|e| e.contains("denied")), "{failed:?}");
 }
 
@@ -897,7 +900,12 @@ async fn command_rules_gate_enter_in_agent_shells() {
     let Some(s) = setup().await else { return };
     let app = &s.app;
     let rules = format!("/api/reverse/server/{}/command-rules", s.tunnel_id);
-    for body in [json!({"action": "block", "pattern": "rm", "note": "No deleting"}), json!({"action": "approve", "pattern": "touch"}), json!({"action": "warn", "pattern": "date", "note": "The clock is wrong here"})] {
+    for body in [
+        json!({"action": "block", "pattern": "rm", "note": "No deleting"}),
+        json!({"action": "approve", "pattern": "touch"}),
+        json!({"action": "warn", "pattern": "date", "note": "The clock is wrong here"}),
+        json!({"action": "block", "kind": "regex", "pattern": "^mkfs|`"}),
+    ] {
         assert_eq!(app.post(&rules, Some(&s.web), body).await.status, StatusCode::CREATED);
     }
     let (token, _) = oauth_token(app, &s.web, "", json!(null)).await;
@@ -919,6 +927,8 @@ async fn command_rules_gate_enter_in_agent_shells() {
     assert!(msg.contains("`rm`") && msg.contains("No deleting") && msg.contains("Ctrl+C"), "{msg}");
     read_until(app, &token, &shell, "^C").await;
     assert!(!s.device.lock().unwrap().commands.iter().any(|c| c.starts_with("rm")));
+
+    assert!(call(app, &token, "shell_send", json!({"shell_id": shell, "input": "mkfs x", "press_enter": true})).await.0);
 
     // 一次送兩行，第一行跑了而且有提醒、第二行被擋：提醒也要說到。/ Two lines at once, the first ran with a reminder, the second is blocked: the reminder is told as well.
     let (err, v) = call(app, &token, "shell_send", json!({"shell_id": shell, "input": "date\rrm -rf /tmp/x", "press_enter": true})).await;
@@ -950,6 +960,7 @@ async fn command_rules_gate_enter_in_agent_shells() {
     let rows = app.get("/api/ai/activity", Some(&s.web)).await.json;
     let failed: Vec<&str> = rows.as_array().unwrap().iter().filter(|e| e["tool"] == "shell_send" && e["ok"] == false).map(|e| e["error"].as_str().unwrap_or("")).collect();
     assert!(failed.iter().any(|e| e.contains("blocked by the rule `rm`")), "{failed:?}");
+    assert!(failed.contains(&"blocked by the rule `^mkfs|'`"), "{failed:?}");
 }
 
 /// agent 的遠端瀏覽器：開（經裝置的 SOCKS）、導向、讀、截圖（image content block）、點、打字（敏感的只記長度）、即時 session 頁結束它。

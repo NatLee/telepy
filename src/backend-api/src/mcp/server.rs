@@ -140,7 +140,7 @@ pub(crate) async fn exec_in_session(state: &AppState, p: &McpPrincipal, s: &Arc<
             Action::Warn => reminder = Some(command_rules::reminder_text(&rule)),
             Action::Block => {
                 command_rules::record_block(state, &requester, command, &rule).await;
-                audit_call(state, p, "ssh_exec", started, refused(format!("blocked by the rule `{}`", rule.pattern))).await;
+                audit_call(state, p, "ssh_exec", started, refused(command_rules::blocked_by(&rule))).await;
                 return Err(format!("Telepy's command rules don't allow this command (rule `{}`).{why} Don't try to get around the rule; ask the user if it really has to run.", rule.pattern));
             }
             Action::Approve => match command_rules::agent_approval(state, &requester, command, &rule).await {

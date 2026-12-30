@@ -201,11 +201,11 @@ pub async fn live_machine_with_creator(db: &Db, tunnel: Option<i64>) -> sqlx::Re
     .await
 }
 
-/// 換建立者（留下一個人建的通道 token＝接手），在呼叫的人的連線上；已經撤銷的留不住 = false。
-/// Changes the creator (whoever keeps somebody's tunnel token takes it over), on the caller's connection; false for one that was revoked, which can't be kept.
+/// 換建立者（留下一個人建的通道 token＝接手），在呼叫的人的連線上；已經撤銷的、過期的留不住 = false。
+/// Changes the creator (whoever keeps somebody's tunnel token takes it over), on the caller's connection; false for one that was revoked or has run out, which can't be kept.
 pub async fn set_created_by(conn: &mut SqliteConnection, id: i64, user_id: i64) -> sqlx::Result<bool> {
-    let r = sqlx::query(&format!("UPDATE {T} SET created_by = ? WHERE id = ? AND revoked_at IS NULL")).bind(user_id).bind(id).execute(conn).await?;
-    Ok(r.rows_affected() == 1)
+    let sql = format!("UPDATE {T} SET created_by = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ?");
+    Ok(sqlx::query(&sql).bind(user_id).bind(id).bind(now_db()).execute(conn).await?.rows_affected() == 1)
 }
 
 /// 撤銷，在呼叫的人的連線上；早就撤銷了的不動。`made_by` 有給的話，還要現在仍然算那個人建的：讀到之後被別人接過去的，就不是那個人的了，不動。回是否真的改了。
@@ -259,4 +259,28 @@ pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
         .rows_affected();
     n = n.saturating_add(sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::api_tokens::NEVER;
+
+    /// 留下一把通道 token 就是接手它；撤銷了的、剛好到期的，沒有東西可以接。/ To keep a tunnel token is to take it over; of one that was revoked, or has just run out, there is nothing to take.
+    #[tokio::test]
+    async fn only_a_token_that_still_works_is_taken_over() {
+        let db = Db::open_memory().await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let mut conn = db.write.acquire().await.unwrap();
+        let mut left = Vec::new();
+        for (name, expires_at, revoked) in [("works", NEVER, false), ("revoked", NEVER, true), ("ran out", "2020-01-01 00:00:00.000000", false)] {
+            let new = NewToken { user_id: 1, name, prefix: name, token_hash: name, scope: "tunnels:read", tunnel_ids: None, expires_at, machine: Some((7, 1)), proxy_destinations: None };
+            let id = create(&mut conn, new).await.unwrap().id;
+            assert_eq!(revoked && revoke(&mut conn, id, None).await.unwrap(), revoked);
+            let taken = set_created_by(&mut conn, id, 2).await.unwrap();
+            let made_by: Option<i64> = sqlx::query_scalar(&format!("SELECT created_by FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *conn).await.unwrap();
+            left.push((name, taken, made_by));
+        }
+        assert_eq!(left, [("works", true, Some(2)), ("revoked", false, Some(1)), ("ran out", false, Some(1))]);
+    }
 }

@@ -715,7 +715,7 @@ impl TelepyMcp {
                 let refused = hold_message(&r.hold, r.unsent);
                 let error = match &r.hold {
                     shell::Hold::Sent => None,
-                    shell::Hold::Blocked { rule, .. } => Some(format!("blocked by the rule `{}`", rule.pattern)),
+                    shell::Hold::Blocked { rule, .. } => Some(crate::command_rules::blocked_by(rule)),
                     shell::Hold::Denied { id, message, .. } => Some(format!("approval request #{id}: {message}")),
                     shell::Hold::Waiting { id, .. } => Some(format!("waiting for approval (request #{id})")),
                     shell::Hold::Error { message, .. } => Some(message.clone()),

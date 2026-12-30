@@ -11,6 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{body_object, AppJson};
@@ -447,15 +448,23 @@ impl IssuedLink {
     }
 }
 
-/// 發連結（重設密碼與建立帳號、網頁與伺服器指令共用）。稽核日誌的那一行由呼叫端寫：建立帳號只有一行，連結說在裡面。
-/// Issue a link (a password reset or a new account, from the web or the server command). The audit log's line is the caller's: a new
-/// account has one line, and its link is told there.
-pub async fn issue_link(state: &AppState, target: &User, by: &Actor, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
+/// 發連結，在呼叫端的寫入裡（重設密碼與建立帳號共用）。稽核日誌的那一行由呼叫端寫：建立帳號只有一行，連結說在裡面。
+/// Issue a link inside the caller's write (a password reset or a new account). The audit log's line is the caller's: a new account has one line, and its
+/// link is told there.
+pub(crate) async fn new_link(conn: &mut SqliteConnection, user_id: i64, by: &Actor, secs: i64) -> sqlx::Result<IssuedLink> {
     let token = crate::oauth::random_token("");
     let expires_at = db_time(chrono::Utc::now().plus(crate::util::span::seconds(secs)));
-    let replaced = db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.id(), &expires_at).await?;
+    let replaced = db::passwords::create_link(conn, user_id, &crate::oauth::hash_token(&token), by.id(), &expires_at).await?;
+    Ok(IssuedLink { token, expires_at, valid_for: human_duration(secs), replaced, signed_out: 0 })
+}
+
+/// 給已經有的帳號一條連結，要的話登出它的瀏覽器（網頁與伺服器指令共用）。/ A link for an account there already is, with its browsers signed out if asked for (the web and the server command).
+async fn issue_link(state: &AppState, target: &User, by: &Actor, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
+    let mut tx = state.db.begin_write().await?;
+    let issued = new_link(&mut tx, target.id, by, secs).await?;
+    tx.commit().await?;
     let signed_out = if sign_out { crate::auth::sessions::revoke_all(state, target.id, None, "admin").await? } else { 0 };
-    Ok(IssuedLink { token, expires_at, valid_for: human_duration(secs), replaced, signed_out })
+    Ok(IssuedLink { signed_out, ..issued })
 }
 
 /// 發一條重設連結，寫下那一行。/ Issue a reset link and write its line.
@@ -735,7 +744,7 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
     }
     if google {
         let e = email.unwrap_or_default();
-        db::passwords::create_google_invite(&state.db, user.id, &e, None).await?;
+        db::passwords::create_google_invite(&mut *state.db.write.acquire().await?, user.id, &e, None).await?;
         made_here(state, &user, admin, "Google").await;
         outln!("Created {username}. It is linked on the first Google sign-in as {e}.");
         return Ok(0);

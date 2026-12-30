@@ -39,7 +39,7 @@ impl Scene {
     }
 
     /// 在 nas 上建一把通道 token；回編號與秘密。/ Makes a tunnel token on nas: its id and secret.
-    async fn tunnel_token(&self, by: &LabUser, name: &str) -> (i64, String) {
+    pub(crate) async fn tunnel_token(&self, by: &LabUser, name: &str) -> (i64, String) {
         let body = json!({ "name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": "never" });
         let r = self.lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", self.nas), Some(&by.token), body).await;
         (r.json["token"]["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text)), r.json["secret"].as_str().unwrap().to_string())
@@ -52,13 +52,14 @@ impl Scene {
         live.map(|k| (k["name"].as_str().unwrap().to_string(), k["created_by"]["username"].clone())).collect()
     }
 
-    /// nas 上每個人有什麼，照名單（`shared-users`）說的。/ What everyone has on nas, as the list (`shared-users`) says it.
+    /// nas 上每個人有什麼，照名單（`shared-users`）說的；經由哪個群組看編號，名字可能剛好在改。
+    /// What everyone has on nas, as the list (`shared-users`) says it; which group it comes through goes by the number, for its name may be what is being changed.
     async fn list(&self) -> BTreeMap<String, Value> {
         let r = self.lab.app.get(&format!("/tunnels/shared-users/{}", self.nas), Some(&self.alice.token)).await;
         let has = |u: &Value| {
             let every = u["permission_type"] == "admin";
             let accounts: Vec<&Value> = u["allowed_target_usernames"].as_array().unwrap().iter().filter(|_| !every).map(|a| &a["username"]).collect();
-            json!({ "permission_type": u["permission_type"], "every_account": every, "accounts": accounts, "expires_at": u["expires_at"], "group": u["via_group"]["name"], "group_id": u["via_group"]["group_id"] })
+            json!({ "permission_type": u["permission_type"], "every_account": every, "accounts": accounts, "expires_at": u["expires_at"], "group_id": u["via_group"]["group_id"] })
         };
         r.json["users"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().map(|u| (u["username"].as_str().unwrap().to_string(), has(u))).collect()
     }
@@ -73,18 +74,22 @@ impl Scene {
         assert_eq!((r.status, &r.json["dry_run"], &r.json["refused"]), (StatusCode::OK, &json!(true), &Value::Null), "{call:?}: {}", r.text);
         assert_eq!(cells(&self.lab.app.state.db, &tables).await, written, "{call:?}: asking writes nothing");
         let told = r.json;
+        // 群組叫現在的名字，正要改名的也是。/ A group is called what it is called now, also one that is about to be renamed.
+        let groups = sqlx::query_as("SELECT id, COALESCE(display_name, name) FROM telepy_user_group").fetch_all(&self.lab.app.state.db.read).await.unwrap();
+        let called: BTreeMap<i64, String> = groups.into_iter().collect();
+        for side in told["changes"].as_array().unwrap().iter().flat_map(|c| [&c["before"], &c["after"]]) {
+            assert_eq!(side["group"].as_str(), side["group_id"].as_i64().map(|id| called[&id].as_str()), "{call:?}: {told}");
+        }
 
         let r = self.send(token, None, with(&call, &format!("seen={}", told["seen"].as_str().unwrap()))).await;
         assert!(r.status.is_success(), "{call:?}: {}", r.text);
         let after = self.list().await;
         let has = |list: &BTreeMap<String, Value>, who: &String| list.get(who).cloned().unwrap_or_default();
         let people: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-        // 群組換了名字，誰能用什麼並沒有變。/ A group with a new name changes nothing for anybody.
-        let nameless = |v: &Value| v.as_object().map(|v| v.iter().filter(|(key, _)| *key != "group").map(|(key, v)| (key.clone(), v.clone())).collect::<serde_json::Map<_, _>>());
-        let differs = |(_, (was, is)): &(String, (Value, Value))| nameless(was) != nameless(is);
+        let differs = |(_, (was, is)): &(String, (Value, Value))| was != is;
         let changed: BTreeMap<String, (Value, Value)> = people.into_iter().map(|who| (who.clone(), (has(&before, who), has(&after, who)))).filter(differs).collect();
-        // 名單上沒有的兩樣（群組是誰的）不比。/ The two the list does not have (whose group it is) are left out.
-        let side = |v: &Value| v.as_object().map_or(Value::Null, |v| v.iter().filter(|(key, _)| !["personal", "owner"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect());
+        // 名單上沒有的（群組叫什麼、是誰的）不比。/ What the list doesn't have (what the group is called and whose it is) is left out.
+        let side = |v: &Value| v.as_object().map_or(Value::Null, |v| v.iter().filter(|(key, _)| !["group", "personal", "owner"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect());
         let people = told["changes"].as_array().unwrap().iter().filter_map(|c| Some((c["person"]["username"].as_str()?.to_string(), (side(&c["before"]), side(&c["after"])))));
         assert_eq!(people.filter(differs).collect::<BTreeMap<_, _>>(), changed, "{call:?}: {told}");
         told
@@ -244,7 +249,9 @@ async fn asking_first_writes_nothing_and_says_what_doing_it_does() {
         (&admin.token, (Method::POST, format!("{kept}/members"), json!({ "add": [frank.id], "remove": [dave.id] })), named(&[("dave", true), ("frank", true)])),
         (&admin.token, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id] })), named(&[("frank", true)])),
         (&admin.token, (Method::PATCH, kept.clone(), json!({ "description": "nights" })), vec![]),
-        (&admin.token, (Method::DELETE, kept, Value::Null), named(&[("bob", true), ("group:ops", true)])),
+        // 名稱和成員一起改：看到的跟做出來的是同一份。/ Its name and its members in one go: what was shown is what is done.
+        (&admin.token, (Method::PATCH, kept.clone(), json!({ "name": "days", "members": [s.bob.id, frank.id] })), named(&[("frank", true)])),
+        (&admin.token, (Method::DELETE, kept, Value::Null), named(&[("bob", true), ("frank", true), ("group:days", true)])),
     ] {
         assert_eq!(reached(&s.ask_then_do(token, call.clone()).await), who, "{call:?}");
     }
@@ -398,6 +405,16 @@ async fn a_token_to_keep_is_kept_or_nothing_is_done() {
         assert_eq!((&told.json["refused"], &told.json["tokens"][0]["keep"]), (&real.json, &json!(false)), "{who}: {}", told.text);
         assert_eq!((s.shares().await, s.tunnel_tokens().await), before, "{who}");
     }
+    // 改動自己的那一行寫不進日誌：分享還在，token 也還是原來那個人的，日誌也沒說留下了。
+    // The change's own line can't be written: the share is still there, the token is still its maker's, and the log doesn't say that it was kept.
+    let db = &s.lab.app.state.db;
+    sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event WHEN NEW.event = 'share' BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&db.write).await.unwrap();
+    let said = s.log(&["machine_token"]).await;
+    let r = s.send(&s.alice.token, None, keep(&[oven])).await;
+    assert_eq!((r.status, s.shares().await, s.tunnel_tokens().await), (StatusCode::INTERNAL_SERVER_ERROR, before.0, before.1), "{}", r.text);
+    assert_eq!(s.log(&["machine_token"]).await, said);
+    sqlx::query("DROP TRIGGER no_lines").execute(&db.write).await.unwrap();
+
     // 還管得了的人，跟著失效的哪一把都留得住，不只是 carol 建的。/ Whoever still manages it can keep any that would end, not only those carol made.
     let r = s.send(&s.alice.token, None, keep(&[oven])).await;
     assert_eq!((r.status, &r.json["machine_tokens_revoked"], s.tunnel_tokens().await), (StatusCode::OK, &json!(1), json!({ "oven": "alice" })), "{}", r.text);

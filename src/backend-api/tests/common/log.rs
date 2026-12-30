@@ -1,10 +1,12 @@
 //! 稽核日誌的測試共用的：送一個請求，看它寫下哪幾行；和走到那幾行需要的東西（一條通道、一把 token、第二因素）。
 //! What the tests of the audit log share: send a request and see which lines it writes; and what it takes to get there (a tunnel,
 //! a token, a second factor).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
+use sqlx::sqlite::SqliteOperation;
 use telepy_server::{db, mfa};
 
 use super::{device_key, line, lines_of, Resp, TestApp};
@@ -34,14 +36,15 @@ pub async fn steps(app: &TestApp, token: &str, kind: &str, steps: &[(Method, &st
     }
 }
 
-/// 整個資料庫現在的樣子，一張表一段。「什麼都沒變」就是這個沒變。登入不算：每個請求都可能更新它上次使用的時間。
-/// The whole database as it is now, table by table: nothing changed means this didn't. Sign-ins don't count: any request may update when one was last used.
+/// 整個資料庫現在的樣子，一張表一段。「什麼都沒變」就是這個沒變。登入上次用的時間不算：每個請求都可能更新它。
+/// The whole database as it is now, table by table: nothing changed means this didn't. When a sign-in was last used doesn't count: any request may update that.
 pub async fn everything(app: &TestApp) -> BTreeMap<String, Vec<String>> {
     let db = &app.state.db.read;
-    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'telepy_web_session'").fetch_all(db).await.unwrap();
+    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetch_all(db).await.unwrap();
     let mut all = BTreeMap::new();
     for table in tables {
-        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)").bind(&table).fetch_all(db).await.unwrap();
+        let columns = "SELECT name FROM pragma_table_info(?1) WHERE ?1 <> 'telepy_web_session' OR name <> 'last_used_at'";
+        let columns: Vec<String> = sqlx::query_scalar(columns).bind(&table).fetch_all(db).await.unwrap();
         let row = columns.iter().map(|column| format!("quote(\"{column}\")")).collect::<Vec<_>>().join(" || ', ' || ");
         let rows = sqlx::query_scalar(&format!("SELECT {row} FROM \"{table}\"")).fetch_all(db).await.unwrap();
         all.insert(table, rows);
@@ -52,6 +55,47 @@ pub async fn everything(app: &TestApp) -> BTreeMap<String, Vec<String>> {
 /// 哪幾張表不一樣了，和它們現在的樣子。/ The tables that are different now, as they are now.
 pub fn different(was: &BTreeMap<String, Vec<String>>, is: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     is.iter().filter(|(table, rows)| was.get(*table) != Some(*rows)).map(|(table, rows)| format!("{table}: {rows:?}")).collect()
+}
+
+/// 寫入連線每一次提交動了哪些表，和它在稽核日誌裡加了幾行。看「改動和它那幾行是同一次提交」：分成兩次，中間斷掉就是改了卻沒有紀錄。
+/// Which tables each commit of the writing connection touched, and how many lines it added to the audit log. For "the change and its lines are one commit": as two, a crash
+/// in between leaves a change that nothing was said about.
+#[derive(Clone, Default)]
+pub struct Commits(Arc<Mutex<Vec<Commit>>>);
+
+#[derive(Default)]
+struct Commit {
+    tables: BTreeSet<String>,
+    lines: usize,
+}
+
+impl Commits {
+    /// 從現在開始看。寫入連線換了一條就看不到了：有交易在裡面斷掉的時候會換。
+    /// Looks from now on. It sees nothing more once the writing connection was replaced, as it is when a transaction broke down in it.
+    pub async fn watch(app: &TestApp) -> Commits {
+        let commits = Commits::default();
+        let touched: Arc<Mutex<Commit>> = Arc::default();
+        let mut writer = app.state.db.write.acquire().await.unwrap();
+        let mut handle = writer.lock_handle().await.unwrap();
+        let (row, all, end) = (touched.clone(), commits.0.clone(), touched.clone());
+        handle.set_update_hook(move |change| {
+            let mut now = row.lock().unwrap();
+            now.lines += usize::from(change.table == "telepy_gateway_event" && change.operation == SqliteOperation::Insert);
+            now.tables.insert(change.table.to_string());
+        });
+        handle.set_commit_hook(move || {
+            all.lock().unwrap().push(std::mem::take(&mut *end.lock().unwrap()));
+            true
+        });
+        handle.set_rollback_hook(move || *touched.lock().unwrap() = Commit::default());
+        drop(handle);
+        commits
+    }
+
+    /// 寫了這張表的每一次提交，稽核日誌多了幾行。/ For each commit that wrote this table: how many lines it added to the audit log.
+    pub fn told(&self, table: &str) -> Vec<usize> {
+        self.0.lock().unwrap().iter().filter(|commit| commit.tables.contains(table)).map(|commit| commit.lines).collect()
+    }
 }
 
 pub async fn user_id(app: &TestApp, name: &str) -> i64 {

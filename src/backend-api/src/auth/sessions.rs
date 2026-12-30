@@ -147,7 +147,7 @@ pub async fn revoke_sid(state: &AppState, sid: i64, reason: &str) -> ApiResult<b
 
 /// 撤銷使用者其他所有 session（`except` 除外），回傳撤銷了幾個。/ Revoke a user's other sessions; returns how many.
 pub async fn revoke_all(state: &AppState, user_id: i64, except: Option<i64>, reason: &str) -> ApiResult<usize> {
-    let ids = web_sessions::revoke_for_user(&state.db, user_id, except, reason).await?;
+    let ids = web_sessions::revoke_for_user(&mut *state.db.write.acquire().await?, user_id, except, reason).await?;
     for sid in &ids {
         revoked(state, *sid, reason);
     }

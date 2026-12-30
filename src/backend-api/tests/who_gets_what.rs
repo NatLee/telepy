@@ -37,6 +37,11 @@ impl Scene {
         Some(Scene { lab, nas, pi, root, alice, bob, carol })
     }
 
+    /// 等到有這麼多個改動在排隊。/ Waits until this many changes are waiting for their turn.
+    async fn in_line(&self, n: usize) {
+        wait::until(&format!("{n} to wait for their turn"), wait::LIMIT, || self.lab.app.state.access.waiting() == n).await;
+    }
+
     /// 在網頁上做這個改動。/ Makes this change, from the web.
     pub(crate) async fn change(&self, by: &LabUser, change: Change) -> Result<Done, Stopped> {
         access_change::run(&self.lab.app.state, Ask::new(web(by), vec![change])).await
@@ -251,8 +256,8 @@ async fn a_manager_who_lost_the_tunnel_while_waiting_changes_nothing() {
         let state = s.lab.app.state.clone();
         async move { access_change::run(&state, ask).await }
     });
-    // 讓它有時間先讀（如果它是先讀再排隊，這裡就會用到舊的）。/ Time for it to read first, if it were to read before its turn.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // 它在排隊了：如果是先讀再排，讀的就是舊的。/ It is in line by now: had it read before that, what it read is old.
+    s.in_line(1).await;
     sqlx::query("UPDATE tunnels_tunnelsharing SET permission_type = 'view' WHERE shared_with_id = ?").bind(s.bob.id).execute(&s.lab.app.state.db.write).await.unwrap();
     drop(held);
 
@@ -280,12 +285,74 @@ async fn an_administrator_switched_off_while_waiting_changes_nothing() {
     let held = s.lab.app.state.access.hold().await;
     let waiting = s.send(&admin.token, None, add(&s.alice));
     tokio::pin!(waiting);
-    assert!(tokio::time::timeout(Duration::from_millis(500), &mut waiting).await.is_err(), "it is not its turn yet");
+    tokio::select! {
+        r = &mut waiting => panic!("it is not its turn yet: {}", r.text),
+        () = s.in_line(1) => {}
+    }
     sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(admin.id).execute(&s.lab.app.state.db.write).await.unwrap();
     drop(held);
     let r = wait::within("the administrator's turn", wait::LIMIT, waiting).await;
     assert_eq!((r.status, &r.json), (StatusCode::UNAUTHORIZED, &json!({ "detail": "User is inactive", "code": "user_inactive" })), "as any request of theirs hears by now");
     assert_eq!(members().await, [s.bob.id, s.carol.id]);
+}
+
+/// 別人的一筆寫入，跟其他的一起排隊。/ A write of somebody else's, which waits in line with the others.
+async fn writes(s: &Scene, sql: &str) {
+    let mut tx = s.lab.app.state.db.begin_write().await.unwrap();
+    let done = sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    assert_eq!(done.rows_affected(), 1, "{sql}");
+    tx.commit().await.unwrap();
+}
+
+/// 兩個都在等著寫：第一個寫完，第二個才輪到。/ Both waiting to write: the second gets its turn once the first has written.
+async fn one_after_the_other<A, B>(s: &Scene, first: impl std::future::Future<Output = A>, second: impl std::future::Future<Output = B>) -> (A, B) {
+    let db = &s.lab.app.state.db;
+    let writer = db.write.acquire().await.unwrap();
+    let to_write = async |n: usize| wait::until(&format!("{n} to wait for the writer"), wait::LIMIT, || db.waiting_to_write() == n).await;
+    let second = async {
+        to_write(1).await;
+        second.await
+    };
+    let let_go = async {
+        to_write(2).await;
+        drop(writer);
+    };
+    let (first, second, ()) = tokio::join!(first, second, let_go);
+    (first, second)
+}
+
+/// 一個改動照它寫進去那一刻的樣子判斷：排在它前面寫好的都算，不管它自己是什麼時候送出的。
+/// A change is judged by how things are the moment it is written: whatever was written ahead of it counts, whenever it was sent.
+#[tokio::test]
+async fn a_change_is_judged_by_how_things_are_when_it_is_written() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+
+    // 看過清單之後 carol 又建了一把通道 token：收回分享會讓它失效，而這是沒看過的，所以要再看一次。
+    // After the list was looked at carol made a tunnel token, which would end with the share. Nobody has seen that, so it is to be looked at again.
+    let unshare = s.unshare(&s.carol, "");
+    let seen = s.send(&s.alice.token, None, asking(&unshare)).await.json["seen"].as_str().unwrap().to_string();
+    let as_seen = s.send(&s.alice.token, None, with(&unshare, &format!("seen={seen}")));
+    let (_, r) = one_after_the_other(&s, s.tunnel_token(&s.carol, "late"), as_seen).await;
+    assert_eq!((r.status, r.json["code"].as_str(), s.row(&s.carol).await.is_some()), (StatusCode::CONFLICT, Some("share_changed"), true), "{}", r.text);
+
+    // 有人先加了一個叫 deploy 的登入帳號：改成同名就是重複，不是出錯。/ Somebody added a login account called deploy first: renaming another to it is a duplicate, not a failure.
+    let rename = (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "deploy" }));
+    let (_, r) = one_after_the_other(&s, account(&s.lab, &s.alice, s.nas, "deploy"), s.send(&s.alice.token, None, rename)).await;
+    assert_eq!((r.status, &r.json), (StatusCode::BAD_REQUEST, &json!(["This tunnel already has a target user named 'deploy'."])), "{}", r.text);
+
+    // 要留下的那把 token 剛好到期：沒有東西可以留，日誌也就不說留下了。/ The token to be kept has just run out: there is nothing to keep, and the log doesn't say that it was kept.
+    let (lamp, _) = s.tunnel_token(&s.carol, "lamp").await;
+    let runs_out = format!("UPDATE telepy_api_token SET expires_at = '2020-01-01 00:00:00.000000' WHERE id = {lamp}");
+    let (_, r) = one_after_the_other(&s, writes(&s, &runs_out), s.send(&s.alice.token, None, s.unshare(&s.carol, &format!("?keep_machine_tokens={lamp}")))).await;
+    let kept: Vec<String> = s.log(&["machine_token"]).await.into_iter().filter(|line| line.contains(" kept ")).collect();
+    assert_eq!((r.status, s.row(&s.carol).await, kept), (StatusCode::OK, None, vec![]), "{}", r.text);
+
+    // nas 剛改成要先確認是本人。/ nas has just begun to ask people to confirm it's them.
+    let [give, ..] = s.gives(&s.bob);
+    let asks_from_now_on = format!("UPDATE authorized_keys_reverseserverauthorizedkeys SET require_step_up = 1 WHERE id = {}", s.nas);
+    let (_, r) = one_after_the_other(&s, writes(&s, &asks_from_now_on), s.send(&s.alice.token, None, give)).await;
+    assert_eq!((r.status, r.json["code"].as_str(), s.row(&s.bob).await), (StatusCode::FORBIDDEN, Some("step_up_required"), None), "{}", r.text);
 }
 
 #[tokio::test]
@@ -1079,8 +1146,15 @@ async fn deleting_a_tunnel_waits_for_the_change_being_made() {
     let given = s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi]));
     let delete = s.send(&s.alice.token, None, (Method::DELETE, format!("/api/reverse/server/keys/{}", s.nas), Value::Null));
     tokio::pin!(given, delete);
-    assert!(tokio::time::timeout(Duration::from_millis(100), &mut given).await.is_err(), "it is not its turn yet");
-    assert!(tokio::time::timeout(Duration::from_secs(2), &mut delete).await.is_err(), "nor is it the delete's");
+    tokio::select! {
+        done = &mut given => panic!("it is not its turn yet: {done:?}"),
+        () = s.in_line(1) => {}
+    }
+    tokio::select! {
+        done = &mut given => panic!("it is still not its turn: {done:?}"),
+        r = &mut delete => panic!("nor is it the delete's: {}", r.text),
+        () = s.in_line(2) => {}
+    }
     assert!(db::tunnels::by_id(&state.db, s.nas).await.unwrap().is_some());
     drop(held);
     let (given, deleted) = wait::within("the share and the delete", wait::LIMIT, async { tokio::join!(given, delete) }).await;

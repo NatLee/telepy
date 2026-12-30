@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use sqlx::{FromRow, SqliteConnection};
+use sqlx::{FromRow, SqliteConnection, SqliteExecutor};
 
+use super::sharing::live;
 use super::Db;
 use crate::util::now_db;
 
@@ -67,12 +68,12 @@ pub struct Fields<'a> {
 const COLS: &str = "id, user_id, scope, name, url, format, language, events, all_tunnels, delay, secret, enabled, paused_reason, failures, \
     last_status, last_at, last_code, last_error, created_at, updated_at, headers, mode";
 
-pub async fn create(db: &Db, user_id: Option<i64>, scope: &str, f: &Fields<'_>) -> sqlx::Result<WebhookRow> {
+pub async fn create(conn: &mut SqliteConnection, user_id: Option<i64>, scope: &str, f: &Fields<'_>) -> sqlx::Result<WebhookRow> {
     let now = now_db();
-    let id: i64 = sqlx::query_scalar(
+    sqlx::query_as(&format!(
         "INSERT INTO telepy_webhook (user_id, scope, name, url, format, language, events, all_tunnels, delay, enabled, mode, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-    )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {COLS}"
+    ))
     .bind(user_id)
     .bind(scope)
     .bind(f.name)
@@ -86,19 +87,18 @@ pub async fn create(db: &Db, user_id: Option<i64>, scope: &str, f: &Fields<'_>) 
     .bind(f.mode)
     .bind(&now)
     .bind(&now)
-    .fetch_one(&db.write)
-    .await?;
-    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    .fetch_one(conn)
+    .await
 }
 
 /// 改設定；重新啟用時清掉暫停原因與失敗次數。/ Update; re-enabling clears the pause and the failure count.
-pub async fn update(db: &Db, id: i64, f: &Fields<'_>) -> sqlx::Result<()> {
-    sqlx::query(
+pub async fn update(conn: &mut SqliteConnection, id: i64, f: &Fields<'_>) -> sqlx::Result<Option<WebhookRow>> {
+    sqlx::query_as(&format!(
         "UPDATE telepy_webhook SET name = ?, url = ?, format = ?, language = ?, events = ?, all_tunnels = ?, delay = ?, \
             paused_reason = CASE WHEN ? = 1 THEN '' ELSE paused_reason END, \
             failures = CASE WHEN ? = 1 AND enabled = 0 THEN 0 ELSE failures END, \
-            enabled = ?, mode = ?, updated_at = ? WHERE id = ?",
-    )
+            enabled = ?, mode = ?, updated_at = ? WHERE id = ? RETURNING {COLS}"
+    ))
     .bind(f.name)
     .bind(f.url)
     .bind(f.format)
@@ -112,9 +112,8 @@ pub async fn update(db: &Db, id: i64, f: &Fields<'_>) -> sqlx::Result<()> {
     .bind(f.mode)
     .bind(now_db())
     .bind(id)
-    .execute(&db.write)
-    .await?;
-    Ok(())
+    .fetch_optional(conn)
+    .await
 }
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<WebhookRow>> {
@@ -130,13 +129,13 @@ pub async fn site(db: &Db) -> sqlx::Result<Vec<WebhookRow>> {
 }
 
 /// 會送的 webhook：開著的，而且個人的擁有者帳號還能用。/ Webhooks that deliver: enabled, and a personal one's owner is active.
-pub async fn active(db: &Db) -> sqlx::Result<Vec<WebhookRow>> {
+pub async fn active(reader: impl SqliteExecutor<'_>) -> sqlx::Result<Vec<WebhookRow>> {
     let cols = COLS.split(", ").map(|c| format!("w.{c}")).collect::<Vec<_>>().join(", ");
     sqlx::query_as(&format!(
         "SELECT {cols} FROM telepy_webhook w LEFT JOIN auth_user u ON u.id = w.user_id \
          WHERE w.enabled = 1 AND (w.scope = 'site' OR u.is_active = 1) ORDER BY w.id"
     ))
-    .fetch_all(&db.read)
+    .fetch_all(reader)
     .await
 }
 
@@ -144,19 +143,17 @@ pub async fn count_for_user(db: &Db, user_id: i64) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM telepy_webhook WHERE scope = 'user' AND user_id = ?").bind(user_id).fetch_one(&db.read).await
 }
 
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<bool> {
-    let mut tx = db.begin_write().await?;
-    sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_webhook_delivery WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_webhook_optout WHERE webhook_id = ?").bind(id).execute(&mut *tx).await?;
-    let gone = sqlx::query("DELETE FROM telepy_webhook WHERE id = ?").bind(id).execute(&mut *tx).await?.rows_affected() > 0;
-    tx.commit().await?;
-    Ok(gone)
+pub async fn delete(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(id).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM telepy_webhook_delivery WHERE webhook_id = ?").bind(id).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM telepy_webhook_optout WHERE webhook_id = ?").bind(id).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM telepy_webhook WHERE id = ?").bind(id).execute(conn).await?;
+    Ok(())
 }
 
 /// 每個 webhook 限定的隧道（只有 all_tunnels = 0 的才有）。/ The tunnels each limited webhook covers.
-pub async fn tunnel_map(db: &Db) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT webhook_id, tunnel_id FROM telepy_webhook_tunnel ORDER BY tunnel_id").fetch_all(&db.read).await?;
+pub async fn tunnel_map(reader: impl SqliteExecutor<'_>) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT webhook_id, tunnel_id FROM telepy_webhook_tunnel ORDER BY tunnel_id").fetch_all(reader).await?;
     let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
     for (w, t) in rows {
         map.entry(w).or_default().push(t);
@@ -168,13 +165,12 @@ pub async fn tunnels_of(db: &Db, webhook_id: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar("SELECT tunnel_id FROM telepy_webhook_tunnel WHERE webhook_id = ? ORDER BY tunnel_id").bind(webhook_id).fetch_all(&db.read).await
 }
 
-pub async fn set_tunnels(db: &Db, webhook_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<()> {
-    let mut tx = db.begin_write().await?;
-    sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(webhook_id).execute(&mut *tx).await?;
+pub async fn set_tunnels(conn: &mut SqliteConnection, webhook_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM telepy_webhook_tunnel WHERE webhook_id = ?").bind(webhook_id).execute(&mut *conn).await?;
     for t in tunnel_ids {
-        sqlx::query("INSERT OR IGNORE INTO telepy_webhook_tunnel (webhook_id, tunnel_id) VALUES (?, ?)").bind(webhook_id).bind(t).execute(&mut *tx).await?;
+        sqlx::query("INSERT OR IGNORE INTO telepy_webhook_tunnel (webhook_id, tunnel_id) VALUES (?, ?)").bind(webhook_id).bind(t).execute(&mut *conn).await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 /// 隧道刪了：從每個 webhook 的限定清單拿掉，在刪它的那個交易裡。/ A deleted tunnel leaves every webhook's list, in the transaction that deletes it.
@@ -194,8 +190,8 @@ pub struct OptOut {
 }
 
 /// 每個 webhook 的退出（依隧道排序）。/ Every webhook's opt-outs, by tunnel.
-pub async fn optout_map(db: &Db) -> sqlx::Result<HashMap<i64, Vec<OptOut>>> {
-    let rows: Vec<OptOut> = sqlx::query_as("SELECT webhook_id, user_id, tunnel_id, created_at FROM telepy_webhook_optout ORDER BY tunnel_id, user_id").fetch_all(&db.read).await?;
+pub async fn optout_map(reader: impl SqliteExecutor<'_>) -> sqlx::Result<HashMap<i64, Vec<OptOut>>> {
+    let rows: Vec<OptOut> = sqlx::query_as("SELECT webhook_id, user_id, tunnel_id, created_at FROM telepy_webhook_optout ORDER BY tunnel_id, user_id").fetch_all(reader).await?;
     let mut map: HashMap<i64, Vec<OptOut>> = HashMap::new();
     for r in rows {
         map.entry(r.webhook_id).or_default().push(r);
@@ -210,17 +206,16 @@ pub async fn optouts_of(db: &Db, webhook_id: i64, user_id: i64) -> sqlx::Result<
 
 /// 換掉某人對某個 webhook 的退出清單。回傳 (新加的, 拿掉的) 隧道。
 /// Replace one person's opt-outs for one webhook. Returns the tunnels (added, removed).
-pub async fn set_optouts(db: &Db, webhook_id: i64, user_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
-    let mut tx = db.begin_write().await?;
+pub async fn set_optouts(conn: &mut SqliteConnection, webhook_id: i64, user_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
     let before: Vec<i64> = sqlx::query_scalar("SELECT tunnel_id FROM telepy_webhook_optout WHERE webhook_id = ? AND user_id = ?")
         .bind(webhook_id)
         .bind(user_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?;
     let removed: Vec<i64> = before.iter().copied().filter(|t| !tunnel_ids.contains(t)).collect();
     let added: Vec<i64> = tunnel_ids.iter().copied().filter(|t| !before.contains(t)).collect();
     for t in &removed {
-        sqlx::query("DELETE FROM telepy_webhook_optout WHERE webhook_id = ? AND user_id = ? AND tunnel_id = ?").bind(webhook_id).bind(user_id).bind(t).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM telepy_webhook_optout WHERE webhook_id = ? AND user_id = ? AND tunnel_id = ?").bind(webhook_id).bind(user_id).bind(t).execute(&mut *conn).await?;
     }
     let now = now_db();
     for t in &added {
@@ -229,11 +224,15 @@ pub async fn set_optouts(db: &Db, webhook_id: i64, user_id: i64, tunnel_ids: &[i
             .bind(user_id)
             .bind(t)
             .bind(&now)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     }
-    tx.commit().await?;
     Ok((added, removed))
+}
+
+/// 分享給人的那一列現在算不算 ADMIN：沒到期，暫時升級的也還沒過。/ Whether a share is ADMIN now: it has not run out, and neither has a raise.
+fn admin_now() -> String {
+    format!("{} AND (CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END) = 'admin'", live(""))
 }
 
 /// 每條隧道現在的管理者（owner + 現在有效權限是 ADMIN 的分享對象）。/ Every tunnel's managers now (owner + ADMIN sharees in force).
@@ -243,42 +242,39 @@ pub async fn all_managers(db: &Db) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
     for (t, u) in owners {
         map.entry(t).or_default().push(u);
     }
-    let admins: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT tunnel_id, shared_with_id FROM tunnels_tunnelsharing WHERE \
-         (CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END) = 'admin'",
-    )
-    .bind(now_db())
-    .fetch_all(&db.read)
-    .await?;
+    let admins: Vec<(i64, i64)> = sqlx::query_as(&format!("SELECT tunnel_id, shared_with_id FROM tunnels_tunnelsharing WHERE {}", admin_now())).bind(now_db()).fetch_all(&db.read).await?;
     for (t, u) in admins {
         map.entry(t).or_default().push(u);
     }
     Ok(map)
 }
 
-/// 一條隧道現在的管理者：owner + 現在有效權限是 ADMIN 的分享對象（暫時升級過期了就不算）。
-/// A tunnel's managers now: the owner plus sharees whose permission in force is ADMIN (an ended raise doesn't count).
+/// 一條隧道現在的管理者：owner + 現在有效權限是 ADMIN 的分享對象（[`admin_now`]）。
+/// A tunnel's managers now: the owner plus sharees whose permission in force is ADMIN ([`admin_now`]).
 pub async fn tunnel_managers(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<i64>> {
     let owner: Option<i64> = sqlx::query_scalar("SELECT user_id FROM authorized_keys_reverseserverauthorizedkeys WHERE id = ?").bind(tunnel_id).fetch_optional(&db.read).await?;
-    let mut ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT shared_with_id FROM tunnels_tunnelsharing WHERE tunnel_id = ? AND \
-         (CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END) = 'admin'",
-    )
-    .bind(tunnel_id)
-    .bind(now_db())
-    .fetch_all(&db.read)
-    .await?;
+    let mut ids: Vec<i64> = sqlx::query_scalar(&format!("SELECT shared_with_id FROM tunnels_tunnelsharing WHERE tunnel_id = ? AND {}", admin_now()))
+        .bind(tunnel_id)
+        .bind(now_db())
+        .fetch_all(&db.read)
+        .await?;
     ids.extend(owner);
     Ok(ids)
 }
 
-pub async fn set_headers(db: &Db, id: i64, sealed: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE telepy_webhook SET headers = ? WHERE id = ?").bind(sealed).bind(id).execute(&db.write).await?;
+pub async fn set_headers(conn: &mut SqliteConnection, id: i64, sealed: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE telepy_webhook SET headers = ? WHERE id = ?").bind(sealed).bind(id).execute(conn).await?;
     Ok(())
 }
 
-pub async fn set_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<bool> {
-    Ok(sqlx::query("UPDATE telepy_webhook SET secret = ? WHERE id = ?").bind(sealed).bind(id).execute(&db.write).await?.rows_affected() > 0)
+pub async fn set_secret(conn: &mut SqliteConnection, id: i64, sealed: &str) -> sqlx::Result<bool> {
+    Ok(sqlx::query("UPDATE telepy_webhook SET secret = ? WHERE id = ?").bind(sealed).bind(id).execute(conn).await?.rows_affected() > 0)
+}
+
+/// 還沒有密鑰的就用這一把；已經有了（別人剛給過、剛換過）就留著原來的。回傳現在的那一把。
+/// Uses this secret for a webhook that has none yet, and keeps the one that is there (somebody just gave or rotated it). Returns the one it has now.
+pub async fn first_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("UPDATE telepy_webhook SET secret = CASE WHEN secret = '' THEN ? ELSE secret END WHERE id = ? RETURNING secret").bind(sealed).bind(id).fetch_optional(&db.write).await
 }
 
 /// 送完一則：記下結果。`count` = 這次算不算進連續失敗（測試送出不算）。回傳現在的連續失敗次數。
@@ -306,13 +302,13 @@ pub async fn record_result(db: &Db, id: i64, ok: bool, code: Option<i64>, error:
 /// 重新開啟了，就不關，回 None。
 /// Pause after `after` failures in a row. When this call paused it, returns it as it is now (it may have been renamed while the deliveries
 /// ran); None when one got through, or somebody turned it on again, in between.
-pub async fn pause(db: &Db, id: i64, after: i64, reason: &str) -> sqlx::Result<Option<WebhookRow>> {
+pub async fn pause(conn: &mut SqliteConnection, id: i64, after: i64, reason: &str) -> sqlx::Result<Option<WebhookRow>> {
     sqlx::query_as(&format!("UPDATE telepy_webhook SET enabled = 0, paused_reason = ?, updated_at = ? WHERE id = ? AND enabled = 1 AND failures >= ? RETURNING {COLS}"))
         .bind(reason)
         .bind(now_db())
         .bind(id)
         .bind(after)
-        .fetch_optional(&db.write)
+        .fetch_optional(conn)
         .await
 }
 
