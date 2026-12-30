@@ -31,16 +31,13 @@ import { ShareModalEditTargetUsersModal } from "@/components/tunnels/ShareModalE
 import { useGroupShares } from "@/hooks/useGroupShares";
 import { usePersonalGroups } from "@/hooks/usePersonalGroups";
 import { PersonalGroupsSection, usePersonalGroupEditor } from "@/components/groups/PersonalGroupsManager";
-import { hasFeature } from "@/lib/features";
-import { useAuth } from "@/lib/auth";
 import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
 import { groupShareSpots, memberParts, pausedText, sortedChoices, type GroupChoice, type GroupShare, type SharePermission } from "@/lib/groupShares";
+import { accountsUpTo, LEVEL_LABEL, LEVELS, levelsUpTo, stillHeld } from "@/lib/shareLevels";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { ReverseServerUsername } from "@/types/tunnel";
 import type { TranslationKey } from "@/locales/en";
-
-const PERM_KEY: Record<SharePermission, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
 
 const CHOICE_ROW = "flex cursor-pointer items-center gap-2.5 rounded-lg bg-card px-3 py-2 ring-1 ring-inset ring-border transition-colors hover:bg-muted/40 has-[:checked]:bg-primary/6 has-[:checked]:ring-primary/30";
 
@@ -49,8 +46,8 @@ interface Props {
     isOpen: boolean;
     tunnelUsernames: ReverseServerUsername[];
     readOnly: boolean;
-    /** 「分享通道」功能關著：只能收回。/ Sharing turned off: removing only. */
-    locked: boolean;
+    /** 「分享通道」功能關著：只能改少或收回。/ Sharing turned off: it can only be made less, or taken back. */
+    lessOnly: boolean;
     /** 你自己的存取是哪一筆給的：只能看（`ownGroupShare`）。/ The share your own access comes from: only to look at (`ownGroupShare`). */
     ownShare: number | null;
     /** 群組分享變了：人員分頁重新整理。/ A group share changed: the people tab refreshes. */
@@ -70,13 +67,10 @@ function PausedNote({ group }: { group: GroupShare | GroupChoice | undefined }) 
     );
 }
 
-export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, locked, ownShare, onChanged }: Props) {
+export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, lessOnly, ownShare, onChanged }: Props) {
     const { t } = useI18n();
-    const user = useAuth().user;
     const { list, busy, share, update, remove, reload, dialog } = useGroupShares(tunnelId, isOpen, onChanged);
-    // 個人群組要有「分享通道」功能（後端沒有就 403）。/ Personal groups need the share feature (the backend answers 403 otherwise).
-    const personalOn = hasFeature(user, "tunnels.share");
-    const personal = usePersonalGroups(isOpen && personalOn, () => {
+    const personal = usePersonalGroups(isOpen && !readOnly, () => {
         void reload();
         onChanged();
     });
@@ -104,9 +98,13 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
     // 清單重讀的時候，開著的問句還是要在。/ An open question stays while the list is read again.
     if (!list) return dialog;
     const manage = list.can_manage && !readOnly;
-    const canAdd = manage && !locked;
+    const canAdd = manage && !lessOnly;
     const choiceCount = choices.length;
-    const canPersonal = canAdd && personalOn && personal.list !== null;
+    const canMake = canAdd && personal.list !== null;
+    const levelsOf = (g: GroupShare) => (lessOnly ? levelsUpTo(g) : LEVELS);
+    // 正在改哪個群組的帳號：選得到的，和其中勾著的（跟「人員」那一頁一樣）。/ Which group's accounts are being changed: those to choose from, and the ticked ones of them (as on the people tab).
+    const held = lessOnly ? accountsUpTo(list.shares.find((g) => g.id === editing?.id)) : undefined;
+    const ticked = stillHeld(editing?.allowedIds ?? [], held);
 
     const submit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -119,9 +117,6 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
             setAccounts([]);
             setPreset("never");
             setDate("");
-        } else {
-            // 被拒絕：群組可能已經不在了（別處刪的沒有推播），重讀清單。/ Refused: the group may be gone (a delete elsewhere isn't pushed), re-read the list.
-            void reload();
         }
     };
 
@@ -140,7 +135,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                         <UsersRound size={20} />
                     </span>
                     <p className="text-sm text-muted-foreground">{t("share.group.none")}</p>
-                    {canPersonal && choiceCount === 0 && (
+                    {canMake && choiceCount === 0 && (
                         <>
                             <p className="mt-1 max-w-md text-xs text-muted-foreground">{t("share.group.noGroupsMake")}</p>
                             <Button type="button" size="sm" className="mt-3" onClick={editor.openNew}>
@@ -154,7 +149,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                 <ul className="divide-y divide-border/70" data-refresh-list>
                     {pageSlice(list.shares, pager.page, pager.size).map((g) => {
                         const own = g.id === ownShare;
-                        const canEdit = canAdd && !own;
+                        const canEdit = manage && !own;
+                        const canPick = canEdit && tunnelUsernames.length > 0 && !(lessOnly && accountsUpTo(g)?.length === 0);
                         return (
                             <li key={g.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
                                 <div className="flex min-w-0 flex-1 basis-56 items-center gap-3">
@@ -177,7 +173,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                                 </React.Fragment>
                                             ))}
                                         </span>
-                                        <ShareExpiryControl expiresAt={g.expires_at} editable={canEdit} onChange={(v) => update(g.id, { expires_at: v })} />
+                                        <ShareExpiryControl expiresAt={g.expires_at} editable={canEdit} noLaterThan={lessOnly ? (g.expires_at ?? null) : undefined} onChange={(v) => update(g.id, { expires_at: v })} />
                                         {manage && own && <span className="text-xs text-muted-foreground">{t("share.group.ownManage")}</span>}
                                     </span>
                                 </div>
@@ -185,7 +181,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                     {g.member_names && <MemberNamesPopover title={t("share.group.membersOf", { name: g.name })} names={g.member_names} disabled={g.member_disabled ?? []} />}
                                     <button
                                         type="button"
-                                        disabled={!canEdit || tunnelUsernames.length === 0}
+                                        disabled={!canPick}
                                         onClick={() => setEditing({ id: g.id, name: g.name, allowedIds: g.allowed_target_usernames.map((a) => a.id) })}
                                         className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground ring-1 ring-inset ring-border transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:cursor-default"
                                         title={g.allowed_target_usernames.map((a) => a.username).join(", ") || t("share.group.noAccounts")}
@@ -193,17 +189,17 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         <UserCog size={14} aria-hidden />
                                         <span>{t("share.thTargetUsers")}</span>
                                         <span className="tabular-nums text-foreground">{g.allowed_target_usernames.length}</span>
-                                        {canEdit && <Pencil size={12} aria-hidden />}
+                                        {canPick && <Pencil size={12} aria-hidden />}
                                     </button>
                                     <SelectBox
                                         value={g.permission_type}
                                         onValueChange={(v) => void update(g.id, { permission_type: v as SharePermission })}
-                                        disabled={!canEdit || busy}
+                                        disabled={!canEdit || busy || levelsOf(g).length < 2}
                                         aria-label={t("share.thPermission")}
                                         className="h-8 w-28 text-xs"
                                     >
-                                        {(Object.keys(PERM_KEY) as SharePermission[]).map((p) => (
-                                            <option key={p} value={p}>{t(PERM_KEY[p])}</option>
+                                        {levelsOf(g).map((p) => (
+                                            <option key={p} value={p}>{t(LEVEL_LABEL[p])}</option>
                                         ))}
                                     </SelectBox>
                                     {manage && own && <span className="hidden size-8 sm:block" aria-hidden="true" />}
@@ -230,7 +226,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
 
             {canAdd &&
                 (list.groups.length === 0 ? (
-                    canPersonal ? (
+                    canMake ? (
                         list.shares.length > 0 && (
                             <Callout tone="info" title={t("share.group.noGroups")}>
                                 <p>{t("share.group.noGroupsMake")}</p>
@@ -278,8 +274,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                             </fieldset>
                             <Field label={t("share.thPermission")}>
                                 <SelectBox value={perm} onValueChange={(v) => setPerm(v as SharePermission)}>
-                                    {(Object.keys(PERM_KEY) as SharePermission[]).map((p) => (
-                                        <option key={p} value={p}>{t(PERM_KEY[p])}</option>
+                                    {LEVELS.map((p) => (
+                                        <option key={p} value={p}>{t(LEVEL_LABEL[p])}</option>
                                     ))}
                                 </SelectBox>
                             </Field>
@@ -312,13 +308,13 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                         </div>
                     </form>
                 ))}
-            {!readOnly && locked && list.can_manage && <Callout tone="warning">{t("access.shareOff")}</Callout>}
 
-            {canPersonal && personal.list && (
+            {manage && personal.list && (canMake || personal.list.groups.length > 0) && (
                 <PersonalGroupsSection
                     groups={personal.list.groups}
                     limit={personal.list.limit}
                     busy={personal.busy}
+                    cannotAdd={editor.cannotAdd}
                     onNew={editor.openNew}
                     onEdit={editor.openEdit}
                     onDelete={editor.askDelete}
@@ -329,11 +325,12 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
             <ShareModalEditTargetUsersModal
                 isOpen={editing !== null}
                 username={editing?.name ?? null}
-                allowedIds={editing?.allowedIds ?? []}
+                allowedIds={ticked}
+                held={held}
                 tunnelUsernames={tunnelUsernames}
                 onClose={() => setEditing(null)}
                 onSave={async () => {
-                    if (editing && (await update(editing.id, { allowed_target_username_ids: editing.allowedIds }))) setEditing(null);
+                    if (editing && (await update(editing.id, { allowed_target_username_ids: ticked }))) setEditing(null);
                 }}
                 onAllowedIdsChange={(allowedIds) => setEditing((prev) => (prev ? { ...prev, allowedIds } : null))}
             />
@@ -364,7 +361,7 @@ export function GroupShareInfoDialog({ isOpen, onClose, share }: { isOpen: boole
     // 選的種類跟這筆分享不同時，用範例畫。/ When the picked kind differs from the share, draw an example.
     const real = share && share.kind === kind ? share : null;
     const spots = groupShareSpots(real);
-    const perm = real ? t(PERM_KEY[real.permission_type]) : t("share.permView");
+    const perm = t(LEVEL_LABEL[real?.permission_type ?? "view"]);
     const accounts = real ? real.allowed_target_usernames.map((a) => a.username).join(", ") || t("share.group.noAccounts") : "ubuntu";
     return (
         <Modal isOpen={isOpen} onClose={onClose} title={t("share.group.flow.title")} description={t("share.group.flow.description")} icon={<Users />} size="5xl">

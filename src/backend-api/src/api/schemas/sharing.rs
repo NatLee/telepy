@@ -201,6 +201,11 @@ pub struct NowThrough {
     pub from: Option<String>,
 }
 
+/// 分享的 403。/ A share's 403.
+pub const SHARE_REFUSED: &str = "Needs ADMIN / owner; a confirmation (step_up_required / step_up_refused); or feature_disabled: sharing (`tunnels.share`) is turned off for this person, who can make a share smaller and end it but give nobody more";
+/// 自己的群組的 403。/ A personal group's 403.
+pub const NOBODY_ADDED: &str = "Putting somebody in: no_tunnels (they own or administer no tunnel to share) or feature_disabled (sharing, `tunnels.share`, is turned off for them). Renaming the group and taking people out always work";
+
 /// 409 `share_changed` 的說明：能先問的路由都用這一句。/ What 409 `share_changed` means, on every route that can be asked first.
 pub const SHARE_CHANGED: &str = "share_changed: what it would change is no longer the list that `seen` stands for, or the tunnel's sharing is no longer the one that `state` stands for; nothing was done";
 

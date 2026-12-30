@@ -179,17 +179,15 @@ pub fn for_route(method: &str, path: &str) -> Option<Feature> {
         ("POST", ["api", "reverse", "server", "keys"]) => TunnelsCreate,
         ("POST", ["api", "reverse", "join"]) => TunnelsCreate,
 
+        // 分享：擋在門口的只有一定是給出去的。改一筆分享、改群組的成員可能是給、也可能是收回，由規矩看改了什麼來決定（`access_change::judge`、
+        // `api::personal_groups::cannot_add`）：收回永遠可以做。
+        // Sharing: only what can do nothing but give is stopped at the door. Changing a share or who is in a group may give or take, and the rules decide by what it changes
+        // (`access_change::judge`, `api::personal_groups::cannot_add`): taking access away always works.
         ("POST", ["tunnels", "share", _]) => TunnelsShare,
-        ("PATCH", ["tunnels", "share", _, _, ..]) => TunnelsShare,
-        ("PATCH", ["tunnels", "update-permission", ..]) => TunnelsShare,
         ("GET", ["tunnels", "available-users", ..]) => TunnelsShare,
         ("POST", ["api", "reverse", "server", _, "group-shares"]) => TunnelsShare,
-        ("PATCH", ["api", "reverse", "server", _, "group-shares", _]) => TunnelsShare,
         ("POST", ["api", "reverse", "access-requests", _, "approve"]) => TunnelsShare,
-        // 個人群組只用來分享：建立、修改、預告要這個功能。讀（含我所在的群組）、刪、退出不擋 —— 收回永遠可以做。
-        // Personal groups exist for sharing: creating, changing and previewing need the feature. Reading (incl. the groups
-        // I'm in), deleting and leaving stay open — taking access away always works.
-        ("POST" | "PATCH", ["api", "user", "groups", ..]) => TunnelsShare,
+        ("POST", ["api", "user", "groups"]) => TunnelsShare,
 
         // 工具箱：新增 / 改 / 刪片段（用片段 = 打進終端機，要「網頁終端機」）。/ Toolbox: snippet writes (running one needs the terminal).
         ("POST", ["api", "snippets"]) => Toolbox,
@@ -379,12 +377,13 @@ impl Features {
     }
 
     pub async fn policy(&self) -> sqlx::Result<Arc<Policy>> {
-        let read = async || {
-            let grants = db::features::grants(&self.db).await?;
-            let members = db::features::memberships(&self.db).await?;
-            Ok(Policy::from_rows(&grants, &members))
-        };
-        self.cache.read(read).await
+        self.cache.read(async || self.read().await).await
+    }
+
+    async fn read(&self) -> sqlx::Result<Policy> {
+        let grants = db::features::grants(&self.db).await?;
+        let members = db::features::memberships(&self.db).await?;
+        Ok(Policy::from_rows(&grants, &members))
     }
 
     pub fn invalidate(&self) {
@@ -397,12 +396,23 @@ impl Features {
         }
         Ok(self.policy().await?.allowed(user, f))
     }
+
+    /// [`Self::allowed`]，照資料庫現在的樣子，不看放著的那份：拿著寫入鎖要判一件事的時候用。剛提交的改動，快取要過一下才作廢。
+    /// [`Self::allowed`] by the database as it is now, whatever is kept: for judging something while the write lock is held. A change that has just been committed takes a
+    /// moment to clear what is kept.
+    pub async fn allowed_now(&self, user: &User, f: Feature) -> sqlx::Result<bool> {
+        Ok(user.is_superuser || self.read().await?.allowed(user, f))
+    }
 }
 
 pub const DISABLED_CODE: &str = "feature_disabled";
 
 /// 給人看的拒絕說明（REST 的 `error`、MCP 的 tool error）。/ The human explanation (REST `error`, MCP tool error).
 pub fn disabled_message(f: Feature) -> String {
+    // 分享關掉了還是收得回來，所以這一句說得出能做什麼。/ With sharing turned off access can still be taken back, so this one says what can be done.
+    if f == Feature::TunnelsShare {
+        return "Sharing tunnels is turned off for your account: you can make a share smaller, stop it, and take people out of your groups, but you can't give anybody more. Ask an administrator if you need it.".to_string();
+    }
     format!("{} is turned off for your account. Ask an administrator if you need it.", f.label())
 }
 
@@ -561,20 +571,22 @@ mod tests {
             ("POST", "/api/reverse/join", Some(TunnelsCreate)),
             ("GET", "/api/reverse/join/3", None),
             ("POST", "/tunnels/share/4", Some(TunnelsShare)),
-            ("PATCH", "/tunnels/share/4/7", Some(TunnelsShare)),
-            ("PATCH", "/tunnels/share/4/7/expiry", Some(TunnelsShare)),
-            ("PATCH", "/tunnels/update-permission/4/7", Some(TunnelsShare)),
+            ("GET", "/tunnels/available-users/4", Some(TunnelsShare)),
+            // 改一筆分享可能是給也可能是收回：門口不擋，看改了什麼（`tests/sharing_off.rs`）。/ Changing a share may give or take: open here, decided by what it changes.
+            ("PATCH", "/tunnels/share/4/7", None),
+            ("PATCH", "/tunnels/share/4/7/expiry", None),
+            ("PATCH", "/tunnels/update-permission/4/7", None),
             ("DELETE", "/tunnels/unshare/4/7", None),
             ("GET", "/tunnels/shared-users/4", None),
             ("POST", "/api/reverse/server/4/group-shares", Some(TunnelsShare)),
-            ("PATCH", "/api/reverse/server/4/group-shares/9", Some(TunnelsShare)),
+            ("PATCH", "/api/reverse/server/4/group-shares/9", None),
             ("DELETE", "/api/reverse/server/4/group-shares/9", None),
             ("GET", "/api/reverse/server/4/group-shares", None),
             ("GET", "/api/user/groups", None),
             ("POST", "/api/user/groups", Some(TunnelsShare)),
-            ("PATCH", "/api/user/groups/3", Some(TunnelsShare)),
-            ("POST", "/api/user/groups/3/preview", Some(TunnelsShare)),
-            ("POST", "/api/user/groups/3/members", Some(TunnelsShare)),
+            ("PATCH", "/api/user/groups/3", None),
+            ("POST", "/api/user/groups/3/preview", None),
+            ("POST", "/api/user/groups/3/members", None),
             ("DELETE", "/api/user/groups/3", None),
             ("DELETE", "/api/user/groups/3/membership", None),
             ("GET", "/api/user/users", None),

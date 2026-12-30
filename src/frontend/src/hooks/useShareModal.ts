@@ -111,6 +111,8 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             if (!answer) return false;
             if (!answer.res.ok) {
                 showError(responseError(answer.res, answer.data, failed));
+                // 別人剛改過的，不一定有通知：重讀，開著的視窗才是現在的樣子。/ Not everybody who manages a tunnel is notified of what others change: read again, so that what is open shows it as it is now.
+                fetchUsers();
                 return false;
             }
             done?.(answer.data);
@@ -209,12 +211,13 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         await change({ method: "POST", request: () => ({ path: `/tunnels/share/${tunnelId}`, body: ownShareBody(row) }) }, t("share.shareFailed"), () => showSuccess(t("share.group.ownDone", { username: row.username })));
     };
 
-    const handleSaveAllowed = async () => {
+    /** 改能用哪些帳號：`allowedIds` = 視窗上勾著的。/ Change which accounts they can use: `allowedIds` = those ticked in the dialog. */
+    const handleSaveAllowed = async (allowedIds: number[]) => {
         const editing = editTargetUsersModal;
         if (!tunnelId || !editing) return;
         const what: ShareChange = {
             method: "PATCH",
-            request: () => ({ path: `/tunnels/share/${tunnelId}/${editing.userId}/allowed-usernames`, body: { allowed_target_username_ids: editing.allowedIds } }),
+            request: () => ({ path: `/tunnels/share/${tunnelId}/${editing.userId}/allowed-usernames`, body: { allowed_target_username_ids: allowedIds } }),
         };
         // 成功的提示由 WebSocket 通知帶來。/ The success toast comes with the WebSocket notification.
         await change(what, t("share.updateAllowedFailed"), () => setEditTargetUsersModal(null));

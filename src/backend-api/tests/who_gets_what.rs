@@ -38,7 +38,7 @@ impl Scene {
     }
 
     /// 等到有這麼多個改動在排隊。/ Waits until this many changes are waiting for their turn.
-    async fn in_line(&self, n: usize) {
+    pub(crate) async fn in_line(&self, n: usize) {
         wait::until(&format!("{n} to wait for their turn"), wait::LIMIT, || self.lab.app.state.access.waiting() == n).await;
     }
 
@@ -305,7 +305,7 @@ async fn writes(s: &Scene, sql: &str) {
 }
 
 /// 兩個都在等著寫：第一個寫完，第二個才輪到。/ Both waiting to write: the second gets its turn once the first has written.
-async fn one_after_the_other<A, B>(s: &Scene, first: impl std::future::Future<Output = A>, second: impl std::future::Future<Output = B>) -> (A, B) {
+pub(crate) async fn one_after_the_other<A, B>(s: &Scene, first: impl std::future::Future<Output = A>, second: impl std::future::Future<Output = B>) -> (A, B) {
     let db = &s.lab.app.state.db;
     let writer = db.write.acquire().await.unwrap();
     let to_write = async |n: usize| wait::until(&format!("{n} to wait for the writer"), wait::LIMIT, || db.waiting_to_write() == n).await;

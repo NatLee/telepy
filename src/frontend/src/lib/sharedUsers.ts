@@ -27,17 +27,18 @@ export interface SharedUserActions {
 }
 
 /**
- * 群組給的到群組分頁改，或改成對方自己的；功能關著（`locked`）時只能收回。自己那一列只能看：「管理」把自己改掉，下一步就
- * 改不回來了，要放手就離開通道，那裡會先說之後會怎樣。
- * What a group gives is changed on the Groups tab, or made their own; with the feature off (`locked`) only taking away is
- * left. Your own row is only to look at: an ADMIN who changes it can't change it back, and to give your access up you leave
- * the tunnel, which says first what happens then.
+ * 群組給的到群組分頁改，或改成對方自己的。分享被關掉的人（`lessOnly`）照樣改得了，只是都只能變少（`shareLevels.ts`）；改成對方自己的
+ * 是新的一筆，就不行。自己那一列只能看：「管理」把自己改掉，下一步就改不回來了，要放手就離開通道，那裡會先說之後會怎樣。
+ * What a group gives is changed on the Groups tab, or made their own. Somebody with sharing turned off (`lessOnly`) can still
+ * change a share, only everything can but get smaller (`shareLevels.ts`); making it their own is a new share, which they can't.
+ * Your own row is only to look at: an ADMIN who changes it can't change it back, and to give your access up you leave the
+ * tunnel, which says first what happens then.
  */
-export function sharedUserActions(row: { id: number; via_group?: unknown }, by: { me?: number; readOnly?: boolean; locked?: boolean }): SharedUserActions {
+export function sharedUserActions(row: { id: number; via_group?: unknown }, by: { me?: number; readOnly?: boolean; lessOnly?: boolean }): SharedUserActions {
     const mine = row.id === by.me;
     const may = !mine && !by.readOnly;
     const viaGroup = !!row.via_group;
-    return { mine, edit: may && !by.locked && !viaGroup, makeOwn: may && !by.locked && viaGroup, stop: may && !viaGroup };
+    return { mine, edit: may && !viaGroup, makeOwn: may && !by.lessOnly && viaGroup, stop: may && !viaGroup };
 }
 
 /**

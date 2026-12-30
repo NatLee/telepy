@@ -135,10 +135,12 @@ impl<'a> Giving<'a> {
     }
 
     /// 這樣給了之後，會不會有哪一刻比現在多。自己有的，結束之後群組給什麼照伺服器說的（給得最多的那一段）；經由群組有的不必算：之後再回到群組，不會比現在的這一列多。
+    /// `alone` = 只拿自己的那一份比，群組給什麼都不算：伺服器擋分享被關掉的人就是這樣看的，要不要先確認則是連群組一起看（`access_change/rules.rs`）。
     /// Whether there would be any moment with more than now. For somebody with their own, what the groups give after it is what the server says (the stretch that gives
     /// most); for one who has it through a group there is nothing to add: going back to the group later is never more than the row they have now.
-    fn gives_more(&self, will: &Access) -> bool {
-        let gives = self.who.own().map(|own| own.at("without_own"));
+    /// `alone` = that share of their own held against itself, whatever a group gives: so the server goes when it stops somebody whose sharing is turned off, while for a confirmation the groups count too (`access_change/rules.rs`).
+    fn gives_more(&self, will: &Access, alone: bool) -> bool {
+        let gives = self.who.own().filter(|_| !alone).map(|own| own.at("without_own"));
         let after = gives.and_then(|gives| Some((Access::of(gives)?, gives.at("from").as_str().and_then(table::parse_iso))));
         self.had.as_ref().is_none_or(|had| will.exceeds(had, after.as_ref()))
     }
@@ -159,12 +161,14 @@ impl<'a> Giving<'a> {
         Statement { about: self.now_and_then(will), others: told.at_once().into_iter().chain(told.once_ended()).collect(), exactly: Some(told.others(None)), kept: told.kept() }
     }
 
-    /// 這一頁的「結果」：會怎樣、還會牽動誰（`also`）；這條通道給更多時要先確認是你的話，現在就說只能在網頁上做。
-    /// The page's result: how it will be and who else changes (`also`); and when the tunnel asks to confirm it's you before anybody gets more, that this works only on the web.
+    /// 這一頁的「結果」：會怎樣、還會牽動誰（`also`）；給更多而做不了的話（分享被關掉了，或這條通道要先確認是你、只能在網頁上），現在就說。
+    /// The page's result: how it will be and who else changes (`also`); and when it gives more and can't be done here (sharing is turned off, or the tunnel confirms it's you first, which works only on the web), that is said now.
     pub fn result(&self, will: &Access, lasts: Option<i64>, also: Vec<String>) -> Vec<String> {
         let mut out = self.says(&self.who.text(), will, lasts);
         out.extend(also);
-        if self.on.asks_first() && self.gives_more(will) {
+        if self.on.people.less_only && self.gives_more(will, true) {
+            out.push(ts!("This gives more than now, and Telepy won't do that: sharing is turned off for your account.").to_string());
+        } else if self.on.asks_first() && self.gives_more(will, false) {
             out.push(tr!("This gives more than now, and {} asks for a confirmation first: that works only in the web app, {}", self.on.name(), self.web));
         }
         out
@@ -552,6 +556,20 @@ mod tests {
             (&asks_first, "heidi", &gap, None, vec![format!("heidi can sign in to nas as pi, until {}", ui::moment(longer, NOW)), format!("After that heidi is out until {begins}, and from then on has what group:ops gives: edit, pi."), more.into()]),
         ] {
             assert_eq!(giving(on, who).result(will, lasts, Vec::new()), want, "{who}");
+        }
+        // 分享被關掉的人：選了給更多的，現在就說不會做；給少的不說。要先確認的通道也一樣，去網頁上也沒有用。伺服器看的是自己的這一份，不管群組之後給多少：早一點結束是給少，不再結束是給多。
+        // 早一點結束，群組給的就早一點來：要先確認的通道看的是這個，所以那一步只有網頁做得到，照樣要先說。
+        // For somebody whose sharing is turned off, choosing more says at once that it won't be done, and choosing less says nothing. The same on a tunnel that confirms first: the web wouldn't do it either.
+        // The server goes by their own share, whatever a group gives after it: a sooner end is less, and no end any more is more.
+        // With a sooner end, what a group gives comes sooner. That is what a tunnel that confirms first goes by, so there it takes the web, and that is said beforehand as ever.
+        let refused = "This gives more than now, and Telepy won't do that: sharing is turned off for your account.";
+        for mut on in [nas(false), nas(true)] {
+            on.people.less_only = true;
+            let sooner = if on.asks_first() { vec![more] } else { vec![] };
+            for (who, will, want) in [("dave", &edit, vec![refused]), ("frank", &edit, vec![refused]), ("dave", &view, vec![refused]), ("dave", &short, sooner), ("carol", &edit, vec![])] {
+                let says = giving(&on, who).result(will, None, Vec::new());
+                assert_eq!(says.iter().filter(|line| line.starts_with("This gives more")).map(String::as_str).collect::<Vec<_>>(), want, "{who}");
+            }
         }
         // 還會牽動誰接在後面，網頁那一句還是最後。/ Who else changes comes behind it, the sentence about the web still last.
         let all = giving(&asks_first, "alice").result(&view, None, vec!["Also: x".into()]);

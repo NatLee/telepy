@@ -13,10 +13,11 @@ export interface ShareModalEditTargetUsersModalProps {
     isOpen: boolean;
     username: string | null;
     allowedIds: number[];
+    /** 分享被關掉的人只能取消現在有的：現在有哪些；不給 = 都勾得到。/ Somebody with sharing turned off can only take away what there is now: which those are; left out = any can be ticked. */
+    held?: number[];
     tunnelUsernames: ReverseServerUsername[];
     onClose: () => void;
     onSave: () => void;
-    /** 僅傳入非「自己建立」的使用者 id 變更；created_by 與 username 相同者由後端視為必含。 Only non-self-created user id changes; backend treats self-created as always allowed. */
     onAllowedIdsChange: (allowedIds: number[]) => void;
 }
 
@@ -24,6 +25,7 @@ export function ShareModalEditTargetUsersModal({
     isOpen,
     username,
     allowedIds,
+    held,
     tunnelUsernames,
     onClose,
     onSave,
@@ -49,7 +51,7 @@ export function ShareModalEditTargetUsersModal({
         >
             <div className="flex flex-col divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
                 {tunnelUsernames.map((targetUser) => {
-                    const selfCreated = !!targetUser.created_by && targetUser.created_by === username;
+                    const locked = held !== undefined && !held.includes(targetUser.id);
                     return (
                         <label
                             key={targetUser.id}
@@ -57,8 +59,8 @@ export function ShareModalEditTargetUsersModal({
                         >
                             <input
                                 type="checkbox"
-                                checked={selfCreated || allowedIds.includes(targetUser.id)}
-                                disabled={selfCreated}
+                                checked={allowedIds.includes(targetUser.id)}
+                                disabled={locked}
                                 onChange={(e) => {
                                     if (e.target.checked) {
                                         onAllowedIdsChange([...allowedIds, targetUser.id]);

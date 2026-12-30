@@ -189,9 +189,9 @@ pub async fn parse_members(state: &AppState, body: &Value) -> ApiResult<Option<V
     Ok(Some(ids))
 }
 
-/// 增減成員的 body：`{add?, remove?}`，至少一個非空、id 要存在。回傳去重排序後的 (add, remove)。
-/// A member delta body `{add?, remove?}`: at least one non-empty, ids must exist. Returns (add, remove) de-duplicated.
-pub async fn parse_delta(state: &AppState, body: &Value, active_only: bool) -> ApiResult<(Vec<i64>, Vec<i64>)> {
+/// 增減成員的 body：`{add?, remove?}`，至少一個非空。只看寫得對不對，不問有沒有這些人。回傳去重排序後的 (add, remove)。
+/// A member delta body `{add?, remove?}`: at least one non-empty. Only whether it is written right, not whether those people exist. Returns (add, remove) de-duplicated.
+pub fn delta_ids(body: &Value) -> ApiResult<(Vec<i64>, Vec<i64>)> {
     let list = |key: &str| -> ApiResult<Vec<i64>> {
         let Some(v) = body.get(key) else { return Ok(vec![]) };
         let Some(arr) = v.as_array() else { return Err(ApiError::field(key, "Must be a list of user ids.")) };
@@ -209,16 +209,23 @@ pub async fn parse_delta(state: &AppState, body: &Value, active_only: bool) -> A
     if add.is_empty() && remove.is_empty() {
         return Err(ApiError::bad_request("Send add and / or remove with at least one user id."));
     }
-    let users = db::users::all_ordered(&state.db).await?;
-    let known: HashSet<i64> = users.iter().filter(|u| !active_only || u.is_active).map(|u| u.id).collect();
-    let everyone: HashSet<i64> = users.iter().map(|u| u.id).collect();
-    if let Some(bad) = add.iter().find(|id| !known.contains(id)) {
-        return Err(ApiError::field("add", format!("User {bad} does not exist{}.", if active_only { " or is disabled" } else { "" })));
+    Ok((add, remove))
+}
+
+/// 每個編號都要是站上的人（停用的也算）；第一個不是的，說在 `field` 上。/ Every number has to be somebody on the site (disabled ones count); the first that isn't is told under `field`.
+pub async fn all_exist(state: &AppState, field: &str, ids: &[i64]) -> ApiResult<()> {
+    if ids.is_empty() {
+        return Ok(());
     }
-    // 拿掉的只要帳號存在就好（停用的也能移出）。/ Removing only needs the account to exist (disabled ones can leave).
-    if let Some(bad) = remove.iter().find(|id| !everyone.contains(id)) {
-        return Err(ApiError::field("remove", format!("User {bad} does not exist.")));
-    }
+    let everyone: HashSet<i64> = db::users::all_ordered(&state.db).await?.iter().map(|u| u.id).collect();
+    ids.iter().find(|id| !everyone.contains(id)).map_or(Ok(()), |bad| Err(ApiError::field(field, format!("User {bad} does not exist."))))
+}
+
+/// 管理員改成員用的 [`delta_ids`]：人要存在（停用的也放得進、拿得出）。/ [`delta_ids`] for administrators: the people have to exist (disabled ones can come and go too).
+async fn parse_delta(state: &AppState, body: &Value) -> ApiResult<(Vec<i64>, Vec<i64>)> {
+    let (add, remove) = delta_ids(body)?;
+    all_exist(state, "add", &add).await?;
+    all_exist(state, "remove", &remove).await?;
     Ok((add, remove))
 }
 
@@ -474,7 +481,7 @@ async fn delete_share_group(State(state): State<AppState>, Acting(me, actor, ask
 async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     db::features::group(&state.db, id).await?.ok_or_else(no_such_role)?;
-    let (add, remove) = parse_delta(&state, &body, false).await?;
+    let (add, remove) = parse_delta(&state, &body).await?;
     let mut change = state.gateway.event_log().change().await?;
     let group = db::features::role_on(change.conn(), id).await?.ok_or_else(no_such_role)?;
     let (added, removed) = db::features::role_delta_on(change.conn(), id, &add, &remove).await?.ok_or_else(no_such_role)?;
@@ -489,7 +496,7 @@ async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 async fn share_group_members(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     share_group_or_404(&state, id).await?;
-    let (add, remove) = parse_delta(&state, &body, false).await?;
+    let (add, remove) = parse_delta(&state, &body).await?;
     let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
     access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::Members { group: id, edit }]) }).await?;
     Ok(Json(policy_json(&state).await?))

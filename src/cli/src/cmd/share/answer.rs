@@ -25,7 +25,7 @@ const LENGTHS: [i64; 6] = [3600, 4 * 3600, 8 * 3600, 86_400, 3 * 86_400, 7 * 86_
 pub(super) fn approve(api: Api, a: ShareApprove) -> Result<i32> {
     let how = How::of(&api, a.yes, a.json);
     number_said(&how, a.request, &APPROVE)?;
-    let (api, me, d) = ready(api, how.someone)?;
+    let (api, me, d) = ready_to_give(api, how.someone)?;
     let hands = Live { api: &api, how: &how };
     let to = To { api: &api, me: &me, hands: &hands };
     let inbox = requests::waiting(&api, &d.tunnels)?;
@@ -35,13 +35,13 @@ pub(super) fn approve(api: Api, a: ShareApprove) -> Result<i32> {
     loop {
         let w = match a.request {
             Some(id) => to.found(&inbox, id)?,
-            None => pick_one(&inbox, &APPROVE, ts!("approve which request?"), &api.server, |w| w.no_approval(&me))?,
+            None => pick_one(&inbox, &APPROVE, ts!("approve which request?"), &api.server, |w| w.no_approval(&me.name))?,
         };
         if a.request.is_none() && a.for_.is_some() {
             choose::say_line(&d.tunnels, &APPROVE, None, &[number(w)]);
         }
         let mut at = to.read(d.tunnels.clone(), w.tunnel, w.id())?;
-        let mut approving = Approving { to: &to, how: &how, picked: a.request.is_none(), secs: a.for_, making: Making::of(&hands, &me) };
+        let mut approving = Approving { to: &to, how: &how, picked: a.request.is_none(), secs: a.for_, making: Making::of(&hands, &me.name) };
         if let Some(code) = change::rounds(&mut at, |at| to.again(at), |at| approving.round(at))? {
             return Ok(code);
         }
@@ -57,12 +57,12 @@ pub(super) fn decline(api: Api, a: ShareDecline) -> Result<i32> {
         None => {
             let inbox = requests::waiting(&api, &d.tunnels)?;
             inbox.say_unread(&api);
-            let w = pick_one(&inbox, &DECLINE, ts!("decline which request?"), &api.server, |w| w.mine(&me))?;
+            let w = pick_one(&inbox, &DECLINE, ts!("decline which request?"), &api.server, |w| w.mine(&me.name))?;
             choose::say_line(&d.tunnels, &DECLINE, None, &[number(w)]);
             w.id()
         }
     };
-    let entry = ui::wait(&tr!("Declining request {id}"), || api.json(Method::POST, &format!("/api/reverse/access-requests/{id}/deny"), None)).map_err(|e| undecided(e, id, &me))?;
+    let entry = ui::wait(&tr!("Declining request {id}"), || api.json(Method::POST, &format!("/api/reverse/access-requests/{id}/deny"), None)).map_err(|e| undecided(e, id, &me.name))?;
     let nowhere = Value::Null;
     let w = Waiting { tunnel: d.tunnels.iter().find(|t| t.at("id") == entry.at("tunnel_id")).unwrap_or(&nowhere), entry };
     if a.json {
@@ -374,7 +374,7 @@ impl Reading {
 /// 問哪一台伺服器，和我是誰。/ Which server is asked, and who I am.
 struct To<'a> {
     api: &'a Api,
-    me: &'a str,
+    me: &'a Me,
     hands: &'a dyn Hands,
 }
 
@@ -386,7 +386,7 @@ impl To<'_> {
         }
         // 只是問，不會核准它。/ This only asks and approves nothing.
         match self.hands.look(&tr!("Looking for request {id}"), &[request(id, 3600)]).pop() {
-            Some(Err(e)) => Err(unanswered(e, id, self.me)),
+            Some(Err(e)) => Err(unanswered(e, id, &self.me.name)),
             _ => bail!(ts!("Telepy didn't answer; try again in a moment.")),
         }
     }
@@ -435,7 +435,7 @@ impl Approving<'_> {
         let (w, on) = (at.waiting(), &at.on);
         let all = lengths(w.secs());
         let some: Vec<Request> = all.iter().map(|secs| request(w.id(), *secs)).collect();
-        let told = self.making.look(on, ts!("Asking Telepy what it would change"), &some).map_err(|e| unanswered(e, w.id(), self.to.me))?;
+        let told = self.making.look(on, ts!("Asking Telepy what it would change"), &some).map_err(|e| unanswered(e, w.id(), &self.to.me.name))?;
         let Some(told) = told else { return Ok(self.making.again()) };
         if let Some(no) = told.iter().find_map(Told::refused) {
             return Err(change::refusal(self.to.api, on, no));
@@ -470,7 +470,7 @@ impl Approving<'_> {
         let (this, yes) = (Approval::of(&w, on, now()), self.how.yes);
         let change = Change { on: on.into(), request: &request(w.id(), secs), doing: &tr!("Approving request {}", w.id()), see: &at.see() };
         let made = self.making.make(&change, |told| this.statement(told, secs), |told, stale| (!yes).then(|| this.question(told, secs, stale)));
-        let Some(made) = made.map_err(|e| unanswered(e, w.id(), self.to.me))? else { return Ok(self.making.again()) };
+        let Some(made) = made.map_err(|e| unanswered(e, w.id(), &self.to.me.name))? else { return Ok(self.making.again()) };
         let code = match made {
             Made::Done(did) if self.how.json => {
                 let mut out = did.told.json(true);

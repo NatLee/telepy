@@ -77,6 +77,8 @@ export function useGroupShares(tunnelId: number | null, isOpen: boolean, onChang
             if (!answer) return false;
             if (!answer.res.ok) {
                 showError(responseError(answer.res, answer.data, failed));
+                // 群組可能已經不在了，或分享被別人改過（不一定有通知）：重讀。/ The group may be gone, or somebody else changed the share (not everything is notified): read again.
+                void load();
                 return false;
             }
             showSuccess(ok);

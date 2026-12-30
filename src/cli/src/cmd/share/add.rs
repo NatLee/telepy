@@ -21,7 +21,7 @@ pub(super) fn run(api: Api, a: ShareAdd) -> Result<i32> {
     if let Some(no) = a.access.contradicts() {
         return Err(Unsaid(no.to_string()).into());
     }
-    let (api, me, d) = ready(api, how.someone)?;
+    let (api, me, d) = ready_to_give(api, how.someone)?;
     let menus = Menus {
         sub: "add",
         which: ts!("share which tunnel?"),
@@ -34,7 +34,7 @@ pub(super) fn run(api: Api, a: ShareAdd) -> Result<i32> {
         nobody: |tunnel| tr!("There is nobody left to share {tunnel} with: everyone on this Telepy has it already. To change what somebody has: telepy share edit"),
     };
     let hands = Live { api: &api, how: &how };
-    let mut adding = Adding { api: &api, how: &how, typed: &a.access, chosen: None, now: now(), making: Making::of(&hands, &me) };
+    let mut adding = Adding { api: &api, how: &how, typed: &a.access, chosen: None, now: now(), making: Making::of(&hands, &me.name) };
     menu::walk(&api, d, &me, typed, &menus, |spot| adding.round(spot))
 }
 

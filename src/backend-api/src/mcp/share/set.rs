@@ -60,6 +60,18 @@ fn only_through_groups(now: &World, tunnel: i64, person: i64, tz: i32) -> Option
     Some(format!("{has}, so there is no share of their own to end.{off} Taking them out of a group reaches every tunnel that group is shared with; ending a group's share takes {nas} from everybody who has it through that group. Ask the person which they mean."))
 }
 
+/// 「分享通道」被關掉的人說了一個不在名單上的名字：不說站上有沒有，只說像名單上的哪一個。
+/// Somebody with "Share tunnels" turned off named one who isn't on the list: whether they are on the site isn't said, only whom on the list it is like.
+fn nothing_there(who: Whom, near: &[String], groups: &Known, tunnel: &str) -> String {
+    let (name, near) = match who {
+        Whom::Person(name) if groups.iter().any(|(_, group)| *group == name) => (name.to_string(), vec![named(name)]),
+        Whom::Person(name) => (name.to_string(), near.to_vec()),
+        Whom::Group(name) => (named(name), near.to_vec()),
+    };
+    let meant = if near.is_empty() { String::new() } else { format!(" Ask the person whether they mean {}.", said::list(&near, "or")) };
+    format!("{}, so only what somebody already has can be made smaller, and {} has nothing on {}.{meant}", said::SHARING_OFF, quoted(&name), quoted(tunnel))
+}
+
 /// 網頁上管這條通道分享的那一頁。/ The page on the web where this tunnel's sharing is managed.
 fn access_page(tunnel: i64) -> String {
     format!("/tunnels/{tunnel}?tab=access")
@@ -74,12 +86,16 @@ impl Call {
         let on = now.tunnels.get(&t.id).ok_or_else(|| gone(&t))?;
         let (me, tunnel, shares) = (self.p.user.clone(), t.id, shares_on(&now, t.id));
 
-        // 全站的人；能分享的群組，加上已經分享給的。/ Everybody on the site; the groups that can be shared with, and those it is shared with already.
-        let everybody = db::users::all_except(&self.state.db, &[]).await?;
-        let choices = db::group_shares::share_choices(&self.state.db, me.id, tunnel).await?;
-        let people = everybody.iter().map(|(id, name, ..)| (*id, name.as_str())).collect();
+        // 全站的人；能分享的群組，加上已經分享給的。「分享通道」被關掉的人只能把已經給的改少，所以只在這條通道的名單上找，站上還有誰不說。
+        // Everybody on the site; the groups that can be shared with, and those it is shared with already. Somebody with "Share tunnels" turned off can only make smaller what was given, so names
+        // are looked for on this tunnel's list alone, and who else is on the site isn't told.
+        let gives = !self.p.feature_denied(Feature::TunnelsShare);
+        let everybody = if gives { db::users::all_except(&self.state.db, &[]).await? } else { Vec::new() };
+        let choices = if gives { db::group_shares::share_choices(&self.state.db, me.id, tunnel).await? } else { Vec::new() };
+        let people = if gives { everybody.iter().map(|(id, name, ..)| (*id, name.as_str())).collect() } else { people_on(&now, tunnel) };
         let groups = choices.iter().map(|(id, name, ..)| (*id, name.as_str())).chain(shares.iter().map(|(_, id, name)| (*id, *name))).collect();
         let (who, id) = whom(&args.who, &people, &groups).map_err(|why| match (&why, Whom::read(&args.who)) {
+            (Miss::Unknown { near }, said) if !gives => No::Said(nothing_there(said, near, &groups, &on.name)),
             (Miss::Unknown { .. }, Whom::Person(name)) if groups.iter().any(|(_, group)| *group == name) => {
                 No::Said(format!("there is no person called {}. {} is a group: ask the person whether they mean everybody in it.", quoted(name), quoted(&named(name))))
             }
@@ -95,10 +111,13 @@ impl Call {
                 if id == t.user_id {
                     return Err(No::Said(format!("{} owns {} and can do everything there already.", quoted(name), quoted(&on.name))));
                 }
-                if everybody.iter().any(|(one, .., active)| *one == id && !active) {
+                // 帳號停用的人：新的給不了，自己已經有的還改得了，跟網頁一樣。/ Somebody whose account is switched off: nothing new can be given, and what they have of their own can still be changed, as on the web.
+                let own = now.rows.get(&(tunnel, id)).is_some_and(|row| row.group_share.is_none());
+                let off = || now.people.get(&id).map_or_else(|| everybody.iter().any(|(one, .., active)| *one == id && !active), |on_the_list| !on_the_list.active);
+                if !own && off() {
                     return Err(No::Said(said::switched_off(name)));
                 }
-                if now.rows.get(&(tunnel, id)).is_some_and(|row| row.group_share.is_none()) {
+                if own {
                     let edit = Change::Edit { tunnel, person: id, level: Some(level), accounts, expires_at: Some(ends) };
                     sharing::change(&self.state, &me, &t, id, self.ask(edit, read(tunnel, args.state))).await
                 } else {

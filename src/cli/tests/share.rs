@@ -1906,31 +1906,114 @@ async fn a_script_keeps_groups() {
     let (code, said, err) = run(&mut telepy(home.path(), &["share", "group"], &by_token(&base, &limited)));
     assert!(code == 4 && said.is_empty() && flat(&err).starts_with("telepy: This sign-in works for some of your tunnels only") && flat(&err).ends_with("Use an API token that isn't limited to some tunnels."), "{code}: {err}");
 
-    // 管理員關掉「分享通道」：群組只剩看和刪除，連拿掉人、改名都不行（伺服器的規則，跟網頁一樣）。還沒選、還沒列出任何東西就說。
-    // An admin turned "Share tunnels" off: groups can only be looked at and deleted; not even taking somebody out or renaming works (the server's rule, as on the web). It is said before anything is picked or listed.
+    // 管理員關掉「分享通道」：建不了群組、加不了人；拿掉人、改名、刪除都還可以。
+    // An admin turned "Share tunnels" off: no group can be made and nobody added; taking people out, renaming and deleting still work.
     let feature = json!({"subject": "user", "id": alice.id, "feature": "tunnels.share", "value": "deny"});
     let r = lab.app.put("/api/access/grants", Some(&lab.admin_token), feature).await;
     assert_eq!(r.status.as_u16(), 200, "{}", r.text);
-    let off = "telepy: Sharing is turned off for your account, so groups can't be made or changed, only deleted. Ask an admin.";
-    for args in [&["group", "add", "more"][..], &["group", "edit", "on-call", "--remove", "dave", "--yes"], &["group", "edit", "on-call", "--add", "bob"], &["group", "edit", "on-call", "--name", "x"]] {
+    let off = "telepy: Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.";
+    for args in [&["group", "add", "more"][..], &["group", "edit", "on-call", "--add", "bob"], &["group", "edit", "on-call", "--add", "bob", "--remove", "dave", "--yes"]] {
         is(go(args), 4, "", off);
     }
-    assert_eq!((go(&["group"]).0, my_groups(&lab, &alice).await), (0, vec!["early erin".to_string(), "on-call dave".into()]));
+    is(go(&["group", "edit", "on-call", "--name", "crew"]), 0, "Renamed on-call to crew", "Commands that say group:on-call have to say group:crew from now on.");
+    is(go(&["group", "edit", "crew", "--name", "on-call"]), 0, "Renamed crew to on-call", "Commands that say group:crew have to say group:on-call from now on.");
+    // 沒有通道分享給它的：不教他怎麼分享，現在做不到。/ With one that nothing is shared with, how to share isn't said: it can't be done now.
+    is(go(&["group", "edit", "early", "--remove", "erin"]), 0, "Took erin out of early", "");
+    assert_eq!((go(&["group"]).0, my_groups(&lab, &alice).await), (0, vec!["early".to_string(), "on-call dave".into()]));
 
     // 刪除：先列出誰失去什麼；做完說怎麼再建一個。分享被關掉時也可以。/ Deleting: who loses what is listed first; afterwards, how to make it again. It works while sharing is turned off, too.
     let list = "dave: nas: edit, pi → no access web: admin, every account → no access";
     is(go(&["group", "rm", "on-call"]), 2, "", &format!("Without on-call, its people lose what they have through it: {list} {needs}"));
     let offline = "nas is offline: the keys come off once it is back web is offline: the keys come off once it is back";
-    is(go(&["group", "rm", "on-call", "--yes"]), 0, "Deleted the group on-call", &format!("{list} {offline} To make it again: telepy share group add on-call dave Then these tunnels have to be shared with it again: nas, web"));
-    assert_eq!((my_groups(&lab, &alice).await, through(&lab, &alice, nas, &dave).await), (vec!["early erin".to_string()], String::new()));
+    is(go(&["group", "rm", "on-call", "--yes"]), 0, "Deleted the group on-call", &format!("{list} {offline} You can't make it again yourself: sharing is turned off for your account"));
+    assert_eq!((my_groups(&lab, &alice).await, through(&lab, &alice, nas, &dave).await), (vec!["early".to_string()], String::new()));
     is(go(&["group", "rm", "on-call"]), 1, "", "telepy: None of your groups is called 'on-call'.");
-    is(go(&["group", "rm", "early"]), 0, "Deleted the group early", "To make it again: telepy share group add early erin");
     let r = lab.app.put("/api/access/grants", Some(&lab.admin_token), json!({"subject": "user", "id": alice.id, "feature": "tunnels.share", "value": "allow"})).await;
     assert_eq!(r.status.as_u16(), 200, "{}", r.text);
+    go(&["group", "edit", "early", "--add", "erin"]);
+    is(go(&["group", "rm", "early"]), 0, "Deleted the group early", "To make it again: telepy share group add early erin");
     // 分享給還沒有人的群組：接著說怎麼把人加進去。/ Shared with a group nobody is in yet: how to put people into it comes next.
     go(&["group", "add", "newcomers"]);
     let (code, said, err) = go(&["add", "nas", "group:newcomers", "--no-accounts"]);
     assert!(code == 0 && flat(&said).starts_with("group:newcomers (whoever joins it; nobody is in it now) can see nas") && err.contains("Add people: telepy share group edit newcomers --add <username>"), "{code}: {said} {err}");
+}
+
+/// 管理員關掉「分享通道」的人：給出去的照樣改得少、收得回、婉拒得了；要讓誰得到更多的，還沒問任何事就說為什麼。
+/// Somebody whose "Share tunnels" an admin turned off: what they gave can still be made less and taken back, and requests declined; whatever would give anybody more says why before anything is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_sharing_turned_off_only_less_can_be_given() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob, carol, dave, erin) = (lab.user("alice").await, lab.user("bob").await, lab.user("carol").await, lab.user("dave").await, lab.user("erin").await);
+    let nas = tunnel(&lab, &alice, "nas").await;
+    let (pi, root) = (account(&lab, &alice, nas, "pi").await, account(&lab, &alice, nas, "root").await);
+    give(&lab, &alice, nas, &bob, "edit", json!({"allowed_target_username_ids": [pi, root]})).await;
+    give(&lab, &alice, nas, &carol, "admin", json!({"allowed_target_username_ids": [pi]})).await;
+    give_group(&lab, &alice, "crew", &[&dave], nas, "edit").await;
+    let wants = ask(&lab, &bob, nas, json!({"permission": "admin", "duration_secs": 3600, "reason": ""})).await.to_string();
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let token = api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await;
+    let ticked = Page { ticked: &["tunnels:share"], ..Page::default() };
+    let home = signed_in(&lab, &alice, &["--scope", "tunnels:read tunnels:share"], ticked).await;
+    let r = lab.app.put("/api/access/grants", Some(&lab.admin_token), json!({"subject": "user", "id": alice.id, "feature": "tunnels.share", "value": "deny"})).await;
+    assert_eq!(r.status.as_u16(), 200, "{}", r.text);
+
+    let scripts = tempfile::tempdir().unwrap();
+    let off = "telepy: Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.";
+    let again = "You can't share it again yourself: sharing is turned off for your account";
+    // (打的, 結束碼, 標準錯誤裡要有的, 誰, 之後有什麼) / (what is typed, the exit code, what stderr must have, who, what they have after)
+    let cases: [(&[&str], i32, &str, &str, &str); 15] = [
+        (&["add", "nas", "erin", "--no-accounts"], 4, off, "erin", ""),
+        (&["approve", &wants, "--yes"], 4, off, "bob", "edit pi,root"),
+        (&["decline", &wants], 0, "", "bob", "edit pi,root"),
+        (&["edit", "nas", "bob", "--permission", "view"], 0, "", "bob", "view pi,root"),
+        (&["edit", "nas", "bob", "--account", "pi"], 0, "", "bob", "view pi"),
+        (&["edit", "nas", "bob", "--for", "8h"], 0, "", "bob", "view pi until"),
+        // 給更多的，伺服器不做。/ What would give more, the server doesn't do.
+        (&["edit", "nas", "bob", "--permission", "edit"], 4, off, "bob", "view pi until"),
+        (&["edit", "nas", "bob", "--until", "never"], 4, off, "bob", "view pi until"),
+        // 站上有這個人，可是看不到：說的是沒有分享給對方。/ There is such a person on the site, but they can't be seen: what is said is that it isn't shared with them.
+        (&["edit", "nas", "erin", "--permission", "view"], 1, "telepy: This tunnel isn't shared with anybody called 'erin'.", "erin", ""),
+        (&["ls", "--who", "erin"], 0, "None of the tunnels you manage is shared with 'erin'.", "erin", ""),
+        (&["edit", "nas", "group:crew", "--permission", "view"], 0, "", "group:crew", "view"),
+        (&["group", "edit", "crew", "--remove", "erin", "--yes"], 1, "telepy: Nobody in your groups is called 'erin'.", "group:crew", "view"),
+        (&["group", "edit", "crew", "--remove", "dave", "--yes"], 0, "", "group:crew", "view"),
+        (&["rm", "nas", "group:crew", "--yes"], 0, again, "group:crew", ""),
+        (&["rm", "nas", "bob", "--yes"], 0, again, "bob", ""),
+    ];
+    for (args, exits, says, who, after) in cases {
+        let (code, out, err) = run(&mut telepy(scripts.path(), &[&["share"], args].concat(), &by_token(&base, &token)));
+        assert!(code == exits && flat(&err).contains(says), "{args:?} {code}: {out} {err}");
+        assert_eq!(has(&lab, &alice, nas, who).await, after, "{args:?}");
+    }
+    assert_eq!(my_groups(&lab, &alice).await, ["crew"], "{} is out of it", dave.username);
+    assert_eq!(has(&lab, &alice, nas, &erin.username).await, "");
+    let r = lab.app.get(&format!("/api/reverse/server/{nas}/access-requests"), Some(&alice.token)).await;
+    assert_eq!((r.json["requests"][0]["id"].to_string(), &r.json["requests"][0]["status"]), (wants.clone(), &json!("denied")), "{}", r.text);
+
+    // 沒有分享權限的登入和 token：先說分享被關掉了，不去要一個要到了也沒有用的權限。/ A sign-in or a token without the permission to share: that sharing is turned off comes first, and no permission is asked for that would be of no use.
+    let reads = api_token(&lab, &alice, &["tunnels:read"]).await;
+    let plain = signed_in(&lab, &alice, &["--scope", "tunnels:read"], Page::default()).await;
+    for args in [&["add", "nas", "erin", "--no-accounts"][..], &["approve", &wants], &["group", "add", "late"]] {
+        let (code, _, err) = run(&mut telepy(scripts.path(), &[&["share"], args].concat(), &by_token(&base, &reads)));
+        assert_eq!((code, flat(&err).as_str()), (4, off), "{args:?}");
+        let (code, said) = Run::on(&telepy(plain.path(), &[&["share"], args].concat(), &[])).end();
+        assert_eq!((code, said), (4, format!("✗ {off}")), "{args:?}");
+    }
+
+    // 在終端機上：選得到，設定頁說給更多的不會做，改少的照做。/ On a terminal: they can be picked, the page says that more won't be done, and less is done.
+    let mut t = Run::on(&telepy(home.path(), &["share", "edit"], &[]));
+    t.answer("change the sharing of which tunnel?", "nas\r");
+    t.answer("change whose access?", "carol\r");
+    t.answer("Enter save", "\u{1b}[D");
+    t.then("--permission edit", "\r");
+    let (code, said) = t.end();
+    assert!(code == 0 && said.contains("→ telepy share edit nas carol") && has(&lab, &alice, nas, "carol").await == "edit pi", "{code}: {said}");
+    let mut t = Run::on(&telepy(home.path(), &["share", "edit", "nas", "carol"], &[]));
+    t.answer("Enter save", "\u{1b}[C");
+    t.then("This gives more than now, and Telepy won't do that", "\u{1b}");
+    assert_eq!((t.end().0, has(&lab, &alice, nas, "carol").await.as_str()), (130, "edit pi"));
+    let (code, said) = Run::on(&telepy(home.path(), &["share", "add"], &[])).end();
+    assert_eq!((code, said), (4, format!("✗ {off}")), "before any menu");
 }
 
 /// 在終端機上改群組：選一個、在所有人的清單上勾、看清楚誰會怎麼變、答應一次。名單開著的時候別人改了，不會蓋掉；說過的不算數了就

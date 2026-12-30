@@ -24,6 +24,7 @@ import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useAuth } from "@/lib/auth";
 import { ownGroupShare } from "@/lib/sharedUsers";
+import { accountsUpTo, stillHeld } from "@/lib/shareLevels";
 import { Callout } from "@/components/ui/callout";
 import { Button } from "@/components/ui/button";
 
@@ -35,7 +36,7 @@ interface ShareModalProps extends TunnelModalProps {
 
 export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: ShareModalProps) {
     const { t } = useI18n();
-    // 「分享隧道」被管理員關掉：只看得到、取消得了現有的分享。/ Sharing turned off: existing shares can be seen and removed only.
+    // 「分享通道」被管理員關掉：現有的分享看得到、改得少、取消得了，就是不能再給。/ Sharing turned off: existing shares can be seen, made smaller and removed, but nothing more can be given.
     const canShare = useFeatures().has("tunnels.share");
     const me = useAuth().user?.id;
     const { state, actions, waiting, dialog, cancel } = useShareModal(tunnelId, isOpen, canShare && !readOnly);
@@ -56,9 +57,10 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
         setExpiryDate,
     } = state;
     const { handleShare, handleUpdatePermission, handleUnshare, handleSaveAllowed, handleUpdateExpiry, handleOwnShare, refresh } = actions;
-    // 左側分頁：分享給誰（清單）/ 新增分享 / 權限對照。看權限的人（唯讀）先看對照表。
-    // Side tabs: who it's shared with / share with someone / the permission table. Read-only viewers start on the table.
-    const canAdd = !readOnly;
+    // 左側分頁：分享給誰（清單）/ 新增分享（給得了的人才有）/ 權限對照。看權限的人（唯讀）先看對照表。
+    // Side tabs: who it's shared with / share with someone (for those who can) / the permission table. Read-only viewers start on the table.
+    const canAdd = !readOnly && canShare;
+    const lessOnly = !canShare;
     const start: ShareTab = readOnly ? "matrix" : "people";
     const [picked, setTab] = useState<ShareTab>(start);
     // 這個彈窗一直掛著：每次打開（或換一條通道）都從那條通道的起始分頁開始，不沿用上一條停在哪一頁。
@@ -87,6 +89,9 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
             body: <BackToGroup username={username} held={row.held} expiresAt={row.expiresAt} fallback={fallback} onGroups={toGroups} />,
         };
     };
+    // 正在改誰的帳號：選得到的（分享被關掉的人只有對方現在有的），和其中勾著的。/ Whose accounts are being changed: those to choose from (for somebody whose sharing is turned off, what they have now), and the ticked ones of them.
+    const held = lessOnly ? accountsUpTo((sharedUsers as SharedUserRow[]).find((row) => row.id === editTargetUsersModal?.userId)) : undefined;
+    const ticked = stillHeld(editTargetUsersModal?.allowedIds ?? [], held);
     const tabs = [
         { value: "people" as const, icon: <Users />, label: <NavTabLabel label={t("share.tab.people", { count: sharedUsers.length })} mark={null} />, hint: t("share.tab.peopleHint") },
         ...(canAdd ? [{ value: "add" as const, icon: <UserPlus />, label: t("share.tab.add"), hint: t("share.tab.addHint") }] : []),
@@ -107,12 +112,12 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                 isLoading={loading || waiting}
             >
                 <div className="space-y-5">
+                    {!readOnly && lessOnly && tab !== "matrix" && <Callout tone="warning">{t("access.shareOff")}</Callout>}
                     {/* 等待決定的存取申請（owner / ADMIN；沒有就不顯示），放在每一頁最上面。/ Pending access requests, on top of every tab. */}
-                    <AccessRequestsPanel tunnelId={tunnelId} enabled={isOpen} onDecided={refresh} />
+                    <AccessRequestsPanel tunnelId={tunnelId} enabled={isOpen} lessOnly={lessOnly} onDecided={refresh} />
 
                     <div role="tabpanel" hidden={tab !== "add"} className="space-y-5">
-                    {!readOnly && !canShare && <Callout tone="warning">{t("access.shareOff")}</Callout>}
-                    {!readOnly && canShare && (
+                    {canAdd && (
                         <ShareModalShareForm
                             selectedUser={selectedUser}
                             setSelectedUser={setSelectedUser}
@@ -134,7 +139,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                         loading={loading}
                         sharedUsers={sharedUsers as SharedUserRow[]}
                         readOnly={readOnly}
-                        locked={!canShare}
+                        lessOnly={lessOnly}
                         tunnelUsernames={tunnelUsernames}
                         onEditTargetUsers={(payload) =>
                             setEditTargetUsersModal({
@@ -149,7 +154,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                         onOwnShare={handleOwnShare}
                         onGroups={() => setTab("groups")}
                     />
-                    {canAdd && canShare && sharedUsers.length === 0 && !loading && (
+                    {canAdd && sharedUsers.length === 0 && !loading && (
                         <Button type="button" variant="outline" size="sm" onClick={() => setTab("add")}>
                             <UserPlus size={15} />
                             {t("share.tab.add")}
@@ -167,7 +172,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                             isOpen={isOpen && tab === "groups"}
                             tunnelUsernames={tunnelUsernames}
                             readOnly={readOnly}
-                            locked={!canShare}
+                            lessOnly={lessOnly}
                             ownShare={ownGroupShare(sharedUsers as SharedUserRow[], me)}
                             onChanged={refresh}
                         />
@@ -183,10 +188,11 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
             <ShareModalEditTargetUsersModal
                 isOpen={editTargetUsersModal !== null}
                 username={editTargetUsersModal?.username ?? null}
-                allowedIds={editTargetUsersModal?.allowedIds ?? []}
+                allowedIds={ticked}
+                held={held}
                 tunnelUsernames={tunnelUsernames}
                 onClose={() => setEditTargetUsersModal(null)}
-                onSave={handleSaveAllowed}
+                onSave={() => handleSaveAllowed(ticked)}
                 onAllowedIdsChange={(allowedIds) =>
                     setEditTargetUsersModal((prev) => (prev ? { ...prev, allowedIds } : null))
                 }

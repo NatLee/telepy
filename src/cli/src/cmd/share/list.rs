@@ -249,7 +249,7 @@ fn print_list(first: &str, list: &[(Entry, bool)], to: Reader) {
 /// They are on none of the lists: say that it isn't shared with them. A mistyped name is an error, and so is not being able to look it up now: neither must look like "none".
 fn absent(api: &Api, asked: &Asked, who: &str) -> Result<()> {
     let me = myself(api)?;
-    if who == me {
+    if who == me.name {
         bail!(ts!("That is you, and these are the tunnels you manage: --who is for the people you share them with."));
     }
     // 任何一條我管的通道都說得出站上有誰；最好是自己的（別人的那條，擁有者不在名單裡）。沒有權限就查不了。
@@ -257,7 +257,8 @@ fn absent(api: &Api, asked: &Asked, who: &str) -> Result<()> {
     let at = asked.one.filter(|t| manages(t)).or_else(|| asked.mine.iter().copied().find(|t| t.at("is_owner") == true)).or(asked.mine.first().copied());
     let known = match at.map(|t| menu::open(api, t, &me).map(|on| on.people)) {
         Some(Err(e)) if Lack::of(&e).is_none() => return Err(e),
-        read => read.and_then(Result::ok),
+        // 分享被關掉的人也看不到站上還有誰。/ Somebody whose sharing is turned off doesn't see who else is on the site either.
+        read => read.and_then(Result::ok).filter(|people| !people.less_only),
     };
     let name = match &known {
         Some(all) => all.find(who).map_err(|why| anyhow!(why))?.called(),

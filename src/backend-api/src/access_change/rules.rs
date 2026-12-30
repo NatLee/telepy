@@ -1,17 +1,20 @@
 //! 改存取之前要過的規矩。/ The rules a change of access has to pass.
 //!
 //! 1. 動手的人帳號還在用，而且現在管得了那條通道。/ The account of whoever does it works, and they manage the tunnel now.
-//! 2. 拿走不會讓人變多：自己離開不行，管理的人要明說「改照群組的」。/ Taking away never gives more: leaving is refused,
+//! 2. 「分享通道」被管理員關掉的人，給不了，收得回：每一筆（自己的分享、給群組的、群組裡的人、核可的申請）只能變少或拿掉。
+//!    / With "Share tunnels" turned off by an administrator, somebody can take away and not give: every single grant (a share of
+//!    somebody's own, one with a group, who is in a group, an approved request) only gets smaller, or goes.
+//! 3. 拿走不會讓人變多：自己離開不行，管理的人要明說「改照群組的」。/ Taking away never gives more: leaving is refused,
 //!    and a manager has to say "back to the group".
-//! 3. 有人會變多，token 和登入就要有 `tunnels:share`，不管走的是哪一條路由（改帳號的名字也會讓人變多）。
+//! 4. 有人會變多，token 和登入就要有 `tunnels:share`，不管走的是哪一條路由（改帳號的名字也會讓人變多）。
 //!    / Someone getting more takes `tunnels:share` from a token or a sign-in, whatever the route (renaming an account can give
 //!    more, too).
-//! 4. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。
+//! 5. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。
 //!    / On a tunnel that asks first, someone getting more needs a confirmation; a CLI, a token or an app can't give one, so it
 //!    is refused.
 //!
-//! 群組也算「有人」：答應給它的變多了，之後加入的人就會拿到，所以就算現在裡面沒有人、或暫停中，3 和 4 也算。
-//! A group counts as someone: what it is promised goes to whoever joins later, so 3 and 4 hold even while nobody is in the group,
+//! 群組也算「有人」：答應給它的變多了，之後加入的人就會拿到，所以就算現在裡面沒有人、或暫停中，4 和 5 也算。
+//! A group counts as someone: what it is promised goes to whoever joins later, so 4 and 5 hold even while nobody is in the group,
 //! or its share is paused.
 //!
 //! 公司帳號同步、時間到了、主控台不擋：沒有人可以問。啟用帳號也不擋：只是恢復以前給過的。
@@ -21,7 +24,7 @@
 use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::lines::Line;
-use super::world::World;
+use super::world::{Row, Tunnel, World};
 
 /// 為什麼不做。/ Why it is not done.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,10 +42,12 @@ pub enum Refusal {
     MayNotShare { tunnel: i64 },
     /// 輪到的時候，動手的人帳號已經停用。/ By their turn, the account of whoever makes the change was off.
     SwitchedOff,
+    /// 管理員把這個人的「分享通道」關掉了，而這個改動會讓哪一筆變多。/ An administrator has turned "Share tunnels" off for them, and something would be given by this.
+    SharingOff,
 }
 
-/// 依序檢查上面四條；None = 可以做。/ Checks the four above in order; None = go ahead.
-pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, changes: &[Change], back_to_group: bool) -> Option<Refusal> {
+/// 依序檢查上面五條；None = 可以做。`may_give` = 「分享通道」有開著。/ Checks the five above in order; None = go ahead. `may_give` = "Share tunnels" is on for them.
+pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, changes: &[Change], back_to_group: bool, may_give: bool) -> Option<Refusal> {
     let can_confirm = match actor.via {
         Via::Web => true,
         Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. } => false,
@@ -57,6 +62,9 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
     }
     if let Some(tunnel) = changes.iter().filter_map(|c| managed(before, me, c)).find(|t| !me.is_some_and(|me| before.manages(*t, me))) {
         return Some(Refusal::NotAManager { tunnel });
+    }
+    if !may_give && something_given(before, after) {
+        return Some(Refusal::SharingOff);
     }
     for change in changes {
         let Change::End { tunnel, person } = change else { continue };
@@ -76,6 +84,29 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
     }
     let tunnel = asks_first(before, after, lines)?;
     Some(if can_confirm { Refusal::AskFirst { tunnel } } else { Refusal::NotFromHere { tunnel } })
+}
+
+/// 有沒有哪一筆是新的，或在哪一刻比原來多。看的是每一筆本身，不是每個人加起來有多少：現在被別筆蓋著的，那一筆結束就會露出來。
+/// 登入帳號改名字不算給：那是通道的設定，不是分享。所以兩邊用同一份名字，擁有者接手的同名帳號也就不算新的。
+/// Whether any single grant is new, or more than it was at any moment. It goes by the grant itself, not by what somebody comes to altogether: what another one covers now
+/// comes to light when that one ends. Another name for a login account isn't giving, it is a setting of the tunnel: both sides are read with the same names, so an account
+/// the owner takes over under its name isn't a new one either.
+fn something_given(before: &World, after: &World) -> bool {
+    let named = |id: i64| {
+        let is = after.tunnels.get(&id)?;
+        let was = before.tunnels.get(&id).into_iter().flat_map(|t| &t.accounts);
+        Some(Tunnel { accounts: was.chain(&is.accounts).map(|(id, account)| (*id, account.clone())).collect(), ..is.clone() })
+    };
+    let more = |tunnel: i64, was: Option<&Row>, is: &Row| match was.zip(named(tunnel)) {
+        Some((was, tunnel)) => is.by_itself(&after.now, &tunnel).more_than(&was.by_itself(&before.now, &tunnel)),
+        None => true,
+    };
+    let own = |row: &&Row| row.group_share.is_none();
+    let shared = after.rows.iter().filter(|(_, is)| own(is)).any(|(key, is)| more(key.0, before.rows.get(key).filter(own), is));
+    let with_a_group = after.shares.iter().any(|(id, is)| more(is.tunnel, before.shares.get(id).map(|was| was.row()).as_ref(), &is.row()));
+    let into_a_group = after.groups.iter().any(|(id, is)| before.groups.get(id).is_none_or(|was| !is.members.is_subset(&was.members)));
+    let approved = after.decided.keys().any(|request| !before.decided.contains_key(request));
+    shared || with_a_group || into_a_group || approved
 }
 
 /// 哪幾條通道上有人會變多：先是人，再來是答應給群組的。/ The tunnels on which somebody gets more: people first, then what groups are promised.
@@ -236,12 +267,17 @@ pub(crate) mod tests {
             Refusal::NotAManager { .. } => "not a manager",
             Refusal::MayNotShare { .. } => "may not share",
             Refusal::SwitchedOff => "switched off",
+            Refusal::SharingOff => "sharing off",
         }
     }
     fn judged(w: &World, actor: &Actor, change: &Change, back_to_group: bool) -> Option<&'static str> {
+        judged_as(w, actor, change, back_to_group, true)
+    }
+    /// 「分享通道」被關掉的人（`may_give` = false）也試得到。/ Somebody whose "Share tunnels" is turned off (`may_give` = false) can be tried as well.
+    fn judged_as(w: &World, actor: &Actor, change: &Change, back_to_group: bool, may_give: bool) -> Option<&'static str> {
         let changes = std::slice::from_ref(change);
         let after = w.apply(changes).unwrap();
-        judge(w, &after, &lines(w, &after), actor, changes, back_to_group).map(name)
+        judge(w, &after, &lines(w, &after), actor, changes, back_to_group, may_give).map(name)
     }
 
     #[test]
@@ -426,8 +462,90 @@ pub(crate) mod tests {
         let changes = [Change::Active { person: HEIDI, on: true }, members(&[FRANK], &[])];
         let after = w.apply(&changes).unwrap();
         for (way, actor) in every_way_in().into_iter().filter(|(_, a)| a.person.is_some() && !a.confirmed) {
-            let refused = judge(&w, &after, &lines(&w, &after), &actor, &changes, false).map(name);
+            let refused = judge(&w, &after, &lines(&w, &after), &actor, &changes, false, true).map(name);
             assert_eq!(refused, unconfirmed(&actor), "{way}");
         }
+    }
+
+    /// 「分享通道」被關掉的人：給不了，收得回；確認過是本人的、手上有分享權限的也一樣。沒有人動手的（同步、時間、主控台）不看這個。
+    /// Somebody whose "Share tunnels" is turned off can give nothing and take back everything, confirmed or not and whatever their token holds. What nobody's hand is behind
+    /// (the directory, time, the console) isn't asked.
+    #[test]
+    fn with_sharing_off_nothing_is_given_and_everything_can_be_taken_back() {
+        // 每一筆各自看，跟「有沒有人變多」不一樣的：拿掉自己的一筆是拿掉，就算群組給得更多；改帳號的名字不是分享；換成自己的一筆是新的一筆，就算比群組給的少。
+        // Where each grant by itself comes out otherwise than who ends up with more: a share of their own that goes is taken away, even when a group gives more; another
+        // name for an account isn't sharing; and a share of their own is a new one, even when the group gives more than it.
+        let otherwise = ["back to a group that gives more", "rename an account people may use", "switch an account on", "a share of their own with less than the group's"];
+        let w = busy();
+        let all = changes_that_give().into_iter().map(|c| (true, c)).chain(changes_that_take().into_iter().map(|c| (false, c)));
+        for (more, (what, change)) in all {
+            for (way, actor) in every_way_in() {
+                let given = actor.person.is_some() && more != otherwise.contains(&what);
+                let want = if given { Some("sharing off") } else { judged(&w, &actor, &change, true) };
+                assert_eq!(judged_as(&w, &actor, &change, true, false), want, "{what} from {way}");
+            }
+        }
+    }
+
+    /// 看的是每一筆，不是每個人加起來有多少：群組現在蓋著的、暫時提高的，之後都會露出來。
+    /// It goes by each grant, not by what somebody comes to altogether: what a group covers now, or a raise, comes to light later.
+    #[test]
+    fn with_sharing_off_every_single_grant_only_gets_smaller_or_goes() {
+        let with = |person, row| busy().with_row(person, row).stored();
+        let (w, noon, evening) = (busy(), with(GRACE, until(own(View, &[]), NOON)), with(GRACE, until(own(View, &[]), EVENING)));
+        let admin_for_now = with(BOB, raised(own(View, &[PI]), Admin, NOON));
+        let set = |ids: &[i64]| ids.iter().copied().collect::<BTreeSet<i64>>();
+        let copy = |accounts: &[i64]| Change::Share { tunnel: NAS, person: DAVE, by: ALICE, level: View, accounts: set(accounts), expires_at: None };
+        let exactly = |group, people: &[i64]| Change::Members { group, edit: MemberEdit::Exactly(set(people)) };
+        let paused = |accounts: &[i64]| Change::EditGroupShare { share: DAY_SHARE, level: None, accounts: Some(set(accounts)), expires_at: None };
+        let cases = [
+            ("a share of their own with just what the group gives", &w, copy(&[PI]), true),
+            ("a later end, while a group gives as much", &noon, edit(GRACE, None, None, Some(Some(EVENING))), true),
+            ("no end any more, while a group gives as much", &noon, edit(GRACE, None, None, Some(None)), true),
+            ("an earlier end", &evening, edit(GRACE, None, None, Some(Some(NOON))), false),
+            ("an account for somebody who is an admin just now", &w, Change::Grant { request: 7, tunnel: NAS, person: CAROL, by: ALICE, level: None, accounts: set(&[SU]), until: NOON.into() }, true),
+            ("for good what was a raise", &admin_for_now, edit(BOB, Some(Admin), None, None), true),
+            ("a level in between", &admin_for_now, edit(BOB, Some(Edit), None, None), true),
+            ("back to what it was before the raise", &admin_for_now, edit(BOB, Some(View), None, None), false),
+            ("into a group that is shared nowhere", &w, exactly(LEADS, &[FRANK, BOB]), true),
+            ("out of a group that is shared nowhere", &w, exactly(LEADS, &[]), false),
+            ("a list with somebody who has left meanwhile", &w, exactly(OPS, &[DAVE, GRACE, FRANK]), true),
+            ("the same list", &w, exactly(OPS, &[DAVE, GRACE]), false),
+            ("one more account for a paused share", &w, paused(&[PI, SU]), true),
+            ("no account for a paused share", &w, paused(&[]), false),
+            ("the same setting again", &w, edit(BOB, Some(View), Some(&[PI]), Some(None)), false),
+        ];
+        for (what, w, change, given) in cases {
+            let alice = Actor::web(ALICE, "alice").confirmed();
+            assert_eq!(judged_as(w, &alice, &change, true, false), given.then_some("sharing off"), "{what}");
+            assert_eq!(judged_as(w, &alice, &change, true, true), None, "{what}, with sharing on");
+        }
+    }
+
+    /// 帳號登記的人不能再改這條通道了，他登記的換成擁有者同名的那一個：別人名單上的編號變了，名字沒變，不算給。
+    /// Whoever registered an account may no longer change the tunnel, and it becomes the owner's of the same name: other people's lists have another id and the same name, which gives nothing.
+    #[test]
+    fn an_account_handed_back_to_the_owner_is_not_given_anew() {
+        const TWIN: i64 = 99;
+        let mut w = busy();
+        let nas = w.tunnels.get_mut(&NAS).unwrap();
+        let pi = nas.accounts[&PI].clone();
+        nas.accounts.insert(TWIN, super::super::world::Account { owner: CAROL, ..pi });
+        w.rows.get_mut(&(NAS, BOB)).unwrap().accounts = [(TWIN, None)].into();
+        let w = w.stored();
+        let change = edit(CAROL, Some(View), None, None);
+        let after = w.apply(std::slice::from_ref(&change)).unwrap();
+        assert_eq!(after.rows[&(NAS, BOB)].accounts.keys().collect::<Vec<_>>(), [&PI], "bob's list names the owner's now");
+        assert_eq!(judged_as(&w, &Actor::web(ALICE, "alice").confirmed(), &change, false, false), None);
+    }
+
+    /// 管不了那條通道、帳號停用了的人，聽到的還是那個原因。/ Somebody who doesn't manage the tunnel, or whose account is off, is still told that.
+    #[test]
+    fn with_sharing_off_the_other_reasons_come_first() {
+        let give = edit(BOB, Some(Edit), None, None);
+        let mut off = busy();
+        off.people.get_mut(&ALICE).unwrap().active = false;
+        assert_eq!(judged_as(&busy(), &Actor::web(DAVE, "dave"), &give, false, false), Some("not a manager"));
+        assert_eq!(judged_as(&off, &Actor::web(ALICE, "alice"), &give, false, false), Some("switched off"));
     }
 }

@@ -29,8 +29,8 @@ test("what can be done with a row: a group's is changed on the Groups tab, your 
     const cases: [string, Parameters<typeof sharedUserActions>, Partial<typeof nothing>][] = [
         ["a share of their own", [direct, { me: 1 }], { edit: true, stop: true }],
         ["through a group", [viaGroup, { me: 1 }], { makeOwn: true }],
-        ["sharing is off: only taking away is left", [direct, { me: 1, locked: true }], { stop: true }],
-        ["through a group, sharing is off", [viaGroup, { me: 1, locked: true }], {}],
+        ["sharing is off: it can be made smaller, and go", [direct, { me: 1, lessOnly: true }], { edit: true, stop: true }],
+        ["through a group, sharing is off: a share of their own would be a new one", [viaGroup, { me: 1, lessOnly: true }], {}],
         ["someone who only looks", [direct, { me: 1, readOnly: true }], {}],
         ["your own share", [direct, { me: 3 }], { mine: true }],
         ["your own, through a group", [viaGroup, { me: 3 }], { mine: true }],
