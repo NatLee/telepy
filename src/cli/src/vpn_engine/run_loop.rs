@@ -85,8 +85,13 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         let builder = builder.mtu(MTU);
         #[cfg(windows)]
         let builder = {
-            // `mtu` 在 Windows 連 IPv6 的一起設，沒有 IPv6 就整個失敗；所以這裡只設 IPv4，IPv6 的等開好再試。
-            // On Windows `mtu` sets the IPv6 one too and fails without IPv6: IPv4 only here, IPv6 is tried once the device is there.
+            // tun-rs 的 `mtu` 在 Windows 連 IPv6 的一起設，而設之前要先讀這張網卡 IPv6 的那一列（`GetIpInterfaceEntry(AF_INET6)`）。IPv6 整個關掉的
+            // Windows 上新網卡沒有那一列，整個建立就以「Element not found (1168)」失敗（v3.1.0 連指定網段都起不來）。所以這裡只設 IPv4，
+            // IPv6 的等開好再設，在那裡分得出「沒有 IPv6 的那一半」和真的錯誤（`vpn::v6_mtu_set`）。
+            // On Windows tun-rs' `mtu` sets the IPv6 one too, and to set it reads the device's IPv6 row first (`GetIpInterfaceEntry(AF_INET6)`).
+            // With IPv6 turned off for the whole computer a new adapter has no such row, and the whole build failed with "Element not found (1168)"
+            // (v3.1.0 did not start for a named network either). IPv4 only here; the IPv6 one is set once the device is there, where
+            // "no IPv6 half" and a real error are told apart (`vpn::v6_mtu_set`).
             let mut builder = builder.mtu_v4(MTU);
             // 固定的識別碼：Windows 每看到一張新識別碼的網卡就多記一個「網路 N」；固定就只有一個。
             // A fixed identifier: Windows keeps one more "Network N" profile for every new adapter GUID; fixed means one.
@@ -100,7 +105,7 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         let made = || -> Result<_> {
             let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
             #[cfg(windows)]
-            let _ = dev.set_mtu_v6(MTU);
+            vpn::v6_mtu_set(dev.set_mtu_v6(MTU)).with_context(|| wire!("cannot create the network device ({how})"))?;
             let shown = dev.name().context(wire_str!("the network device has no name"))?;
             // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
             let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
@@ -219,6 +224,9 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             Some((vpn::V6::Refused, _)) => say!("{}", vpn::up_line("IPv6", wire_str!("refused while it runs, so nothing leaves around the VPN"))),
             Some((vpn::V6::Absent, _)) => say!("{}", vpn::up_line("IPv6", wire_str!("this computer has no way out over IPv6, so nothing leaves around the VPN"))),
             Some((vpn::V6::Around, _)) => {}
+            // `--keep-ipv6`：有路出去才有「自己的位址」讓網站看到；沒有 IPv6 的電腦照實說沒有。
+            // `--keep-ipv6`: only with a way out is there an address of its own for sites to see; a computer without IPv6 is told so.
+            None if everything && !o.block_v6 && v6_source().is_none() => say!("{}", vpn::up_line("IPv6", wire_str!("this computer has no way out over IPv6, so nothing leaves around the VPN"))),
             None if everything && !o.block_v6 => say!("{}", vpn::up_line("IPv6", wire_str!("stays on your own network (--keep-ipv6): sites that support IPv6 see this computer's own address"))),
             None => {}
         }

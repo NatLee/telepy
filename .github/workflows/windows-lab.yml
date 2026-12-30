@@ -177,8 +177,8 @@ jobs:
         shell: pwsh
         run: python scripts/windows-lab/vpnv6.py lab-bin/telepy.exe plain,way-out,unbound
 
-  # 同一件事在 Linux 上，五種電腦各一個容器（scripts/vpn-lab/v6.sh）：關掉 IPv6 的、收不進來又有路出去的（不啟動）、--keep-ipv6。
-  # The same on Linux, five kinds of computer, a container each: IPv6 turned off, one that can't be taken in and has a way
+  # 同一件事在 Linux 上，六種情況各一個容器（scripts/vpn-lab/v6.sh）：關掉 IPv6 的、收不進來又有路出去的（不啟動）、--keep-ipv6。
+  # The same on Linux, six cases, a container each: IPv6 turned off, one that can't be taken in and has a way
   # out (not started), --keep-ipv6.
   vpnv6-linux:
     name: IPv6 taken into the VPN (Linux)

@@ -172,6 +172,21 @@ pub fn v6_leaves(ip: Ipv6Addr) -> bool {
     !(ip.is_unspecified() || ip.is_loopback() || ip.segments()[0] & 0xffc0 == 0xfe80)
 }
 
+/// 網卡 IPv6 的 MTU 設好了沒有（Windows）。IPv6 整個關掉的 Windows 上，這張網卡沒有 IPv6 的那一半：系統說沒有那一列（`ERROR_NOT_FOUND`，1168），
+/// 沒有東西要設，不算失敗。其他的錯誤是真的，跟以前一樣讓網卡開不起來，並說出原因；不是什麼都當作沒事。
+/// Whether the device's IPv6 MTU is set (Windows). With IPv6 turned off for the whole computer the device has no IPv6 half: the system says
+/// there is no such row (`ERROR_NOT_FOUND`, 1168), there is nothing to set, and that is no failure. Any other error is real and keeps the device
+/// from coming up, as it always did, with its reason; not everything counts as fine.
+#[cfg(any(windows, test))]
+pub fn v6_mtu_set(set: std::io::Result<()>) -> std::io::Result<()> {
+    /// `windows_sys::Win32::Foundation::ERROR_NOT_FOUND`，寫在這裡，測試在每個系統上都跑。/ Written out here, so that the test runs on every system.
+    const NO_SUCH_ROW: i32 = 1168;
+    match set {
+        Err(e) if e.raw_os_error() == Some(NO_SUCH_ROW) => Ok(()),
+        other => other,
+    }
+}
+
 /// `routed` = 兩條路由都加上了；`source` = 之後連 IPv6 網際網路會用的位址。/ `routed` = both routes are in; `source` = the address the IPv6 internet would be reached from afterwards.
 pub fn v6_outcome(routed: bool, source: Option<Ipv6Addr>) -> V6 {
     match source {
