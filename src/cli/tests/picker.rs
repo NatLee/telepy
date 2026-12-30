@@ -101,7 +101,9 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     // 這台假伺服器不認得任何 refresh token：到期的登入就是過期了。/ This fake server knows no refresh token: a sign-in that is due has expired.
                     ("400 Bad Request", json!({ "error": "invalid_grant" }))
                 } else if path == "/api/auth/mfa" {
-                    ("200 OK", json!({ "mfa_enabled": true, "totp_enabled": true }))
+                    // 只有一條叫 `passkey` 的：帳號只有 passkey，復原碼用光了。/ With a single tunnel called `passkey`, the account has a passkey only and its recovery codes are used up.
+                    let passkey = tunnels.len() == 1 && tunnels[0]["host_friendly_name"] == "passkey";
+                    ("200 OK", if passkey { json!({ "mfa_enabled": true, "totp_enabled": false, "methods": ["passkey"] }) } else { json!({ "mfa_enabled": true, "totp_enabled": true }) })
                 } else if path == "/api/user/registrations" {
                     let of = |id: i64, name: &str, status: &str, method: &str, note: &str| json!({ "id": id, "username": name, "status": status, "method": method, "email": format!("{name}@example.com"), "note": note, "requested_at": "2026-12-01T00:00:00Z", "ip": "203.0.113.9" });
                     ("200 OK", json!({ "registrations": [of(9, "carol", "pending", "password", "ops team"), of(5, "erin", "approved", "password", ""), of(8, "dave", "pending", "google", "")] }))
@@ -696,6 +698,18 @@ fn an_administrator_picks_the_sign_up_to_approve_or_decline() {
     }
     let (status, all) = Terminal::open(&url, &["admin", "users", "approve"], &[]).end();
     assert!(status.code() == Some(1) && !all.contains(OPEN) && paths.lock().unwrap().iter().all(|p| !p.starts_with("/api/user/")), "an API token: {all:?}");
+}
+
+/// 終端機打不出任何一種碼的管理員（只有 passkey，復原碼用光了）：選之前就說，也說該去哪裡，不叫人打一組已經沒有的復原碼。
+/// An administrator who can type no code in a terminal (a passkey only, the recovery codes used up) hears so before the pick, and where to go;
+/// nobody is told to type a recovery code there isn't.
+#[test]
+fn an_administrator_with_no_code_to_type_is_sent_to_the_web_app() {
+    let (url, paths) = asked(vec![tunnel(1, "passkey", "online")], Duration::ZERO);
+    let (status, all) = Terminal::open_in(signed_in(&url), &url, &["admin", "users", "approve"], &[("TELEPY_TOKEN", "")]).end();
+    assert!(status.code() == Some(1) && !all.contains(OPEN), "{all:?}");
+    assert!(all.contains("your recovery codes are used up") && all.contains(&format!("{url}/tunnels?prefs=security")), "{all:?}");
+    assert!(paths.lock().unwrap().iter().all(|p| !p.starts_with("/api/user/")), "{all:?}");
 }
 
 /// `telepy proxy` 沒說從哪一台出去：選，帳號沒有預設再選帳號；管線照舊拿到清單。

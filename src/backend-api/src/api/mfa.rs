@@ -33,7 +33,7 @@ use crate::gateway::event_log::LoggedChange;
 use crate::mfa::passkey::{credential_id_b64, relying_party, Ceremony, Purpose, MAX_NAME_CHARS};
 use crate::mfa::{self, LoginChallenge};
 use crate::state::AppState;
-use crate::util::{db_to_iso, opt_db_to_iso, plural, quoted};
+use crate::util::{and_so_on, db_to_iso, opt_db_to_iso, plural, quoted};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -76,12 +76,16 @@ fn options_json(challenge_id: String, options: &impl serde::Serialize) -> Value 
 pub struct Factors {
     pub totp: bool,
     pub passkeys: usize,
+    /// 還沒用過的復原碼有幾組。不是一種因素：有了因素才有它，用光了第二步還在。/ How many recovery codes are unused. Not a factor: they
+    /// come with one, and once they are used up there is a second step all the same.
+    pub recovery_codes: i64,
 }
 
 impl Factors {
     pub fn any(&self) -> bool {
         self.totp || self.passkeys > 0
     }
+    /// 現在拿得出來的證明。/ The proofs that can be given right now.
     pub fn methods(&self) -> Vec<&'static str> {
         let mut m = Vec::new();
         if self.passkeys > 0 {
@@ -90,17 +94,33 @@ impl Factors {
         if self.totp {
             m.push("totp");
         }
-        if self.any() {
+        if self.any() && self.recovery_codes > 0 {
             m.push("recovery_code");
         }
         m
     }
 }
 
+/// 請人確認是本人的那句話，只提他現在拿得出來的。/ The sentence that asks somebody to confirm it's them names only what they can give.
+pub(crate) fn asks_for(methods: &[&str]) -> String {
+    let said: Vec<String> = methods
+        .iter()
+        .filter_map(|method| match *method {
+            "passkey" => Some("your passkey"),
+            "totp" => Some("a code from your authenticator app"),
+            "recovery_code" => Some("a recovery code"),
+            _ => None,
+        })
+        .map(String::from)
+        .collect();
+    format!("Confirm it's you with {}.", and_so_on(&said, "or"))
+}
+
 pub async fn factors(state: &AppState, user_id: i64) -> sqlx::Result<Factors> {
     let totp = db::mfa::get(&state.db, user_id).await?.map(|r| r.totp_enabled()).unwrap_or(false);
     let passkeys = db::mfa::passkeys_for_user(&state.db, user_id).await?.len();
-    Ok(Factors { totp, passkeys })
+    let recovery_codes = db::mfa::recovery_remaining(&state.db, user_id).await?;
+    Ok(Factors { totp, passkeys, recovery_codes })
 }
 
 /// 站台要求的因素（快取 ≤ 5 秒）。/ The site's required factors, cached for at most 5 s.
@@ -248,10 +268,8 @@ pub async fn require_reauth(state: &AppState, headers: &HeaderMap, user: &User, 
         return Ok(false);
     }
     let Some(r) = reauth.filter(|v| v.is_object()) else {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "Confirm it's you with your passkey, authenticator code or a recovery code.", "code": "reauth_required", "methods": f.methods() }),
-        ));
+        let methods = f.methods();
+        return Err(ApiError::new(StatusCode::FORBIDDEN, json!({ "error": asks_for(&methods), "code": "reauth_required", "methods": methods })));
     };
     verify_proof(state, headers, user.id, parse_proof(r)?, Purpose::Reauth).await.map(|_| true)
 }
@@ -413,14 +431,15 @@ async fn status(State(state): State<AppState>, AuthUser(user): AuthUser) -> ApiR
     let tz = state.config.tz_offset_minutes;
     let row = db::mfa::get(&state.db, user.id).await?;
     let passkeys = db::mfa::passkeys_for_user(&state.db, user.id).await?;
-    let f = Factors { totp: row.as_ref().map(|r| r.totp_enabled()).unwrap_or(false), passkeys: passkeys.len() };
+    let recovery_codes = db::mfa::recovery_remaining(&state.db, user.id).await?;
+    let f = Factors { totp: row.as_ref().map(|r| r.totp_enabled()).unwrap_or(false), passkeys: passkeys.len(), recovery_codes };
     Ok(Json(json!({
         "mfa_enabled": f.any(),
         "methods": f.methods(),
         "totp_enabled": f.totp,
         "totp_enabled_at": row.as_ref().map(|r| opt_db_to_iso(&r.totp_enabled_at, tz)).unwrap_or(Value::Null),
         "passkeys": passkeys.iter().map(|p| passkey_json(p, tz)).collect::<Vec<_>>(),
-        "recovery_codes_remaining": db::mfa::recovery_remaining(&state.db, user.id).await?,
+        "recovery_codes_remaining": f.recovery_codes,
     })))
 }
 

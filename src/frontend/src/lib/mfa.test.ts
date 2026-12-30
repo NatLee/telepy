@@ -55,6 +55,12 @@ test("the second step offers and names only what the account has, and can use he
         [["passkey", "recovery_code"], false, ["recovery_code"], "login.mfaWhyNoPasskeyHere"],
         [["passkey", "totp", "recovery_code"], false, ["totp", "recovery_code"], "login.mfaWhyTotp"],
         [["totp", "recovery_code"], false, ["totp", "recovery_code"], "login.mfaWhyTotp"],
+        // 復原碼用光了，伺服器就不列。/ Used-up recovery codes aren't listed by the server.
+        [["passkey"], true, [], "login.mfaWhyPasskey"],
+        [["totp"], true, ["totp"], "login.mfaWhyTotp"],
+        [["passkey", "totp"], false, ["totp"], "login.mfaWhyTotp"],
+        // 這裡沒有一樣用得了：不叫人用復原碼，說該去哪裡、找誰。/ Nothing works here: nobody is told to use a recovery code; it says where to go and whom to ask.
+        [["passkey"], false, [], "login.mfaWhyNothingHere"],
     ];
     for (const [methods, passkeysWork, codes, why] of cases) {
         assert.deepEqual(codeKinds(methods), codes, methods.join());

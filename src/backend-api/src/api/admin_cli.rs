@@ -79,16 +79,17 @@ pub fn guard(delegated: &Delegated) -> ApiResult<Caller> {
     ))
 }
 
-/// CLI 能用的證明方法（終端機做不了 passkey）。純函式。/ The proofs the CLI can give (no passkey in a terminal). Pure.
+/// CLI 能用的證明方法（終端機做不了 passkey）；只有 passkey、復原碼又用光了的帳號一種都沒有。純函式。
+/// The proofs the CLI can give (no passkey in a terminal); an account with a passkey only and no recovery code left has none. Pure.
 pub fn code_methods(f: super::mfa::Factors) -> Vec<&'static str> {
-    let mut m = Vec::new();
-    if f.totp {
-        m.push("totp");
-    }
-    if f.any() {
-        m.push("recovery_code");
-    }
-    m
+    f.methods().into_iter().filter(|method| *method != "passkey").collect()
+}
+
+/// 帳號有第二因素，但沒有一種碼可以在終端機打。/ The account has a second factor, but no code to type in a terminal.
+const NO_CODE: &str = "Changing accounts from the CLI asks for a code each time, and your account has none to give: it has no authenticator app, and its recovery codes are used up. Set up an authenticator app or make new recovery codes in the web app (Preferences → Security), or make this change there.";
+
+fn asks_for(methods: &[&str]) -> String {
+    if methods.is_empty() { NO_CODE.to_string() } else { super::mfa::asks_for(methods) }
 }
 
 impl Caller {
@@ -113,10 +114,8 @@ impl Caller {
                     ));
                 }
                 let Some(r) = body.get("reauth").filter(|v| v.is_object()) else {
-                    return Err(ApiError::new(
-                        StatusCode::FORBIDDEN,
-                        json!({ "error": "Confirm it's you with a code from your authenticator app or a recovery code.", "code": "reauth_required", "methods": code_methods(f) }),
-                    ));
+                    let methods = code_methods(f);
+                    return Err(ApiError::new(StatusCode::FORBIDDEN, json!({ "error": asks_for(&methods), "code": "reauth_required", "methods": methods })));
                 };
                 super::mfa::verify_code(state, headers, me.id, r).await?;
                 Ok(true)
@@ -163,10 +162,21 @@ mod tests {
         assert!(!is_cli_sign_in(Credential::Grant(1), false, Some(&device)));
     }
 
+    /// 終端機只能打碼；帳號有的、還沒用光的才列。一種都沒有就說為什麼、要去哪裡。
+    /// A terminal can only type codes, and only what the account has and hasn't used up is listed. With neither, it says why and where to go.
     #[test]
     fn the_cli_proves_it_with_codes_only() {
-        assert_eq!(code_methods(Factors { totp: true, passkeys: 2 }), vec!["totp", "recovery_code"]);
-        assert_eq!(code_methods(Factors { totp: false, passkeys: 1 }), vec!["recovery_code"], "passkeys only: recovery codes");
-        assert!(code_methods(Factors { totp: false, passkeys: 0 }).is_empty());
+        let (app, code) = ("a code from your authenticator app", "a recovery code");
+        let cases = [
+            (true, 2, 10, vec!["totp", "recovery_code"], format!("Confirm it's you with {app} or {code}.")),
+            (true, 0, 0, vec!["totp"], format!("Confirm it's you with {app}.")),
+            (false, 1, 1, vec!["recovery_code"], format!("Confirm it's you with {code}.")),
+            (false, 1, 0, vec![], NO_CODE.to_string()),
+        ];
+        for (totp, passkeys, recovery_codes, methods, said) in cases {
+            let what = format!("{totp} {passkeys} {recovery_codes}");
+            let listed = code_methods(Factors { totp, passkeys, recovery_codes });
+            assert_eq!((asks_for(&listed), listed), (said, methods), "{what}");
+        }
     }
 }

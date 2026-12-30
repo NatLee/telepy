@@ -36,6 +36,7 @@ export const login = {
     "login.mfaWhyTotp": "Your account has an authenticator app, so Telepy also asks for its code when you sign in.",
     "login.mfaWhyBoth": "Your account has a passkey and an authenticator app, so when you sign in any other way, Telepy asks for one of them.",
     "login.mfaWhyNoPasskeyHere": "Your account has a passkey, but passkeys don't work in this browser or at this address. Use a recovery code instead.",
+    "login.mfaWhyNothingHere": "Your account has a passkey, but passkeys don't work in this browser or at this address, and your recovery codes are used up. Sign in where your passkey works, or ask an administrator.",
     "login.mfaUsePasskey": "Use a passkey",
     "login.mfaVerify": "Verify",
     "login.mfaBack": "Back to sign in",

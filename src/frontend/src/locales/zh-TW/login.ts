@@ -37,6 +37,7 @@ export const login: Record<keyof typeof source, string> = {
     "login.mfaWhyTotp": "你的帳號設了驗證器 App，所以登入時，Telepy 會再問它的代碼。",
     "login.mfaWhyBoth": "你的帳號設了 passkey 和驗證器 App，所以用其他方式登入時，Telepy 會再請你用其中一種確認。",
     "login.mfaWhyNoPasskeyHere": "你的帳號設了 passkey，但這個瀏覽器或這個網址用不了 passkey。請改用一組復原碼。",
+    "login.mfaWhyNothingHere": "你的帳號設了 passkey，但這個瀏覽器或這個網址用不了 passkey，復原碼也用光了。請到能用 passkey 的地方登入，或找管理員幫忙。",
     "login.mfaUsePasskey": "使用 passkey",
     "login.mfaVerify": "驗證",
     "login.mfaBack": "返回登入",

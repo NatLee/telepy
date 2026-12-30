@@ -33,6 +33,7 @@ export const security: Record<keyof typeof source, string> = {
     "security.totpDisabled": "已關閉驗證器 App",
     "security.recoveryCodes": "復原碼",
     "security.recoveryRemaining": "還剩 {count} 組未使用。遺失 passkey 與手機時，每組可使用一次。",
+    "security.recoveryNone": "已經用光了。請產生新的：一組都沒有的話，passkey 和手機都不見時就登不進來。",
     "security.recoveryRegenerate": "產生新的復原碼",
     "security.recoveryRegenerateConfirm": "要產生一組新的復原碼嗎？目前的會失效。",
     "security.recoveryRegenerated": "已產生新的復原碼",
@@ -43,6 +44,7 @@ export const security: Record<keyof typeof source, string> = {
     "security.recoveryDone": "我已存好",
     "security.reauthTitle": "確認是你本人",
     "security.reauthDescription": "這項變更需要再驗證一次。",
+    "security.reauthNothingHere": "這個瀏覽器或這個網址用不了 passkey，你的復原碼也用光了。請到能用 passkey 的地方做這件事。",
 
     "security.reauthUsePasskey": "使用 passkey",
     "security.codeTotp": "驗證器代碼",

@@ -37,6 +37,7 @@ export const login: Record<keyof typeof source, string> = {
     "login.mfaWhyTotp": "このアカウントには認証アプリがあるため、サインインのとき、Telepy がそのコードも求めます。",
     "login.mfaWhyBoth": "このアカウントにはパスキーと認証アプリがあるため、ほかの方法でサインインすると、Telepy がどちらかでの確認を求めます。",
     "login.mfaWhyNoPasskeyHere": "このアカウントにはパスキーがありますが、このブラウザまたはアドレスではパスキーを使えません。代わりにリカバリーコードを使ってください。",
+    "login.mfaWhyNothingHere": "このアカウントにはパスキーがありますが、このブラウザまたはアドレスではパスキーを使えず、リカバリーコードも使い切っています。パスキーを使える環境でサインインするか、管理者に相談してください。",
     "login.mfaUsePasskey": "パスキーを使う",
     "login.mfaVerify": "確認",
     "login.mfaBack": "サインインに戻る",

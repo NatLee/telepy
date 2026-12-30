@@ -145,7 +145,7 @@ An account that signs in through single sign-on, or one a provider manages over 
 
 ## Adding two-step sign-in
 
-Under **Preferences → Security** you can add a second step to your sign-in: a passkey, an authenticator app, or both. From then on Telepy asks for it whichever way you sign in, Google and single sign-on included. Only signing in with the passkey itself is a single step. The first one comes with recovery codes, shown once. Keep them somewhere else than on the phone they are for.
+Under **Preferences → Security** you can add a second step to your sign-in: a passkey, an authenticator app, or both. From then on Telepy asks for it whichever way you sign in, Google and single sign-on included. Only signing in with the passkey itself is a single step. The first one comes with recovery codes, shown once. Keep them somewhere else than on the phone they are for. Each one works once. When all of them are used, Telepy no longer asks for one, and the Security tab tells you to press **New codes**.
 
 **Before the first one, Telepy asks for your password.** Whoever adds it can answer every "Confirm it's you" from then on, and a browser someone forgot to lock shouldn't be enough for that. Linking [single sign-on](./sso.md#linking-your-existing-account) asks the same way, because it adds a way in.
 

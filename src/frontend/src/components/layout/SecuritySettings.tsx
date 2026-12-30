@@ -242,7 +242,11 @@ export function SecuritySettings({ place = "preferences" }: { place?: SetupPlace
                         <div className="px-4 py-3 flex items-center gap-2">
                             <div className="flex-1">
                                 <p className={subheading}>{t("security.recoveryCodes")}</p>
-                                <p className="text-xs text-muted-foreground mt-1">{t("security.recoveryRemaining", { count: status.recovery_codes_remaining })}</p>
+                                {status.recovery_codes_remaining > 0 ? (
+                                    <p className="text-xs text-muted-foreground mt-1">{t("security.recoveryRemaining", { count: status.recovery_codes_remaining })}</p>
+                                ) : (
+                                    <p className="text-xs text-warning mt-1">{t("security.recoveryNone")}</p>
+                                )}
                             </div>
                             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setPending({ kind: "regenerate" })}>
                                 {t("security.recoveryRegenerate")}
