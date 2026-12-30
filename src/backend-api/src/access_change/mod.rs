@@ -59,6 +59,7 @@ use crate::api::machine_tokens;
 use crate::db::access_world::{self, Scope, WriteError};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
+use crate::features::Feature;
 use crate::gateway::event_log::LoggedChange;
 use crate::queue::Queue;
 use crate::state::AppState;
@@ -342,14 +343,23 @@ impl Verdict {
     }
 }
 
-/// 管不了這條通道、或帳號已經停用的人，馬上擋掉：連會改到誰都不說。
-/// Someone who does not manage the tunnel, or whose account is off, is turned away at once: they are not even told who it would reach.
+/// 這個人現在給不給得了別人什麼：管理員關掉他的「分享通道」，就只收得回。輪到的時候才問資料庫，所以排隊時被關掉的也算。公司帳號、時間、伺服器的指令不是哪個人，不問。
+/// Whether this person can give anybody anything now: with "Share tunnels" turned off for them they can only take back. The database is asked once it is their turn, so being
+/// turned off while they waited counts. The company directory, time and the server's commands are nobody in particular and aren't asked.
+async fn may_give(state: &AppState, actor: &Actor) -> ApiResult<bool> {
+    let Some(id) = actor.id() else { return Ok(true) };
+    let Some(person) = db::users::by_id(&state.db, id).await? else { return Ok(true) };
+    Ok(state.features.allowed_now(&person, Feature::TunnelsShare).await?)
+}
+
+/// 管不了這條通道、給不了別人什麼、或帳號已經停用的人，馬上擋掉：連會改到誰都不說。
+/// Someone who does not manage the tunnel, can't give anybody anything, or whose account is off, is turned away at once: they are not even told who it would reach.
 async fn verdict(state: &AppState, ask: &Ask, before: &World, after: &World) -> Result<Verdict, Stopped> {
     let lines = lines(before, after);
-    let no = judge(before, after, &lines, &ask.actor, &ask.changes, ask.back_to_group);
+    let no = judge(before, after, &lines, &ask.actor, &ask.changes, ask.back_to_group, may_give(state, &ask.actor).await?);
     let answer = no.as_ref().map(|no| answers::refusal(no, before, after, &|path| state.webhooks.link(path)));
     let refused = match (no, answer) {
-        (Some(Refusal::NotAManager { .. } | Refusal::SwitchedOff), Some(answer)) => return Err(Stopped::Refused(answer)),
+        (Some(Refusal::NotAManager { .. } | Refusal::SwitchedOff | Refusal::SharingOff), Some(answer)) => return Err(Stopped::Refused(answer)),
         (_, answer) => answer,
     };
     let ending = ending::ending(state, ask, (before, after), &lines).await?;

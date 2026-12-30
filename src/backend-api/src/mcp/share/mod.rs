@@ -16,7 +16,7 @@ mod terms;
 
 use std::collections::BTreeSet;
 
-use super::server::{audit_call, fail, principal, refusal, turned_off};
+use super::server::{audit_call, fail, principal, refusal};
 use super::*;
 use crate::access_change::{self, Actor, Ask, Change, Only, Stopped, World};
 use crate::api::detached::to_the_end;
@@ -157,11 +157,6 @@ impl Do {
     fn reads(&self) -> bool {
         matches!(self, Do::List(_))
     }
-
-    /// 管理員關掉「分享通道」時做不了的：設定和群組裡有誰，連改少也不行，跟網頁一樣；看、取消、拒絕還可以。/ What can't be done while an administrator has "Share tunnels" turned off: settings, and who is in a group, not even making it less, as on the web; looking, taking away and declining can.
-    fn needs_sharing(&self) -> bool {
-        matches!(self, Do::Set(_) | Do::Members(_))
-    }
 }
 
 #[tool_router(router = share_tools, vis = "pub(super)")]
@@ -214,8 +209,9 @@ impl TelepyMcp {
         let p = principal(parts)?;
         let started = Instant::now();
         let (tool, reads) = (what.tool(), what.reads());
-        let off = || (what.needs_sharing() && p.feature_denied(Feature::TunnelsShare)).then(|| turned_off(Feature::TunnelsShare));
-        if let Some(no) = refusal(&p, SHARE).or_else(off) {
+        // 「分享通道」被關掉的不擋在這裡：改少、拿掉都還可以，是不是給出去由規矩看（`access_change::judge`）。
+        // Having "Share tunnels" turned off stops nothing here: making it less and taking away still work, and whether something is given is for the rules to say (`access_change::judge`).
+        if let Some(no) = refusal(&p, SHARE) {
             // 沒有讓它試：記是哪個工具和為什麼，不記它想對誰做什麼。/ It wasn't let try: which tool and why is noted, not what it wanted with whom.
             audit_call(&self.state, &p, tool, started, Audit { error: Some(no.clone()), ..Default::default() }).await;
             return Ok(fail(no));

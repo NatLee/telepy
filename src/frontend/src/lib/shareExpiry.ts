@@ -34,6 +34,22 @@ export function shareExpiryValue(preset: ShareExpiryPreset, date: string, now: D
     return new Date(now.getTime() + SPAN[preset]).toISOString();
 }
 
+/**
+ * 這個期限（要送的 `expires_at`）不晚於 `latest`；`latest` 是 null = 現在沒有期限，哪一個期限都比它早。
+ * Whether this end (the `expires_at` to send) is no later than `latest`; a null `latest` = there is no end now, and any is earlier.
+ */
+export function endsBy(value: string | null | undefined, latest: string | null): boolean {
+    if (!value) return false;
+    return latest === null || Date.parse(value) <= Date.parse(latest);
+}
+
+/** 期限不能晚於 `latest` 的話，日期最晚選到哪一天（那天結束時還沒過 `latest`）。/ The last day to pick when the end can be no later than `latest` (that day is over before it). */
+export function maxShareDate(latest: string): string {
+    const day = new Date(latest);
+    const same = addDays(0, day);
+    return endsBy(shareExpiryValue("date", same), latest) ? same : addDays(-1, day);
+}
+
 export type ShareExpiryState = "none" | "ok" | "soon" | "ending";
 
 /** 一天內結束是 soon；過了但還沒被收掉（最多 30 秒）是 ending。/ Within a day = soon; past but not yet ended = ending. */

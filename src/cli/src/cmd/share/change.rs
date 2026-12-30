@@ -693,7 +693,7 @@ impl<'a> Making<'a> {
     pub fn look<'o>(&mut self, on: impl Into<On<'o>>, doing: &str, some: &[Request]) -> Result<Option<Vec<Told>>> {
         let on = on.into();
         if let Some(no) = self.declined.take().filter(|no| no.state.as_deref() == on.state() && some.contains(&no.request)) {
-            return Err(no.why);
+            return Err(in_our_words(no.why));
         }
         let mut all = Vec::new();
         for (request, answer) in some.iter().zip(self.hands.look(doing, some)) {
@@ -747,6 +747,12 @@ impl<'a> Making<'a> {
 /// 送出去之後的錯誤；可能已經做了的話，說怎麼看現在是什麼樣子（`see` = 那個指令）。/ An error after it was sent; when it may have been done all the same, how to see how it is now (`see` = the command for that).
 pub(super) fn unsure(e: anyhow::Error, see: &str) -> anyhow::Error {
     if may_be_done(&e) { anyhow!("{e:#}\n{}", tr!("It may have been done all the same. See how it is now: {see}")) } else { e }
+}
+
+/// 伺服器不收，而這裡有自己的話可以說的：分享被關掉了，還能做什麼。/ What the server won't take and this has its own words for: sharing is turned off, and what still works.
+fn in_our_words(e: anyhow::Error) -> anyhow::Error {
+    let off = e.downcast_ref::<api::HttpError>().filter(|h| s(&h.body, "code") == "feature_disabled" && s(&h.body, "feature") == SHARE_FEATURE).map(|h| h.status);
+    off.map_or(e, |status| api::Explained { status, message: only_less().to_string() }.into())
 }
 
 /// 沒有做，因為跟看過的不一樣了。/ Not done, because it is no longer what was seen.

@@ -25,7 +25,7 @@ async fn sharing_app(s: &Scene, who: &LabUser, only: Value) -> String {
 }
 
 /// 管理員替這個人關掉或打開「分享通道」。/ An administrator turns "Share tunnels" off or on for this person.
-async fn may_share(s: &Scene, who: &LabUser, value: &str) {
+pub(crate) async fn may_share(s: &Scene, who: &LabUser, value: &str) {
     let r = s.lab.app.put("/api/access/grants", Some(&s.lab.admin_token), json!({ "subject": "user", "id": who.id, "feature": "tunnels.share", "value": value })).await;
     assert!(r.status.is_success(), "{}", r.text);
 }
@@ -217,9 +217,14 @@ async fn an_app_sees_who_can_use_a_tunnel() {
         let (error, off) = call(app, &token, "share_list", args).await;
         assert_eq!((error, &off["sharing_switched_off"]), (false, &json!(true)), "{off}");
     }
-    let (error, off) = call(app, &token, "share_group_members", json!({ "group": "friends", "remove": ["dave"], "tunnels": [] })).await;
-    assert!(error && off.as_str().unwrap().contains("turned off"), "{off}");
-    assert_eq!(activity(&s, &s.alice).await.last(), Some(&("share_group_members".to_string(), Value::Null, Value::Null, off)));
+    // 放人進去不行，拿人出來可以；試過什麼都記著。/ Putting somebody in doesn't work, taking somebody out does; what was tried is noted.
+    let members = |edit: Value| call(app, &token, "share_group_members", and(json!({ "group": "friends", "tunnels": [] }), edit));
+    let (error, off) = members(json!({ "add": ["bob"] })).await;
+    assert_eq!((error, &off), (true, &json!("Nothing was changed: sharing is turned off for this person by an administrator: they can take people out of their groups, but not put anybody in.")));
+    let (error, out) = members(json!({ "remove": ["dave"] })).await;
+    assert_eq!((error, &out["taken_out"]), (false, &json!(["dave"])), "{out}");
+    let row = |detail: &str, error: Value| ("share_group_members".to_string(), Value::Null, json!(detail), error);
+    assert_eq!(activity(&s, &s.alice).await[all.len() + 2..], [row("friends: add bob", off), row("friends: take out dave", Value::Null)]);
 }
 
 /// 說了什麼就只有什麼：點名的人、整份設定；回答說的是寫進去的那一份，帶著下一次要用的 `state`。
@@ -279,11 +284,13 @@ async fn an_app_shares_only_what_and_whom_it_names() {
         assert!(!error, "{who}: {told}");
     }
 
-    // 帳號停用的人還在名單上，拿得掉；放上裝置的金鑰跟著拿掉，說得出幾把。 / Somebody whose account is switched off is still on the list, and can be taken off; the keys put on the device for them come off with it, and how many is told.
+    // 帳號停用的人還在名單上：有的改得了，也拿得掉；放上裝置的金鑰跟著拿掉，說得出幾把。 / Somebody whose account is switched off is still on the list: what they have can be changed, and taken off; the keys put on the device for them come off with it, and how many is told.
     s.change(&s.alice, s.share(&s.alice, bob, View, &[s.pi])).await.unwrap();
     s.lists_a_key(bob).await;
     s.change(&s.admin(), Change::Active { person: bob.id, on: false }).await.unwrap();
     sql(&s, "UPDATE auth_user SET is_active = 0 WHERE username = 'bob'").await;
+    let (error, told) = after_a_look(&s, &token, "share_set", and(json!({ "tunnel": "nas", "who": "bob" }), set("view", json!(["pi"]), far).unwrap())).await;
+    assert_eq!((error, &told["people"][0]["switched_off"], s.shares().await), (false, &json!(true), vec![row(bob, "view", &[s.pi], json!("2099-01-01 00:00:00.000000"))]), "{told}");
     let (error, told) = after_a_look(&s, &token, "share_remove", json!({ "tunnel": "nas", "who": "bob" })).await;
     assert_eq!((error, &told["people"][0]["switched_off"], &told["device_keys_removed"]), (false, &json!(true), &json!(1)), "{told}");
     assert!(s.shares().await.is_empty());
@@ -410,10 +417,24 @@ async fn what_an_app_gets_wrong_is_told_and_changes_nothing() {
     assert_eq!((error, told), (true, json!(format!("Nothing was changed: more than one person is called \"dan\" when upper and lower case don't count, so a person has to pick the right one: at {page}."))));
     let (error, told) = after_a_look(&s, &token, "share_remove", json!({ "tunnel": "nas", "who": "group:late" })).await;
     assert_eq!((error, told), (true, json!(format!("Nothing was changed: \"group:late\" can mean more than one group, so a person has to pick the right one: at {page}."))));
-    // 管理員關掉「分享通道」：給不了，連改少也不行；拿掉還是可以。/ "Share tunnels" turned off by an administrator: nothing can be given or set, not even less; taking away still works.
+    // 管理員關掉「分享通道」：給不了，改少和拿掉都還可以。名字只在這條通道的名單上找，不是上面的人，不管站上有沒有都聽到一樣的話。
+    // "Share tunnels" turned off by an administrator: nothing can be given, but it can be made less and taken away. Names are looked for on this tunnel's own list only: for somebody who isn't on it
+    // it sounds the same whether or not they are on the site.
     may_share(&s, &s.alice, "deny").await;
+    let only = "sharing is turned off for this person by an administrator, so only what somebody already has can be made smaller, and";
+    for (what, args, says) in [
+        ("more than they have", json!({ "permission": "edit" }), "sharing is turned off for this person by an administrator: what somebody has can be made smaller or taken away, but nobody can be given more.".to_string()),
+        ("somebody who isn't on the list", json!({ "who": "dave" }), format!("{only} \"dave\" has nothing on \"nas\".")),
+        ("nobody at all", json!({ "who": "zoltan" }), format!("{only} \"zoltan\" has nothing on \"nas\".")),
+        ("a name nearly like one on the list", json!({ "who": "bbo" }), format!("{only} \"bbo\" has nothing on \"nas\". Ask the person whether they mean \"bob\".")),
+        ("a group it isn't shared with", json!({ "who": "group:friends" }), format!("{only} \"group:friends\" has nothing on \"nas\".")),
+        ("a group's name without its prefix", json!({ "who": "ops" }), format!("{only} \"ops\" has nothing on \"nas\". Ask the person whether they mean \"group:ops\".")),
+    ] {
+        let (error, told) = after_a_look(&s, &token, "share_set", and(and(set.clone(), json!({ "state": null })), args)).await;
+        assert_eq!((error, told), (true, json!(format!("Nothing was changed: {says}"))), "{what}");
+    }
     let (error, told) = after_a_look(&s, &token, "share_set", and(set, json!({ "accounts": [], "state": null }))).await;
-    assert!(error && told.as_str().unwrap().contains("turned off"), "{told}");
+    assert_eq!((error, &told["people"][0]["now"]["accounts"]), (false, &json!([])), "{told}");
     let (error, told) = after_a_look(&s, &token, "share_remove", json!({ "tunnel": "nas", "who": "bob" })).await;
     assert!(!error && told["people"][0]["now"]["permission"].is_null(), "{told}");
     assert_eq!(s.row(&s.bob).await, None);
@@ -757,18 +778,21 @@ async fn an_app_changes_a_groups_people_by_name() {
     let (error, swapped) = call(app, &token, "share_group_members", edit("full", &["erin"], &["p007"], &[])).await;
     assert_eq!((error, &swapped["added"], &swapped["taken_out"], swapped["people"].as_array().unwrap().len()), (false, &json!(["erin"]), &json!(["p007"]), 200));
 
-    // 先確認是你的通道：加人要到網頁，拿人出來可以。管理員關掉「分享通道」：兩樣都不行。
-    // On a tunnel that asks for a confirmation, putting somebody in is for the web, taking them out works. With "Share tunnels" turned off neither does.
+    // 先確認是你的通道：加人要到網頁，拿人出來可以。管理員關掉「分享通道」：加不了，連名字對不對都不說；拿人出來還是可以。
+    // On a tunnel that asks for a confirmation, putting somebody in is for the web, taking them out works. With "Share tunnels" turned off nobody can be put in, and it doesn't even tell whether the
+    // name is right; taking them out still works.
     s.ask_first().await;
     let (error, no) = call(app, &token, "share_group_members", friends_of(&["bob"], &[])).await;
     assert_eq!((error, no), (true, json!(format!("Nothing was changed: somebody would get more on a tunnel that asks people to confirm it's them first, and only the web app can ask for that: {page}. Taking access away works from here."))));
     let (error, out) = call(app, &token, "share_group_members", friends_of(&[], &["erin"])).await;
     assert!(!error && out["taken_out"] == json!(["erin"]), "{out}");
     may_share(&s, &s.alice, "deny").await;
-    for args in [friends_of(&["erin"], &[]), friends_of(&[], &["dave"])] {
-        let (error, off) = call(app, &token, "share_group_members", args).await;
-        assert!(error && off.as_str().unwrap().contains("turned off"), "{off}");
+    for name in ["erin", "zoltan"] {
+        let (error, off) = call(app, &token, "share_group_members", friends_of(&[name], &["dave"])).await;
+        assert_eq!((error, off), (true, json!("Nothing was changed: sharing is turned off for this person by an administrator: they can take people out of their groups, but not put anybody in.")), "{name}");
     }
+    let (error, out) = call(app, &token, "share_group_members", edit("crew", &[], &["bob"], &[])).await;
+    assert_eq!((error, &out["taken_out"]), (false, &json!(["bob"])), "{out}");
 }
 
 /// 一路走到裝置，用真的 ssh：app 分享了 `pi`，對方就登得進 `pi`、登不進 `root`；app 收走之後，開著的連線都斷，也進不來了。

@@ -160,6 +160,8 @@ The **Result** line says what it all comes to, and Enter agrees to exactly that,
 
 **Tunnels that ask for step-up.** Giving anyone more access to one of those works only on the web, where Telepy can ask you to confirm it's you; the command prints the address. Taking access away works from anywhere.
 
+**If an admin turned sharing off for you.** You can still take back what you gave: make a share smaller, stop it, take people out of your groups. Nobody can be given more, and the pages say so before you press Enter.
+
 `telepy share ls` needs `tunnels:read`, and the others need `tunnels:share` as well. `telepy login` doesn't ask for that one. The first `telepy share add` signs you in again to ask for it, and on the approval page you tick **Share tunnels** yourself. A [sign-in with a code](cli.md#sign-in-with-a-code) can't get it: use the browser sign-in, or an [API token](cli-tokens.md#sharing-with-a-token). Every change you make this way also sends you a notice, so one you didn't make doesn't go unnoticed.
 
 ### Answer an access request

@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
 import { PageHold } from "@/components/ui/page-hold";
 import { Section } from "@/components/ui/section";
+import { useFeatures } from "@/hooks/useFeatures";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
 import { FoldedItems } from "@/components/groups/FoldedItems";
@@ -25,14 +26,20 @@ import { FoldedNames } from "@/components/groups/MemberNames";
 import { PersonalGroupDialog, type PersonalGroupForm } from "@/components/groups/PersonalGroupDialog";
 import type { usePersonalGroups } from "@/hooks/usePersonalGroups";
 import { filterNamedGroups, type PersonalGroup } from "@/lib/peopleGroups";
-import { memberDelta } from "@/lib/peopleMembers";
+import { applyDelta, memberDelta } from "@/lib/peopleMembers";
 import { useI18n } from "@/lib/i18n";
 
 type Personal = ReturnType<typeof usePersonalGroups>;
 
-/** 新增 / 編輯 / 刪除的對話框與預覽確認。`dialogs` 要畫在頁面上。/ The new / edit / delete dialogs and the impact gate; render `dialogs`. */
+/**
+ * 新增 / 編輯 / 刪除的對話框與預覽確認。`dialogs` 要畫在頁面上；`cannotAdd` = 現在為什麼不能把人加進群組（可以就沒有）：改名、把人拿掉、
+ * 刪掉永遠可以。/ The new / edit / delete dialogs and the impact gate; render `dialogs`. `cannotAdd` = why nobody can be put into a group
+ * now (nothing when they can): renaming, taking people out and deleting always work.
+ */
 export function usePersonalGroupEditor(personal: Personal) {
     const { t } = useI18n();
+    const sharing = useFeatures().has("tunnels.share");
+    const cannotAdd = !sharing ? t("personalGroups.sharingOff") : personal.list && !personal.list.can_share ? t("personalGroups.needTunnel") : undefined;
     const [editing, setEditing] = useState<PersonalGroup | "new" | null>(null);
     const gate = useImpactConfirm();
 
@@ -61,8 +68,16 @@ export function usePersonalGroupEditor(personal: Personal) {
         const delta = memberDelta(g.members, form.members);
         const membersChanged = delta.add.length + delta.remove.length > 0;
         const metaChanged = form.name !== g.name || form.description !== g.description;
+        // 預覽的也是這份增減，套在現在的群組上：視窗開著的時候離開的人，不算又加進來；才剛分享出去的，也要先看會改到誰。
+        // The preview is of that same delta, on the group as it is now: somebody who left while this was open isn't taken for coming back, and one that was shared only since is previewed too.
+        const now = personal.list?.groups.find((one) => one.id === g.id) ?? g;
+        const preview = async () => {
+            const impact = await personal.preview(g.id, { members: applyDelta(now.members, delta) });
+            if (impact === null) void personal.reload();
+            return impact;
+        };
         void gate.ask({
-            preview: g.shares.length > 0 && membersChanged ? () => personal.preview(g.id, { members: form.members }) : undefined,
+            preview: now.shares.length > 0 && membersChanged ? preview : undefined,
             run: async () => {
                 let ok = true;
                 if (metaChanged) ok = (await personal.update(g.id, { name: form.name, description: form.description }, membersChanged)) !== null;
@@ -82,6 +97,7 @@ export function usePersonalGroupEditor(personal: Personal) {
                     group={editing === "new" ? null : editing}
                     users={personal.list.users}
                     maxMembers={personal.list.max_members}
+                    cannotAdd={cannotAdd}
                     saving={personal.busy || gate.checking}
                     onClose={() => setEditing(null)}
                     onSave={save}
@@ -91,7 +107,7 @@ export function usePersonalGroupEditor(personal: Personal) {
         </>
     );
 
-    return { openNew: () => setEditing("new"), openEdit: (g: PersonalGroup) => setEditing(g), askDelete, dialogs };
+    return { openNew: () => setEditing("new"), openEdit: (g: PersonalGroup) => setEditing(g), askDelete, dialogs, cannotAdd };
 }
 
 /** 「你建立的群組」：每個的人數與用在哪些通道，新增 / 編輯 / 刪除。/ "Groups you made": members, tunnels using them, new / edit / delete. */
@@ -99,7 +115,7 @@ export function PersonalGroupsSection({
     groups,
     limit,
     busy,
-    canAdd = true,
+    cannotAdd,
     detailed = false,
     onNew,
     onEdit,
@@ -108,8 +124,8 @@ export function PersonalGroupsSection({
     groups: PersonalGroup[];
     limit: number;
     busy: boolean;
-    /** 能不能新增（要能管至少一條通道的分享）。/ Whether new groups can be made (needs a tunnel to manage). */
-    canAdd?: boolean;
+    /** 為什麼不能新增（可以就不給）；頁面版會寫出來，分享視窗上面已經說了。/ Why no group can be made (left out when they can); the page version says it, the share dialog has said it above. */
+    cannotAdd?: string;
     detailed?: boolean;
     onNew: () => void;
     onEdit: (g: PersonalGroup) => void;
@@ -130,15 +146,15 @@ export function PersonalGroupsSection({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={busy || full || !canAdd}
+                    disabled={busy || full || !!cannotAdd}
                     onClick={onNew}
-                    title={full ? t("personalGroups.limit", { limit }) : !canAdd ? t("personalGroups.needTunnel") : undefined}
+                    title={cannotAdd ?? (full ? t("personalGroups.limit", { limit }) : undefined)}
                 >
                     <Plus size={14} /> {t("personalGroups.newShort")}
                 </Button>
             }
         >
-            {!canAdd && <Callout tone="info">{t("personalGroups.needTunnel")}</Callout>}
+            {cannotAdd && detailed && <Callout tone="info">{cannotAdd}</Callout>}
             {groups.length >= 7 && (
                 <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("personalGroups.search")} aria-label={t("personalGroups.search")} className="h-8" />
             )}

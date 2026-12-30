@@ -10,7 +10,7 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { minShareDate, SHARE_EXPIRY_PRESETS, shareEndsIn, shareExpiryState, shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
+import { endsBy, maxShareDate, minShareDate, SHARE_EXPIRY_PRESETS, shareEndsIn, shareExpiryState, shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { TranslationKey } from "@/locales/en";
 
 const LABEL: Record<ShareExpiryPreset, TranslationKey> = {
@@ -78,10 +78,13 @@ export function ShareExpiryChoice({
 export function ShareExpiryControl({
     expiresAt,
     editable,
+    noLaterThan,
     onChange,
 }: {
     expiresAt?: string | null;
     editable: boolean;
+    /** 分享被關掉的人只能提前結束：現在的期限（null = 現在沒有期限）；不給 = 都可以。/ Somebody with sharing turned off can only end it sooner: the end it has (null = none now); left out = anything goes. */
+    noLaterThan?: string | null;
     onChange: (value: string | null) => Promise<boolean>;
 }) {
     const { t } = useI18n();
@@ -95,7 +98,11 @@ export function ShareExpiryControl({
             <ShareExpiryText expiresAt={expiresAt} showNone />
         </span>
     );
-    if (!editable) return text;
+    const spans = noLaterThan === undefined ? SPANS : SPANS.filter((p) => endsBy(shareExpiryValue(p, ""), noLaterThan));
+    const maxDate = noLaterThan ? maxShareDate(noLaterThan) : undefined;
+    const dates = maxDate === undefined || maxDate >= minShareDate();
+    // 沒有更早的可以選了（一小時內就要結束）：只顯示。/ Nothing sooner is left to choose (it ends within the hour): only shown.
+    if (!editable || (spans.length === 0 && !dates)) return text;
 
     const apply = async (value: string | null | undefined) => {
         if (value === undefined) return;
@@ -128,28 +135,33 @@ export function ShareExpiryControl({
                         <ShareExpiryText expiresAt={expiresAt} showNone />
                     </p>
                 </div>
-                <div className="space-y-1.5">
-                    <p className="text-xs text-muted-foreground">{t("share.expiry.fromNow")}</p>
-                    <div className="grid grid-cols-3 gap-1.5">
-                        {SPANS.map((p) => (
-                            <Button key={p} type="button" variant="outline" size="sm" disabled={busy} onClick={() => apply(shareExpiryValue(p, ""))}>
-                                {t(LABEL[p])}
+                {spans.length > 0 && (
+                    <div className="space-y-1.5">
+                        <p className="text-xs text-muted-foreground">{t("share.expiry.fromNow")}</p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                            {spans.map((p) => (
+                                <Button key={p} type="button" variant="outline" size="sm" disabled={busy} onClick={() => apply(shareExpiryValue(p, ""))}>
+                                    {t(LABEL[p])}
+                                </Button>
+                            ))}
+                        </div>
+                    </div>
+                )}
+                {dates && (
+                    <div className="space-y-1.5">
+                        <label htmlFor="share-expiry-date" className="block text-xs text-muted-foreground">
+                            {t("share.expiry.onDate")}
+                        </label>
+                        <div className="flex gap-1.5">
+                            <Input id="share-expiry-date" type="date" value={date} min={minShareDate()} max={maxDate} onChange={(e) => setDate(e.target.value)} className="h-8 flex-1" />
+                            <Button type="button" size="sm" disabled={busy || !date || (maxDate !== undefined && date > maxDate)} onClick={() => apply(shareExpiryValue("date", date))}>
+                                {t("share.expiry.apply")}
                             </Button>
-                        ))}
+                        </div>
                     </div>
-                </div>
-                <div className="space-y-1.5">
-                    <label htmlFor="share-expiry-date" className="block text-xs text-muted-foreground">
-                        {t("share.expiry.onDate")}
-                    </label>
-                    <div className="flex gap-1.5">
-                        <Input id="share-expiry-date" type="date" value={date} min={minShareDate()} onChange={(e) => setDate(e.target.value)} className="h-8 flex-1" />
-                        <Button type="button" size="sm" disabled={busy || !date} onClick={() => apply(shareExpiryValue("date", date))}>
-                            {t("share.expiry.apply")}
-                        </Button>
-                    </div>
-                </div>
-                {expiresAt && (
+                )}
+                {noLaterThan !== undefined && <p className="text-xs text-muted-foreground">{t("share.expiry.soonerOnly")}</p>}
+                {expiresAt && noLaterThan === undefined && (
                     <Button type="button" variant="ghost" size="sm" className="w-full" disabled={busy} onClick={() => apply(null)}>
                         {t("share.expiry.removeEnd")}
                     </Button>

@@ -113,21 +113,23 @@ pub(super) struct Groups {
     pub people: People,
     /// 能加人：我有自己的通道，或在哪一條上是「管理」，而且分享沒有被關掉。/ People can be added: I own a tunnel or am an ADMIN on one, and sharing isn't turned off for me.
     pub can_add: bool,
-    /// 有分享歸我管的通道：還是不能加人的話，就是分享被關掉了。/ There is a tunnel whose sharing is mine to manage: when nobody can be added all the same, sharing is turned off.
+    /// 有分享歸我管的通道。/ There is a tunnel whose sharing is mine to manage.
     manages: bool,
-    me: String,
+    me: Me,
 }
 
 impl Groups {
-    pub fn read(api: &Api, tunnels: &[Value], me: &str) -> Result<Groups> {
+    pub fn read(api: &Api, tunnels: &[Value], me: &Me) -> Result<Groups> {
         Groups::of(&answered(api)?, tunnels, me)
     }
 
-    fn of(answer: &Value, tunnels: &[Value], me: &str) -> Result<Groups> {
+    fn of(answer: &Value, tunnels: &[Value], me: &Me) -> Result<Groups> {
         let mine: Vec<Mine> = listed(answer, "groups")?.iter().filter_map(|g| Mine::of(g, tunnels)).collect();
-        let people = People::persons(listed(answer, "users")?.iter().chain(mine.iter().flat_map(Mine::people)), me);
+        let can_add = answer.at("can_share") == true;
+        let mut people = People::persons(listed(answer, "users")?.iter().chain(mine.iter().flat_map(Mine::people)), &me.name);
+        people.less_only = !can_add;
         let theirs = answer.at("member_of").as_array().cloned().unwrap_or_default();
-        Ok(Groups { people, theirs, can_add: answer.at("can_share") == true, manages: tunnels.iter().any(manages), me: me.to_string(), mine })
+        Ok(Groups { people, theirs, can_add, manages: tunnels.iter().any(manages), me: me.clone(), mine })
     }
 
     /// 改完之後的同一份：伺服器回的是改好的整份名單。/ The same once it was changed: the server answers with the whole list as it is then.
@@ -225,7 +227,7 @@ impl Groups {
         if typed.starts_with("group:") || typed.starts_with("group-id:") {
             return Err(tr!("A group holds people, not other groups: '{raw}'."));
         }
-        if typed == self.me {
+        if typed == self.me.name {
             return Err(tr!("{typed} is yourself: a group is for the others you share with, so you don't need to be in it."));
         }
         // 看不到別人的時候（還沒有可以分享的通道），找不到不是打錯。/ While nobody else can be seen (there is no tunnel to share yet), not finding them is no mistake of theirs.
@@ -235,10 +237,10 @@ impl Groups {
         }
     }
 
-    /// 分享被關掉了的話，群組建不了也改不了，連拿掉人、改名都不行；看和刪除可以。那是伺服器的規則，這裡先說，免得選完、勾完才知道。
-    /// While sharing is turned off no group can be made or changed, not even by taking somebody out or renaming it; looking and deleting work. That is the server's rule, told here before anything is picked or ticked.
-    pub fn may_change(&self) -> Result<()> {
-        no((!self.can_add && self.manages).then(|| ts!("Sharing is turned off for your account, so groups can't be made or changed, only deleted. Ask an admin.")))
+    /// 分享被關掉了：拿掉人、改名、刪除都可以，加人和建新的不行。伺服器沒說有沒有被關掉的（[`Me::of`]），看得出來就算：有通道可以分享，還是加不了人。
+    /// Sharing is turned off: people can be taken out and a group renamed or deleted, but nobody added and none made. A server that doesn't say whether it is ([`Me::of`]) shows it in another way: there is a tunnel to share, and still nobody can be added.
+    pub fn less_only(&self) -> bool {
+        !self.can_add && (!self.me.may_give || self.manages)
     }
 
     /// 現在能不能把人加進群組；不能的話是為什麼。/ Whether people can be added to a group now; when they can't, why.
@@ -246,9 +248,9 @@ impl Groups {
         no(self.cannot_add())
     }
 
-    /// 只問加人；分享被關掉是 [`Self::may_change`]，要先問。/ Only about adding; sharing being turned off is [`Self::may_change`], which comes first.
     pub fn cannot_add(&self) -> Option<&'static str> {
-        (!self.can_add).then(|| ts!("You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on."))
+        let why = || if self.less_only() { only_less() } else { ts!("You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on.") };
+        (!self.can_add).then(why)
     }
 }
 
@@ -262,7 +264,7 @@ fn whose(group: &Value) -> String {
 }
 
 /// 不行的話是為什麼（結束碼 4）。/ Why not, if so (exit code 4).
-fn no(why: Option<&str>) -> Result<()> {
+pub(super) fn no(why: Option<&str>) -> Result<()> {
     why.map_or(Ok(()), |why| Err(api::Explained { status: 403, message: why.to_string() }.into()))
 }
 
@@ -385,9 +387,8 @@ pub(super) fn odd(name: &str) -> bool {
 fn add(api: Api, a: &GroupAdd) -> Result<i32> {
     let name = to_call_it(&a.name)?;
     let how = How::of(&api, a.yes, a.json);
-    let (api, me, d) = ready(api, how.someone)?;
+    let (api, me, d) = ready_to_give(api, how.someone)?;
     let groups = Groups::read(&api, &d.tunnels, &me)?;
-    groups.may_change()?;
     taken(&groups, name, None)?;
     let people = groups.newcomers(&a.people)?;
     let body = json!({ "name": name, "description": "", "members": people.iter().map(|who| who.id).collect::<Vec<_>>() });
@@ -475,13 +476,18 @@ pub(super) mod tests {
         json!({ "groups": groups, "member_of": theirs, "can_share": can_share, "users": users, "limit": 50, "max_members": 200 })
     }
 
+    /// 我是 alice；`may_give` = 分享沒有被關掉。/ I am alice; `may_give` = sharing isn't turned off for me.
+    pub fn alice(may_give: bool) -> Me {
+        Me { name: "alice".into(), may_give }
+    }
+
     pub fn groups(can_share: bool) -> Groups {
-        Groups::of(&answer(can_share), &tunnels(), "alice").unwrap()
+        Groups::of(&answer(can_share), &tunnels(), &alice(can_share)).unwrap()
     }
 
     /// 只有這幾個群組，除了我和它們裡面的人沒有別人。/ These groups only, and nobody but me and the people in them.
     pub fn only(some: &[Value], can_share: bool) -> Groups {
-        Groups::of(&json!({ "groups": some, "member_of": [], "can_share": can_share, "users": [] }), &tunnels(), "alice").unwrap()
+        Groups::of(&json!({ "groups": some, "member_of": [], "can_share": can_share, "users": [] }), &tunnels(), &alice(can_share)).unwrap()
     }
 
     /// `--json` 寫在子指令前面、後面都算；沒寫子指令就是列出來。/ `--json` counts in front of the subcommand and behind it; without a subcommand it is the list.
@@ -525,7 +531,7 @@ pub(super) mod tests {
         ] {
             assert_eq!(all.find(raw).map(|g| g.id), want.map_err(str::to_string), "{raw}");
         }
-        let none = Groups::of(&json!({ "groups": [], "users": [] }), &[], "alice").unwrap();
+        let none = Groups::of(&json!({ "groups": [], "users": [] }), &[], &alice(true)).unwrap();
         assert!(none.find("ops").is_err_and(|why| why.starts_with("You have no groups yet. Make one: telepy share group add <name> <username>")));
         // 印出來的，照打就是同一個。/ What is printed names the same one when it is typed.
         for (id, name, who) in [(12, "ops", "group:ops"), (13, "night shift", "'group:night shift'"), (14, "group-id:14", "group-id:14")] {
@@ -589,28 +595,32 @@ pub(super) mod tests {
         ] {
             assert_eq!(ids(typed), want, "{typed:?}");
         }
+        // 加不了人的時候只看得到自己群組裡的人：說不了沒有這個人，只說不在裡面。/ While nobody can be added only the people in one's own groups are seen: it can't be said that there is no such person, only that they aren't in any.
+        let few = groups(false);
+        for (typed, want) in [("bob", Ok(3)), ("Bob", Err("Nobody in your groups is called 'Bob'. Did you mean bob?")), ("erin", Err("Nobody in your groups is called 'erin'."))] {
+            assert_eq!(few.persons(&[typed.to_string()]).map(|who| who[0].id).map_err(|e| e.to_string()), want.map_err(str::to_string), "{typed}");
+        }
         // 停用了的加不進去，別的群組也一樣。/ They can't be added while they are disabled, to another group either.
         assert!(all.newcomers(&["dave".into(), "gina".into()]).is_err_and(|e| e.to_string() == "Their accounts are disabled, so they can't be added to a group: gina"));
     }
 
-    /// 還沒有可以分享的通道：加不了人，其他都可以。分享被關掉了：什麼都不能改，連拿掉人都不行，那是另一句話。
-    /// Without a tunnel to share, nobody can be added and all else works. With sharing turned off nothing can be changed, not even by taking somebody out, and that is another sentence.
+    /// 還沒有可以分享的通道，或分享被關掉了：加不了人，其他都可以；為什麼是兩句不同的話。兩樣都有的話說被關掉了：有了通道也還是不行。伺服器沒說有沒有被關掉的，看得出來才說。
+    /// Without a tunnel to share, or with sharing turned off, nobody can be added and all else works; why is told in two different sentences. With both it is that sharing is turned off: a tunnel would be of no use. A server that doesn't say whether it is: only where it shows.
     #[test]
-    fn why_a_group_cannot_be_changed_is_told() {
+    fn why_nobody_can_be_added_to_a_group_is_told() {
         let _said = Speaking::now(Lang::En);
-        let off = "Sharing is turned off for your account, so groups can't be made or changed, only deleted. Ask an admin.";
+        let off = "Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.";
         let yet = "You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on.";
-        for (what, can, tunnels, change, add) in [
-            ("a tunnel to share", true, tunnels(), None, None),
-            ("sharing is turned off", false, tunnels(), Some(off), None),
-            ("no tunnel yet", false, Vec::new(), None, Some(yet)),
+        for (what, can, may_give, tunnels, add, less_only) in [
+            ("a tunnel to share", true, true, tunnels(), None, false),
+            ("sharing is turned off", false, false, tunnels(), Some(off), true),
+            ("the same, and the server doesn't say so", false, true, tunnels(), Some(off), true),
+            ("no tunnel yet", false, true, Vec::new(), Some(yet), false),
+            ("no tunnel, and sharing is turned off", false, false, Vec::new(), Some(off), true),
         ] {
-            let groups = Groups::of(&answer(can), &tunnels, "alice").unwrap();
+            let groups = Groups::of(&answer(can), &tunnels, &alice(may_give)).unwrap();
             let says = |r: Result<()>| r.err().map(|e| (crate::exit_code(&e), e.to_string()));
-            assert_eq!(says(groups.may_change()), change.map(|text| (4, text.to_string())), "{what}");
-            if change.is_none() {
-                assert_eq!((says(groups.may_add()), groups.cannot_add()), (add.map(|text| (4, text.to_string())), add), "{what}");
-            }
+            assert_eq!((says(groups.may_add()), groups.cannot_add(), groups.less_only()), (add.map(|text| (4, text.to_string())), add, less_only), "{what}");
         }
     }
 
@@ -642,7 +652,7 @@ pub(super) mod tests {
         let _said = Speaking::now(Lang::En);
         let mut answer = json!({ "groups": [group(10, "ops-old", &[], vec![]), group(1, "Ops2", &[], vec![]), group(12, "group:crew", &[], vec![]), group(120, "group-id:7", &[], vec![]), group(13, "night shift", &[], vec![]), group(14, "leads-2", &[], vec![]), group(15, "Mates", &[], vec![])], "users": [], "can_share": true });
         answer["member_of"] = json!([{ "id": 7, "name": "ops", "owner": "erin" }, { "id": 8, "name": "Leads", "owner": null }, { "id": 9, "name": "night", "owner": "erin" }, { "id": 6, "name": "mates", "owner": "erin" }]);
-        let all = Groups::of(&answer, &tunnels(), "alice").unwrap();
+        let all = Groups::of(&answer, &tunnels(), &alice(true)).unwrap();
         let theirs = [(7, "ops"), (8, "Leads"), (9, "night"), (6, "mates")];
         let ways = |id: i64, name: &str| [name.to_string(), format!("group:{name}"), format!("group-id:{id}")];
         let names: Vec<String> = all.mine.iter().map(|g| (g.id, g.name.as_str())).chain(theirs).flat_map(|(id, name)| ways(id, name)).chain(["group-id:99".to_string()]).collect();

@@ -36,7 +36,7 @@ pub(super) fn run(api: Api, a: ShareEdit) -> Result<i32> {
         nobody: |tunnel| tr!("{tunnel} isn't shared with anybody yet. To share it: telepy share add"),
     };
     let hands = Live { api: &api, how: &how };
-    let mut editing = Editing { api: &api, how: &how, typed: &a, chosen: None, now: now(), making: Making::of(&hands, &me) };
+    let mut editing = Editing { api: &api, how: &how, typed: &a, chosen: None, now: now(), making: Making::of(&hands, &me.name) };
     menu::walk(&api, d, &me, typed, &menus, |spot| editing.round(spot))
 }
 
@@ -130,7 +130,7 @@ impl Editing<'_> {
         let giving = Giving::at(spot, self.api, self.now);
         let terms = giving.terms(said, false)?;
         let will = terms.over(had);
-        let still = only_for_a_while(said, &will);
+        let still = only_for_a_while(said, &will, on.people.less_only);
         if will.same(had) {
             // 那一頁開著的時候別人可能改過：要讀過最新的，才說得出「跟現在一樣」。/ Somebody may have changed it while the page was open: only the latest lists can say that it is as it is now.
             if paged {
@@ -183,11 +183,12 @@ fn which_tokens(a: &ShareEdit, who: &Who) -> Option<Setting> {
     tokens::setting(who).filter(|_| a.keep_token.is_empty() && a.access.permission != Some(Permission::Admin))
 }
 
-/// 說了要給、而原本就只有一陣子的帳號：寫進清單不會變成一直給，說怎麼做。/ An account that was named and is only theirs for a while: naming it doesn't make it last, so this says how to.
-fn only_for_a_while(said: &AccessArgs, will: &Access) -> Option<String> {
+/// 說了要給、而原本就只有一陣子的帳號：寫進清單不會變成一直給，說怎麼做。`less_only` = 分享被關掉了：那個做法是再給一次，不會成，所以不說。
+/// An account that was named and is only theirs for a while: naming it doesn't make it last, so this says how to. `less_only` = sharing is turned off: that way is to give it again, which would be refused, so it isn't told.
+fn only_for_a_while(said: &AccessArgs, will: &Access, less_only: bool) -> Option<String> {
     let some: Vec<(String, Option<String>)> = will.accounts.iter().filter(|(name, until)| until.is_some() && said.account.contains(name)).cloned().collect();
     let names = access::names(&some, |at| access::short_moment(at, access::MINUTES));
-    (!some.is_empty()).then(|| tr!("Still only for a while: {names}. To give it for good, take it off first and then add it again."))
+    (!some.is_empty()).then(|| if less_only { tr!("Still only for a while: {names}.") } else { tr!("Still only for a while: {names}. To give it for good, take it off first and then add it again.") })
 }
 
 /// 對方是「管理」（每一個帳號），卻只說了哪幾個帳號：要連權限一起說，帳號才有作用。設定頁開著的時候才變成「管理」的也算。
@@ -251,17 +252,19 @@ impl Open {
     }
 }
 
-/// 對方沒有自己的設定可以改：是經由群組的話有兩條路，不然就是還沒分享。/ They have no settings of their own to change: two ways when it comes through a group, else it isn't shared yet.
+/// 對方沒有自己的設定可以改：是經由群組的話有兩條路，不然就是還沒分享。怎麼給對方自己的，分享被關掉的人不必知道。
+/// They have no settings of their own to change: two ways when it comes through a group, else it isn't shared yet. How to give them some is nothing for somebody whose sharing is turned off.
 fn none_of_their_own(spot: &Spot) -> String {
-    let (on, who) = (spot.on, spot.who);
+    let (on, who, name) = (spot.on, spot.who, spot.who.called());
     let Some(through) = who.through() else {
-        return tr!("{} isn't shared with {}. To share it: {}", on.name(), who.called(), spot.command("add"));
+        return if on.people.less_only { tr!("{} isn't shared with {name}.", on.name()) } else { tr!("{} isn't shared with {}. To share it: {}", on.name(), name, spot.command("add")) };
     };
     let id = who.share.as_ref().map(|share| share.at("via_group").at("group_id"));
     let group = on.people.all().iter().find(|w| w.kind == Kind::Group && Some(&json!(w.id)) == id);
     let whole = group.map(|group| format!("\n  {}", tr!("For everybody in the group: {}", spot.command_for("edit", group)))).unwrap_or_default();
-    let what = tr!("{} has {} only through group:{through}, so there are no settings of their own to change.", who.called(), on.name());
-    format!("{what}{whole}\n  {}", tr!("Settings of their own, which then count instead: {}", spot.command("add")))
+    let what = tr!("{} has {} only through group:{through}, so there are no settings of their own to change.", name, on.name());
+    let own = if on.people.less_only { String::new() } else { format!("\n  {}", tr!("Settings of their own, which then count instead: {}", spot.command("add"))) };
+    format!("{what}{whole}{own}")
 }
 
 fn request(on: &Tunnel, who: &Who, terms: &Terms, kept: &[i64]) -> Request {
@@ -284,7 +287,8 @@ fn request(on: &Tunnel, who: &Who, terms: &Terms, kept: &[i64]) -> Request {
 /// None = 名單要重讀。/ None = the lists have to be read again.
 fn ahead(making: &mut Making, said: &AccessArgs, on: &Tunnel, who: &Who, now: Permission) -> Result<Option<Ahead>> {
     let named = said.no_accounts || !said.account.is_empty();
-    let to_admin = said.permission.map_or(!named, |to| to == Permission::Admin);
+    // 分享被關掉的人給不了「管理」，伺服器連問都不讓問。/ Somebody whose sharing is turned off can't give ADMIN, and the server won't even say what it would do.
+    let to_admin = !on.people.less_only && said.permission.map_or(!named, |to| to == Permission::Admin);
     let admin = Terms { permission: Some(Permission::Admin), ..Terms::default() };
     let least = Terms { permission: Some(Permission::View), accounts: Some(Vec::new()), until: None };
     let was = now == Permission::Admin;
@@ -415,16 +419,28 @@ mod tests {
             let spot = Spot { tunnels: std::slice::from_ref(&on.device.tunnel), on: &on, who: on.people.find(who).unwrap(), typed: (Some("nas"), Some(who)) };
             assert_eq!(none_of_their_own(&spot), says);
         }
+        // 分享被關掉的人：不教他做不到的那個指令。/ Somebody whose sharing is turned off isn't told the command that won't work for them.
+        let mut on = on;
+        on.people.less_only = true;
+        for (who, says) in [
+            ("bob", "nas isn't shared with bob."),
+            ("erin", "erin has nas only through group:ops, so there are no settings of their own to change.\n  For everybody in the group: telepy share edit nas group:ops"),
+        ] {
+            let spot = Spot { tunnels: std::slice::from_ref(&on.device.tunnel), on: &on, who: on.people.find(who).unwrap(), typed: (Some("nas"), Some(who)) };
+            assert_eq!(none_of_their_own(&spot), says);
+        }
     }
 
-    /// 只有一陣子的帳號，寫進清單也不會變成一直給：說了才提。/ An account that is only for a while doesn't last by being named: mentioned when it was.
+    /// 只有一陣子的帳號，寫進清單也不會變成一直給：說了才提。怎麼一直給，分享被關掉的人做不到，就不說。
+    /// An account that is only for a while doesn't last by being named: mentioned when it was. How to give it for good isn't told to somebody whose sharing is turned off, since they can't.
     #[test]
     fn a_temporary_account_stays_temporary() {
         let _said = Speaking::now(Lang::En);
         let will = Access { accounts: vec![("pi".into(), None), ("root".into(), Some("2126-12-25T10:40:00Z".into()))], ..Access::NOTHING };
         let when = access::short_moment("2126-12-25T10:40:00Z", access::MINUTES);
         for (flags, says) in [("--account pi --account root", Some(format!("Still only for a while: root (until {when}). To give it for good, take it off first and then add it again."))), ("--account pi", None), ("--permission edit", None)] {
-            assert_eq!(only_for_a_while(&typed(flags).access, &will), says, "{flags}");
+            assert_eq!(only_for_a_while(&typed(flags).access, &will, false), says, "{flags}");
+            assert_eq!(only_for_a_while(&typed(flags).access, &will, true), says.map(|_| format!("Still only for a while: root (until {when}).")), "{flags}");
         }
     }
 

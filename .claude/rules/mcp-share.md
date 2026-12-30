@@ -39,7 +39,8 @@ Five tools, all with `tunnels:share`: `share_list`, `share_set`, `share_remove`,
 - **Nobody's own access is changed, not even into what it is already**: as on the web and in the CLI, the owner or another ADMIN does that. Leaving the tunnel is named only where nothing would be left of it then (`can_leave`): a group may still let them in, or give more, which the web refuses.
 - **Taking somebody out stops while another group still lets them in, now or later** (`still_in`), also when this very app has just put them in. What was said is that they are out; a person sees the list and may mean it anyway.
 - A limited app shares its tunnels, with groups too, and never changes who is in one: a group reaches tunnels it doesn't know (on the web `toolsFor` in `lib/aiAccess.ts` leaves the tool out for such an app).
-- "Share tunnels" turned off by an administrator stops `share_set` and `share_group_members`, taking people out included; looking, taking away and declining work, as on the web.
+- With "Share tunnels" turned off by an administrator `share_set` and `share_group_members` can only give less, as on the web: the change itself is judged (rule 2 of `access-change.md`). Names are then looked for on the tunnel's own list alone, and nobody is looked up to be put into a group: "there is no such person" would tell who is on the site.
+- Somebody whose account is switched off can't be given a share; the one they have can be changed and taken away, as on the web.
 - On a tunnel that asks for a confirmation, only taking away works. The refusal links to the page of this very thing.
 - A lone date is refused (`terms::until`): the app doesn't know the person's time zone.
 - Every changing tool has `destructive_hint`: each can take something away.

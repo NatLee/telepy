@@ -9,7 +9,7 @@ use super::names::{self, Miss};
 use super::said::{self, quoted, Voice};
 use super::*;
 use crate::access_change::{Change, MemberEdit, Only};
-use crate::api::personal_groups::{fits, MAX_MEMBERS};
+use crate::api::personal_groups::{cannot_add, fits, CannotAdd, MAX_MEMBERS};
 use crate::db::features::Group;
 
 /// 網頁上改群組的那一頁。/ The page on the web where groups are changed.
@@ -43,9 +43,13 @@ impl Call {
         if args.add.is_empty() && args.remove.is_empty() {
             return Err(No::Said("there is nobody to add and nobody to take out. Ask the person whom they mean.".to_string()));
         }
-        // 跟網頁同一道門檻，而且在查任何名字之前：沒有通道可以分享的人，不能靠猜名字問出站上有誰。/ The bar the web has, and before any name is looked up: somebody with no tunnel to share learns no names by guessing.
-        if !args.add.is_empty() && !db::group_shares::manages_any(db, me.id).await? {
-            return Err(No::Said("this person can add people to a group once they own a tunnel or are admin of one.".to_string()));
+        // 跟網頁同一道門檻，而且在查任何名字之前：不能放人進來的人，不能靠猜名字問出站上有誰。/ The bar the web has, and before any name is looked up: somebody who can't put anybody in learns no names by guessing.
+        if !args.add.is_empty() {
+            match cannot_add(&self.state, me).await? {
+                Some(CannotAdd::SharingOff) => return Err(No::Said(format!("{}: they can take people out of their groups, but not put anybody in.", said::SHARING_OFF))),
+                Some(CannotAdd::NoTunnel) => return Err(No::Said("this person can add people to a group once they own a tunnel or are admin of one.".to_string())),
+                None => {}
+            }
         }
         let everybody = db::users::all_except(db, &[]).await?;
         let current = db::features::members_of(db, group.id).await?;

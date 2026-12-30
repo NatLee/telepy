@@ -25,6 +25,7 @@ export function PersonalGroupDialog({
     group,
     users,
     maxMembers,
+    cannotAdd,
     saving,
     onClose,
     onSave,
@@ -33,6 +34,8 @@ export function PersonalGroupDialog({
     group: PersonalGroup | null;
     users: PickableUser[];
     maxMembers: number;
+    /** 為什麼不能加人（可以就不給）：只剩把人拿掉。/ Why nobody can be added (left out when they can): only taking people out is left. */
+    cannotAdd?: string;
     saving: boolean;
     onClose: () => void;
     onSave: (form: PersonalGroupForm) => void;
@@ -84,9 +87,9 @@ export function PersonalGroupDialog({
                     value={members}
                     onChange={setMembers}
                     storageKey="telepy.personalMembersPageSize"
-                    hint={t("personalGroups.membersHint")}
-                    canAdd={users.length > 0}
-                    addHint={t("personalGroups.noUsers")}
+                    hint={cannotAdd ? undefined : t("personalGroups.membersHint")}
+                    canAdd={!cannotAdd && users.length > 0}
+                    addHint={cannotAdd ?? t("personalGroups.noUsers")}
                 />
                 {tooMany && <p className="text-sm text-destructive">{t("personalGroups.tooMany", { max: maxMembers })}</p>}
             </form>

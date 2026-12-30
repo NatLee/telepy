@@ -314,7 +314,7 @@ An agent gets exactly what you would get in the web app:
 | `ssh:files` tools | File manager |
 | `lan_hosts`, `lan_scan`, `lan_check`, `lan_os` (and `lan_files`, which also needs the file manager) | LAN discovery |
 | `browser:use` tools | Remote browser |
-| `share_set`, `share_group_members` (looking, `share_remove` and `share_decline` still work without it) | Share tunnels |
+| `share_set` and `share_group_members`, to give anybody more (without it they still make a share smaller and take people out, and `share_list`, `share_remove` and `share_decline` work as before) | Share tunnels |
 
 If the app simply wasn't given a scope, the error tells the agent to ask you to sign in from the app again and tick it ([three are never ticked for you](#scopes-you-tick-yourself)). An app on a personal API token hears that it takes another token, since a token's scopes can't be changed.
 

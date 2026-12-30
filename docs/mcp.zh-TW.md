@@ -314,7 +314,7 @@ agent 拿到的權限，跟你在網頁上拿到的完全一樣：
 | `ssh:files` 的工具 | 檔案管理 |
 | `lan_hosts`、`lan_scan`、`lan_check`、`lan_os`（`lan_files` 另外還要檔案管理） | 區網探索 |
 | `browser:use` 的工具 | 遠端瀏覽器 |
-| `share_set`、`share_group_members`（沒有這個功能，看、`share_remove` 和 `share_decline` 照樣可以） | 分享通道 |
+| 用 `share_set`、`share_group_members` 給任何人更多的時候（沒有這個功能，還是可以把分享改小、把人拿掉，`share_list`、`share_remove` 和 `share_decline` 也照樣可以） | 分享通道 |
 
 如果只是 app 沒拿到某個 scope，錯誤訊息會請 agent 告訴你：從 app 再登入一次，把那個 scope 勾起來（[有三個不會先幫你勾](#要自己勾的-scope)）。用個人 API token 接上來的 app 會聽到要換一把 token，因為 token 的 scope 建立之後就不能改。
 
