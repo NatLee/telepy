@@ -510,8 +510,12 @@ async fn a_paused_site_webhook_is_in_the_log() {
     let ((), lines) = common::lines_of(&lab.app, fail(&[site, own])).await;
     let lines: Vec<_> = lines.into_iter().filter(|(kind, _)| kind == "webhook").collect();
     assert_eq!(lines, common::line("webhook", &paused));
-    // 每次送出的結果也寫在那張表上，沒有行；有行的只有暫停的那一次提交。/ The outcome of each delivery is written to that table too, with no line; the one commit that has a line is the pause.
-    assert_eq!(commits.told("telepy_webhook").into_iter().filter(|lines| *lines > 0).collect::<Vec<_>>(), [1], "paused in one commit with its line");
+    // 每次送出的結果也寫在那張表上，沒有行；除此之外只有兩次暫停，全站的那一次帶著它的行。/ The outcome of each delivery is written to that table too, with no line; on top there are only the two
+    // pauses, and the site webhook's has its line.
+    let mut told = commits.told("telepy_webhook");
+    told.sort_unstable();
+    let deliveries = 2 * usize::try_from(telepy_server::webhooks::PAUSE_AFTER).unwrap();
+    assert_eq!(told, [vec![0; deliveries + 1], vec![1]].concat(), "paused in one commit with its line");
 
     // 另開一個：每個 webhook 一分鐘送得出去的次數有限，同一個不夠再失敗一輪。/ With a new one: each delivers only so often in a minute, and the same one couldn't fail as often again.
     let (night, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "name": "night", "url": hook.url, "events": ["account.sign_in_failed"]})).await;

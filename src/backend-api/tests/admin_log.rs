@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 
 use common::log::{code_now, different, everything, proof, said, set_up_totp, steps, tunnel, user_id};
 use common::{line, lines_of, wait, TestApp};
@@ -335,7 +336,7 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         db::registrations::create_account(&app.state.db, new, "password", None, "", None).await.unwrap().id
     };
     let (sue, max, zoe) = (waiting("sue").await, waiting("max").await, waiting("zoe").await);
-    // 第二因素：ann 有驗證器和一把 passkey，lea 有驗證器，kim 的設定到一半。/ Second factors: ann has the app and a passkey, lea has the app, kim's is half set up.
+    // 第二因素：ann 和 lea 有驗證器和一把 passkey，kim 的設定到一半。/ Second factors: ann and lea have the app and a passkey, kim's is half set up.
     let turned_on = async |who: &str| {
         let secret = set_up_totp(&app, who).await;
         said(&app, who, Method::POST, "/api/auth/mfa/totp/enable", json!({"code": code_now(&secret)})).await;
@@ -343,7 +344,9 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     };
     let secret_of_ann = turned_on(&ann).await;
     turned_on(&lea).await;
-    let passkey = db::mfa::passkey_create(&mut *app.state.db.write.acquire().await.unwrap(), id(&anns), "laptop", "an-id", "{}").await.unwrap().id;
+    let passkey_of = async |who: &str| db::mfa::passkey_create(&mut *app.state.db.write.acquire().await.unwrap(), id(who), "laptop", who, "{}").await.unwrap().id;
+    let passkey = passkey_of(&anns).await;
+    passkey_of(&leas).await;
     let secret_of_kim = set_up_totp(&app, &kim).await;
 
     // 送出的那一刻才算碼：`Code` 是開啟驗證器要的那一組，`Proof` 是「再確認一次是本人」。/ The code is worked out when the request goes: `Code` is what turning the app on
@@ -517,10 +520,9 @@ async fn what_an_account_joins_is_told_by_the_name_it_has_then() {
     let (role, group) = (made("/api/access/groups").await, made("/api/access/share-groups").await);
     let sue = db::users::NewUser { username: "sue", password_hash: "!", email: "", first_name: "", last_name: "" };
     let sue = db::registrations::create_account(&app.state.db, sue, "password", None, "", None).await.unwrap().id;
-    let rename = async |name: &str| {
-        for sql in ["UPDATE telepy_user_group SET name = ? WHERE id = ?", "UPDATE telepy_user_group SET display_name = ? WHERE id = ?"] {
-            let id = if sql.contains("display_name") { group } else { role };
-            sqlx::query(sql).bind(name).bind(id).execute(&app.state.db.write).await.unwrap();
+    let rename = async |conn: &mut SqliteConnection, name: &str| {
+        for (sql, id) in [("UPDATE telepy_user_group SET name = ? WHERE id = ?", role), ("UPDATE telepy_user_group SET display_name = ? WHERE id = ?", group)] {
+            sqlx::query(sql).bind(name).bind(id).execute(&mut *conn).await.unwrap();
         }
     };
     for (path, mut body, name, joined) in [
@@ -528,11 +530,11 @@ async fn what_an_account_joins_is_told_by_the_name_it_has_then() {
         ("/api/user/users".to_string(), json!({"username": "joe", "sign_in": "link"}), "Newer", "nat created joe (signs in with a setup link, valid for 3 days; roles \"Newer\"; groups \"Newer\")"),
     ] {
         (body["roles"], body["groups"]) = (json!([role]), json!([group]));
-        let turn = app.state.access.hold().await;
+        let mut writer = app.state.db.write.acquire().await.unwrap();
         let meanwhile = async {
-            wait::until("the account to wait for its turn", wait::LIMIT, || app.state.access.waiting() == 1).await;
-            rename(name).await;
-            drop(turn);
+            wait::until("the account to wait to be written", wait::LIMIT, || app.state.db.waiting_to_write() == 1).await;
+            rename(&mut writer, name).await;
+            drop(writer);
         };
         let ((r, ()), lines) = lines_of(&app, async { tokio::join!(app.post(&path, Some(&nat), body), meanwhile) }).await;
         assert!(r.status.is_success(), "{path}: {}", r.text);

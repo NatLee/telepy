@@ -74,6 +74,12 @@ impl Scene {
         assert_eq!((r.status, &r.json["dry_run"], &r.json["refused"]), (StatusCode::OK, &json!(true), &Value::Null), "{call:?}: {}", r.text);
         assert_eq!(cells(&self.lab.app.state.db, &tables).await, written, "{call:?}: asking writes nothing");
         let told = r.json;
+        // 群組叫現在的名字，正要改名的也是。/ A group is called what it is called now, also one that is about to be renamed.
+        let groups = sqlx::query_as("SELECT id, COALESCE(display_name, name) FROM telepy_user_group").fetch_all(&self.lab.app.state.db.read).await.unwrap();
+        let called: BTreeMap<i64, String> = groups.into_iter().collect();
+        for side in told["changes"].as_array().unwrap().iter().flat_map(|c| [&c["before"], &c["after"]]) {
+            assert_eq!(side["group"].as_str(), side["group_id"].as_i64().map(|id| called[&id].as_str()), "{call:?}: {told}");
+        }
 
         let r = self.send(token, None, with(&call, &format!("seen={}", told["seen"].as_str().unwrap()))).await;
         assert!(r.status.is_success(), "{call:?}: {}", r.text);
