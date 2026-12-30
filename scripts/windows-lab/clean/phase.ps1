@@ -48,8 +48,12 @@ if (-not (Test-Path "$out\part1")) {
     Cases 'ipv6-everything.log' 'plain,way-out --everything --rounds 2'
     reg add HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters /v DisabledComponents /t REG_DWORD /d 255 /f | Out-Null
     if ($LASTEXITCODE -ne 0) { Wrong "IPv6 could not be turned off in the registry (reg add ended with $LASTEXITCODE)" }
-    New-Item "$out\part1" -ItemType File | Out-Null
     Note 'restarting with IPv6 turned off (DisabledComponents = 0xFF)'
+    # part1 = 第一段做完了，裡面寫的是到這裡為止說了幾行：主機那邊靠它分辨重開機之後 Windows 有沒有再說話，不靠兩個檔案誰先送到。
+    # part1 = part one is done, and it holds how many lines had been said by now: the host tells from it whether Windows has spoken
+    # since the restart, not from which of two files reached it first.
+    Set-Content "$out\part1" (@(Get-Content "$out\progress.log").Count)
+    $null = Share
     shutdown /r /t 5 /f
 } elseif (-not (Test-Path "$out\result")) {
     # 先說一聲再做別的：沒有下文時，看得出是 Windows 沒起來，還是起來之後卡在哪一步。
