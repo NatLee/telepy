@@ -19,6 +19,7 @@ use super::world::{Row, World};
 use crate::api::{access_requests, sharing};
 use crate::db::access_world::{self, WriteError};
 use crate::gateway::event_log::LoggedChange;
+use crate::oidc::directory::rules_ended;
 use crate::permissions::Permission;
 use crate::state::AppState;
 use crate::util::db_to_iso_utc_z;
@@ -28,7 +29,7 @@ use crate::{access_recheck, db};
 
 /// 寫好的一個改動（或時間到了的那一輪）；只有 [`Self::write`] 做得出來。/ A change that has been written (or a round of ends); only [`Self::write`] makes one.
 pub(super) struct Round<'a> {
-    before: &'a World,
+    pub before: World,
     pub after: World,
     pub lines: Vec<Line>,
     actor: &'a Actor,
@@ -43,11 +44,18 @@ impl<'a> Round<'a> {
     /// 把 `before` 到 `after` 不同的地方寫進 `change`，連同說它的每一行：提交了就都在，記不下來就什麼都沒改。`differ`：這一輪算的是哪些（`lines` 或 `overdue`）。
     /// Writes what differs between `before` and `after` into `change`, with every line that tells of it: once committed all of it is there, and when it can't be told
     /// nothing has changed. `differ`: which entries this round is about (`lines` or `overdue`).
-    pub async fn write(change: &mut LoggedChange, (before, after): (&'a World, &World), differ: fn(&World, &World) -> Vec<Line>, actor: &'a Actor, changes: &'a [Change]) -> Result<Round<'a>, WriteError> {
-        let after = access_world::write(&mut AccessTx::of(change.conn()), before, after).await?;
-        let round = Round { before, lines: differ(before, &after), after, actor, changes };
+    pub async fn write(change: &mut LoggedChange, (before, after): (World, &World), differ: fn(&World, &World) -> Vec<Line>, actor: &'a Actor, changes: &'a [Change]) -> Result<Round<'a>, WriteError> {
+        let after = access_world::write(&mut AccessTx::of(change.conn()), &before, after).await?;
+        let round = Round { lines: differ(&before, &after), before, after, actor, changes };
         for (kind, tunnel, line) in round.log() {
             change.tell(kind, tunnel, &line).await?;
+        }
+        // 指向一個群組的登入規則跟著它走。規則是管理員設的，所以少了幾條要說，排在刪掉它的那一行後面。
+        // The sign-in rules pointing at a group go with it. Administrators made those, so how many went is told, after the line about its deletion.
+        for (id, group) in round.before.groups.iter().filter(|(id, _)| !round.after.groups.contains_key(id)) {
+            if let Some(line) = rules_ended(db::oidc::forget_group_on(change.conn(), *id).await?, actor, "group", &group.label) {
+                change.tell("share_group", None, &line).await?;
+            }
         }
         Ok(round)
     }
@@ -55,11 +63,11 @@ impl<'a> Round<'a> {
     /// 日誌裡的每一行：（種類, 通道, 內容）。改動本身的先說；每個人一行，已經說過這個人的不再說。
     /// Every line for the log: (kind, tunnel, text). The change itself comes first; then a line for each person, unless one above told of them already.
     fn log(&self) -> Vec<(&'static str, Option<i64>, String)> {
-        let headlines = headlines(self.before, &self.after, self.actor, self.changes);
+        let headlines = headlines(&self.before, &self.after, self.actor, self.changes);
         let told: BTreeSet<_> = headlines.iter().filter_map(|h| h.tunnel.zip(h.about)).collect();
         let each = self.lines.iter().filter_map(|line| match self.ran_out(line) {
             Some((accounts, level)) => Some(("access_request", format!("temporary access for {} ended: {}", self.after.name(line.person), words::asked(&accounts, 0, level)))),
-            None => (!told.contains(&(line.tunnel, line.person))).then(|| ("share", words::line(line, self.before, &self.after, self.actor, self.changes))),
+            None => (!told.contains(&(line.tunnel, line.person))).then(|| ("share", words::line(line, &self.before, &self.after, self.actor, self.changes))),
         }.map(|(kind, text)| (kind, Some(line.tunnel), text)));
         let each: Vec<_> = each.collect();
         headlines.into_iter().map(|h| (h.kind, h.tunnel, h.text)).chain(each).collect()
@@ -73,7 +81,7 @@ impl<'a> Round<'a> {
         }
         state.device_keys.kick_many(on(&|l| l.shift() != Shift::Later));
 
-        let notice = notice(self.before, &self.after, &self.lines, self.changes, self.actor);
+        let notice = notice(&self.before, &self.after, &self.lines, self.changes, self.actor);
         let tunnels = tunnels(state, on(&|_| true).into_iter().chain(notice.iter().filter_map(|n| n.tunnel)).collect()).await;
         // 一個群組可以有很多人：每條通道的擁有者只收一次重新整理。/ A group can be many people: a tunnel's owner is asked to refresh once.
         let mut owners: BTreeSet<(i64, &str)> = BTreeSet::new();
@@ -147,7 +155,7 @@ impl<'a> Round<'a> {
                 Some("TUNNEL-SHARED")
             }
             (Shift::Lost, ..) => {
-                let group = label(self.before, &line.row_before);
+                let group = label(&self.before, &line.row_before);
                 let details = format!("Your access to tunnel \"{tunnel}\" through the group \"{group}\" has ended");
                 state.hub.notify_user(person, &json!({ "action": "TUNNEL-UNSHARED", "details": details, "tunnel_id": t.id }));
                 state.webhooks.emit(event(Kind::ShareEnded).data(json!({ "user": self.after.name(person), "reason": "group", "by": null, "group": group })));

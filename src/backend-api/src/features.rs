@@ -21,6 +21,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
+use crate::cache::Cache;
 use crate::db::{self, users::User, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::presence;
@@ -369,35 +370,28 @@ pub const CACHE_TTL: Duration = Duration::from_secs(5);
 /// The policy cache; owned by the gateway and shared as `AppState.features` (laptop SSH checks it too).
 pub struct Features {
     db: Db,
-    cache: moka::sync::Cache<(), Arc<Policy>>,
-    /// 每次 `invalidate` 加一。讀資料庫之前記下它，寫回快取前它變了 = 讀到的可能是改之前的，不放進快取。
-    /// Bumped by every `invalidate`. Noted before reading the database; if it changed before the result is cached,
-    /// what was read may predate the change, so it is not cached (otherwise a stale policy could stay for CACHE_TTL).
-    generation: std::sync::atomic::AtomicU64,
+    cache: Cache<Policy>,
 }
 
 impl Features {
     pub fn new(db: Db) -> Self {
-        Self { db, cache: moka::sync::Cache::builder().time_to_live(CACHE_TTL).max_capacity(1).build(), generation: std::sync::atomic::AtomicU64::new(0) }
+        Self { db, cache: Cache::new(CACHE_TTL) }
     }
 
     pub async fn policy(&self) -> sqlx::Result<Arc<Policy>> {
-        if let Some(p) = self.cache.get(&()) {
-            return Ok(p);
+        if let Some(policy) = self.cache.get() {
+            return Ok(policy);
         }
-        let before = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+        let reading = self.cache.begin();
         let grants = db::features::grants(&self.db).await?;
         let members = db::features::memberships(&self.db).await?;
-        let p = Arc::new(Policy::from_rows(&grants, &members));
-        if self.generation.load(std::sync::atomic::Ordering::SeqCst) == before {
-            self.cache.insert((), p.clone());
-        }
-        Ok(p)
+        let policy = Arc::new(Policy::from_rows(&grants, &members));
+        self.cache.keep(reading, &policy);
+        Ok(policy)
     }
 
     pub fn invalidate(&self) {
-        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.cache.invalidate_all();
+        self.cache.clear();
     }
 
     pub async fn allowed(&self, user: &User, f: Feature) -> sqlx::Result<bool> {

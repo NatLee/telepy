@@ -5,7 +5,7 @@
 //! refresh `jti`, the previous one (a short grace after rotation for concurrent tabs / lost responses), the
 //! sliding expiry and the revocation (logout / reuse). Rows expired or revoked for over a day are purged.
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -139,7 +139,7 @@ pub async fn active_for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<WebSessi
 
 /// 撤銷使用者所有還有效的 session（`except` 那個除外），回傳撤銷了哪些。
 /// Revoke every live session of a user except `except`; returns the revoked ids.
-pub async fn revoke_for_user(db: &Db, user_id: i64, except: Option<i64>, reason: &str) -> sqlx::Result<Vec<i64>> {
+pub async fn revoke_for_user(conn: &mut SqliteConnection, user_id: i64, except: Option<i64>, reason: &str) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(
         "UPDATE telepy_web_session SET revoked_at = ?, revoked_reason = ? \
          WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND id != ? RETURNING id",
@@ -149,7 +149,7 @@ pub async fn revoke_for_user(db: &Db, user_id: i64, except: Option<i64>, reason:
     .bind(user_id)
     .bind(now_db())
     .bind(except.unwrap_or(0))
-    .fetch_all(&db.write)
+    .fetch_all(conn)
     .await
 }
 

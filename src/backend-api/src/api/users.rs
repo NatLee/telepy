@@ -7,12 +7,13 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 
 use super::AppJson;
-use crate::access_change::{self, Acting, Ask, Change, MemberEdit, NEWCOMER};
+use crate::access_change::{self, Acting, Ask, Change, MemberEdit, Stopped};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, users::{RoleWrite, SettingsPatch, User, UserSettings}};
+use crate::db::{self, passwords::Pending, users::{RoleWrite, SettingsPatch, User, UserSettings}};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -411,8 +412,8 @@ impl Memberships {
         Ok(Self { roles, groups, role_names, group_names })
     }
 
-    /// 事件文字的尾巴，說的是加入了哪些角色（`roles`）和群組：`; roles "ops"; groups "sre"`。/ The event text's tail: which roles (`roles`) and groups were joined.
-    fn describe(&self, roles: &[i64]) -> String {
+    /// 日誌那一行的尾巴，說的是加入了哪些角色（`roles`）和群組：`; roles "ops"; groups "sre"`。/ The tail of the log's line: which roles (`roles`) and groups were joined.
+    pub(crate) fn describe(&self, roles: &[i64]) -> String {
         let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| listed_whole(&ids.iter().filter_map(|id| m.get(id).map(|n| quoted(n))).collect::<Vec<_>>());
         let mut out = String::new();
         if !roles.is_empty() {
@@ -429,30 +430,32 @@ impl Memberships {
         self.groups.iter().map(|group| Change::Members { group: *group, edit: MemberEdit::Delta { add: [person].into(), remove: BTreeSet::new() } }).collect()
     }
 
-    /// 放進角色、寫一筆 `kind` 事件，再做 `ask`（裡面有 [`Self::changes`]）；角色變了要重算功能權限。`line` 拿到的是句尾（[`Self::describe`]），
-    /// 只說真的加入了的：角色可能剛好在這中間被刪掉。
-    /// Puts them in the roles, writes the `kind` event, then makes the change `ask` (which holds [`Self::changes`]); feature
-    /// permissions are worked out again when there are roles. `line` is given the tail ([`Self::describe`]), which names what was
-    /// really joined: a role may have been deleted meanwhile.
-    pub(crate) async fn apply(&self, state: &AppState, me: &User, ask: Ask, user_id: i64, kind: &str, line: impl FnOnce(String) -> String) -> ApiResult<()> {
+    /// 放進角色，在呼叫端的寫入裡；回傳真的加入了哪些，角色可能剛好被別人刪掉了。/ Puts them in the roles, inside the caller's write; returns those they really joined, since somebody may just have deleted one.
+    pub(crate) async fn join_roles(&self, conn: &mut SqliteConnection, person: i64) -> sqlx::Result<Vec<i64>> {
         let mut joined = Vec::new();
         for role in &self.roles {
-            if db::features::apply_role_delta(&state.db, *role, &[user_id], &[]).await?.is_some() {
+            if db::features::role_delta_on(&mut *conn, *role, &[person], &[]).await?.is_some() {
                 joined.push(*role);
             }
         }
-        let message = line(self.describe(&joined));
-        if self.roles.is_empty() {
-            state.gateway.event(kind, None, None, None, message).await;
-        } else {
-            crate::features::written(state, &me.username, Some((kind, message))).await;
+        Ok(joined)
+    }
+
+    /// 提交之後：角色變了，功能權限要重算。/ After the commit: with roles joined, feature permissions are worked out again.
+    pub(crate) async fn follow_up(&self, state: &AppState, me: &User) {
+        if !self.roles.is_empty() {
+            crate::features::written(state, &me.username, None).await;
         }
-        if !ask.changes.is_empty() {
-            access_change::run(state, ask).await?;
-        }
-        Ok(())
     }
 }
+
+/// 名字或地址已經有人用了，就是那個欄位的錯；別的是真的壞了。/ A name or an address somebody has is that field's error; anything else really went wrong.
+fn taken(e: sqlx::Error, field: &str, message: &str) -> Stopped {
+    if crate::error::is_unique_violation(&e) { Stopped::Refused(ApiError::field(field, message)) } else { e.into() }
+}
+
+const NAME_TAKEN: &str = "An account with this name already exists.";
+const GOOGLE_TAKEN: &str = "Another account is already waiting for this Google address.";
 
 /// 收得下的 email：去掉前後空白、一個 `@`、兩邊都有東西、沒有空白，最長 254。/ A plausible email, trimmed.
 pub fn clean_email(raw: &str) -> Option<String> {
@@ -490,7 +493,7 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
         return Err(ApiError::field("username", "Use letters, digits and . @ + - _ only, at most 150."));
     }
     if db::users::by_username(&state.db, &username).await?.is_some() {
-        return Err(ApiError::field("username", "An account with this name already exists."));
+        return Err(ApiError::field("username", NAME_TAKEN));
     }
     let email = match crate::util::json_str(&body, "email").map(|e| e.trim().to_string()).filter(|e| !e.is_empty()) {
         None => None,
@@ -545,14 +548,10 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
             return Err(ApiError::field("email", format!("Google accounts from {domain} can't sign in here. Add the domain under Site settings → Registration & keys first.")));
         }
         if db::passwords::google_invite_by_email(&state.db, email).await?.is_some() {
-            return Err(ApiError::field("email", "Another account is already waiting for this Google address."));
+            return Err(ApiError::field("email", GOOGLE_TAKEN));
         }
     }
     let actor = if caller.confirm(&state, &headers, &me, &body, true).await? { actor.confirmed() } else { actor };
-    // 先看群組給不給得出去（要先確認是本人的通道會擋下來），才不會留下一個做到一半的帳號。
-    // First whether the groups may give what they give (a tunnel that asks for a confirmation stops it), so no half-made account is left behind.
-    access_change::check(&state, &Ask::new(actor.clone(), joins.changes(NEWCOMER))).await?;
-
     let hash = match temporary.clone() {
         Some(pw) => tokio::task::spawn_blocking(move || crate::auth::password::make_password(&pw)).await.map_err(|e| ApiError::internal(e.to_string()))?,
         None => crate::auth::password::unusable_password(),
@@ -560,44 +559,56 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
     let first_name = crate::util::json_str(&body, "first_name").map(|s| s.trim().chars().take(150).collect::<String>()).unwrap_or_default();
     let last_name = crate::util::json_str(&body, "last_name").map(|s| s.trim().chars().take(150).collect::<String>()).unwrap_or_default();
     let new = db::users::NewUser { username: &username, password_hash: &hash, email: email.as_deref().unwrap_or(""), first_name: &first_name, last_name: &last_name };
-    // 臨時密碼的帳號連同「先換密碼」的待辦一起建立（待辦也是 7 天期限的起點）。
-    // An account with a temporary password is created together with its "replace it first" to-do, which is also
-    // where the 7 days count from.
-    let created = if matches!(first, FirstSignIn::Temporary) { db::passwords::create_account_with_temporary(&state.db, new, Some(me.id)).await } else { db::users::create(&state.db, new).await };
-    let user = created.map_err(|e| if crate::error::is_unique_violation(&e) { ApiError::field("username", "An account with this name already exists.") } else { ApiError::from(e) })?;
-    if is_superuser {
-        db::users::set_superuser(&state.db, user.id, true).await?;
-    }
+    // 帳號、管理員身分、第一次怎麼登入、角色（功能權限）、群組（通道分享）和日誌的每一行是一個寫入：群組給不出去（要先確認是本人的通道會擋下來）的話，
+    // 不會留下一個做到一半的帳號。「先換密碼」的待辦也是臨時密碼 7 天期限的起點。
+    // The account, the administrator role, the first way in, the roles (feature permissions), the groups (tunnel sharing) and every line of the log are one write: when a
+    // group may not give what it gives (a tunnel that asks for a confirmation stops it), no half-made account is left behind. The "replace it first" to-do is also where a
+    // temporary password's 7 days count from.
+    let ((id, link), _) = access_change::run_with(&state, Ask::new(actor.clone(), Vec::new()), async |change, changes| {
+        let (id, _) = db::users::insert(change.conn(), &new, true).await.map_err(|e| taken(e, "username", NAME_TAKEN))?;
+        if is_superuser {
+            db::users::set_superuser_on(change.conn(), id, true).await?;
+        }
+        let (how, link) = match first {
+            FirstSignIn::Link => {
+                let issued = super::passwords::new_link(change.conn(), id, &actor, link_secs).await?;
+                (format!("a setup link, valid for {}", issued.valid_for), Some(issued))
+            }
+            FirstSignIn::Google => {
+                db::passwords::create_google_invite(change.conn(), id, email.as_deref().unwrap_or_default(), Some(me.id)).await.map_err(|e| taken(e, "email", GOOGLE_TAKEN))?;
+                ("Google".to_string(), None)
+            }
+            FirstSignIn::Temporary => {
+                db::passwords::set_pending_on(change.conn(), id, Pending { must_change_password: true, reenroll_factor: false }, Some(me.id)).await?;
+                (format!("a temporary password, valid for {} days", super::passwords::TEMPORARY_PASSWORD_DAYS), None)
+            }
+        };
+        let joined = joins.join_roles(change.conn(), id).await?;
+        let who = if is_superuser { "the administrator " } else { "" };
+        change.tell("user_created", None, &format!("{actor} created {who}{username} (signs in with {how}{})", joins.describe(&joined))).await?;
+        changes.extend(joins.changes(id));
+        Ok((id, link))
+    })
+    .await?;
+    joins.follow_up(&state, &me).await;
     let mut out = json!({});
-    let how = match first {
-        FirstSignIn::Link => {
-            let issued = super::passwords::issue_link(&state, &user, &actor, link_secs, false).await?;
-            let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
-            out.put("link", issued.json(Some(&base)));
-            format!("a setup link, valid for {}", issued.valid_for)
-        }
-        FirstSignIn::Google => {
-            let email = email.clone().unwrap_or_default();
-            db::passwords::create_google_invite(&state.db, user.id, &email, Some(me.id)).await?;
-            out.put("google", json!({ "email": email }));
-            "Google".to_string()
-        }
-        FirstSignIn::Temporary => {
-            state.mfa.pending.invalidate_all();
-            out.put("temporary", json!(true));
-            // 臨時密碼的期限（跟重設時一樣，`api::passwords::TEMPORARY_PASSWORD_DAYS`）。/ When the temporary password ends.
-            out.put("temporary_expires_at", json!(super::passwords::temporary_until(&state, user.id).await?.as_deref().map(crate::util::db_to_iso_utc_z)));
-            format!("a temporary password, valid for {} days", super::passwords::TEMPORARY_PASSWORD_DAYS)
-        }
-    };
-    // 角色（功能權限）與群組（通道分享）。/ Roles (feature permissions) and groups (tunnel sharing).
-    let made = format!("{actor} created {}{} (signs in with {how}", if is_superuser { "the administrator " } else { "" }, user.username);
-    // 上面檢查過了。/ Checked above.
-    joins.apply(&state, &me, Ask::new(actor.confirmed(), joins.changes(user.id)), user.id, "user_created", |joined| format!("{made}{joined})")).await?;
+    if let Some(link) = link {
+        let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
+        out.put("link", link.json(Some(&base)));
+    }
+    if first == FirstSignIn::Google {
+        out.put("google", json!({ "email": email.as_deref().unwrap_or_default() }));
+    }
+    if first == FirstSignIn::Temporary {
+        state.mfa.pending.invalidate_all();
+        out.put("temporary", json!(true));
+        // 臨時密碼的期限（跟重設時一樣，`api::passwords::TEMPORARY_PASSWORD_DAYS`）。/ When the temporary password ends.
+        out.put("temporary_expires_at", json!(super::passwords::temporary_until(&state, id).await?.as_deref().map(crate::util::db_to_iso_utc_z)));
+    }
     state.webhooks.emit(
-        crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "admin", "by": me.username })).link("/tunnels/admin/users"),
+        crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": username, "via": "admin", "by": me.username })).link("/tunnels/admin/users"),
     );
-    let user = db::users::by_id(&state.db, user.id).await?.ok_or_else(|| ApiError::internal("user vanished"))?;
+    let user = db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::internal("user vanished"))?;
     let tz = state.config.tz_offset_minutes;
     let mut u = managed_user_json(&user, None, false, tz);
     u.put("sign_in_pending", match first {
@@ -647,15 +658,17 @@ async fn update_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
     let disabled = if is_active == Some(false) { crate::access_recheck::disable(&state, actor.clone(), id).await? } else { None };
     if let Some(on) = is_superuser {
         let bob = &target.username;
-        let told = match db::users::set_superuser(&state.db, id, on).await? {
-            RoleWrite::Changed if on => Some(format!("{actor} made {bob} an administrator")),
-            RoleWrite::Changed => Some(format!("{actor} took the administrator role from {bob}")),
-            RoleWrite::AsItWas => None,
+        let mut change = state.gateway.event_log().change().await?;
+        match db::users::set_superuser_on(change.conn(), id, on).await? {
+            RoleWrite::Changed if on => change.tell("admin_role", None, &format!("{actor} made {bob} an administrator")).await?,
+            RoleWrite::Changed => change.tell("admin_role", None, &format!("{actor} took the administrator role from {bob}")).await?,
+            RoleWrite::AsItWas => {}
             // 兩位管理員同時拿掉對方的。/ Two administrators took it from each other at the same moment.
             RoleWrite::LastAdministrator => return Err(access_change::last_admin()),
-        };
+        }
+        change.commit().await?;
         // 管理員什麼功能都能用，不是了就照角色的來。/ An administrator may use every feature; one no longer goes by their roles.
-        crate::features::written(&state, &me.username, told.map(|what| ("admin_role", what))).await;
+        crate::features::written(&state, &me.username, None).await;
     }
     if is_active == Some(true) {
         crate::access_recheck::enable(&state, actor, id).await?;

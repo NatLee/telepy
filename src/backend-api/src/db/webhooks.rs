@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use sqlx::{FromRow, SqliteConnection};
+use sqlx::{FromRow, SqliteConnection, SqliteExecutor};
 
+use super::sharing::live;
 use super::Db;
 use crate::util::now_db;
 
@@ -128,13 +129,13 @@ pub async fn site(db: &Db) -> sqlx::Result<Vec<WebhookRow>> {
 }
 
 /// 會送的 webhook：開著的，而且個人的擁有者帳號還能用。/ Webhooks that deliver: enabled, and a personal one's owner is active.
-pub async fn active(db: &Db) -> sqlx::Result<Vec<WebhookRow>> {
+pub async fn active(reader: impl SqliteExecutor<'_>) -> sqlx::Result<Vec<WebhookRow>> {
     let cols = COLS.split(", ").map(|c| format!("w.{c}")).collect::<Vec<_>>().join(", ");
     sqlx::query_as(&format!(
         "SELECT {cols} FROM telepy_webhook w LEFT JOIN auth_user u ON u.id = w.user_id \
          WHERE w.enabled = 1 AND (w.scope = 'site' OR u.is_active = 1) ORDER BY w.id"
     ))
-    .fetch_all(&db.read)
+    .fetch_all(reader)
     .await
 }
 
@@ -151,8 +152,8 @@ pub async fn delete(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<()> {
 }
 
 /// 每個 webhook 限定的隧道（只有 all_tunnels = 0 的才有）。/ The tunnels each limited webhook covers.
-pub async fn tunnel_map(db: &Db) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT webhook_id, tunnel_id FROM telepy_webhook_tunnel ORDER BY tunnel_id").fetch_all(&db.read).await?;
+pub async fn tunnel_map(reader: impl SqliteExecutor<'_>) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT webhook_id, tunnel_id FROM telepy_webhook_tunnel ORDER BY tunnel_id").fetch_all(reader).await?;
     let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
     for (w, t) in rows {
         map.entry(w).or_default().push(t);
@@ -189,8 +190,8 @@ pub struct OptOut {
 }
 
 /// 每個 webhook 的退出（依隧道排序）。/ Every webhook's opt-outs, by tunnel.
-pub async fn optout_map(db: &Db) -> sqlx::Result<HashMap<i64, Vec<OptOut>>> {
-    let rows: Vec<OptOut> = sqlx::query_as("SELECT webhook_id, user_id, tunnel_id, created_at FROM telepy_webhook_optout ORDER BY tunnel_id, user_id").fetch_all(&db.read).await?;
+pub async fn optout_map(reader: impl SqliteExecutor<'_>) -> sqlx::Result<HashMap<i64, Vec<OptOut>>> {
+    let rows: Vec<OptOut> = sqlx::query_as("SELECT webhook_id, user_id, tunnel_id, created_at FROM telepy_webhook_optout ORDER BY tunnel_id, user_id").fetch_all(reader).await?;
     let mut map: HashMap<i64, Vec<OptOut>> = HashMap::new();
     for r in rows {
         map.entry(r.webhook_id).or_default().push(r);
@@ -229,6 +230,11 @@ pub async fn set_optouts(conn: &mut SqliteConnection, webhook_id: i64, user_id: 
     Ok((added, removed))
 }
 
+/// 分享給人的那一列現在算不算 ADMIN：沒到期，暫時升級的也還沒過。/ Whether a share is ADMIN now: it has not run out, and neither has a raise.
+fn admin_now() -> String {
+    format!("{} AND (CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END) = 'admin'", live(""))
+}
+
 /// 每條隧道現在的管理者（owner + 現在有效權限是 ADMIN 的分享對象）。/ Every tunnel's managers now (owner + ADMIN sharees in force).
 pub async fn all_managers(db: &Db) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
     let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -236,31 +242,22 @@ pub async fn all_managers(db: &Db) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
     for (t, u) in owners {
         map.entry(t).or_default().push(u);
     }
-    let admins: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT tunnel_id, shared_with_id FROM tunnels_tunnelsharing WHERE \
-         (CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END) = 'admin'",
-    )
-    .bind(now_db())
-    .fetch_all(&db.read)
-    .await?;
+    let admins: Vec<(i64, i64)> = sqlx::query_as(&format!("SELECT tunnel_id, shared_with_id FROM tunnels_tunnelsharing WHERE {}", admin_now())).bind(now_db()).fetch_all(&db.read).await?;
     for (t, u) in admins {
         map.entry(t).or_default().push(u);
     }
     Ok(map)
 }
 
-/// 一條隧道現在的管理者：owner + 現在有效權限是 ADMIN 的分享對象（暫時升級過期了就不算）。
-/// A tunnel's managers now: the owner plus sharees whose permission in force is ADMIN (an ended raise doesn't count).
+/// 一條隧道現在的管理者：owner + 現在有效權限是 ADMIN 的分享對象（[`admin_now`]）。
+/// A tunnel's managers now: the owner plus sharees whose permission in force is ADMIN ([`admin_now`]).
 pub async fn tunnel_managers(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<i64>> {
     let owner: Option<i64> = sqlx::query_scalar("SELECT user_id FROM authorized_keys_reverseserverauthorizedkeys WHERE id = ?").bind(tunnel_id).fetch_optional(&db.read).await?;
-    let mut ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT shared_with_id FROM tunnels_tunnelsharing WHERE tunnel_id = ? AND \
-         (CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END) = 'admin'",
-    )
-    .bind(tunnel_id)
-    .bind(now_db())
-    .fetch_all(&db.read)
-    .await?;
+    let mut ids: Vec<i64> = sqlx::query_scalar(&format!("SELECT shared_with_id FROM tunnels_tunnelsharing WHERE tunnel_id = ? AND {}", admin_now()))
+        .bind(tunnel_id)
+        .bind(now_db())
+        .fetch_all(&db.read)
+        .await?;
     ids.extend(owner);
     Ok(ids)
 }
@@ -272,6 +269,12 @@ pub async fn set_headers(conn: &mut SqliteConnection, id: i64, sealed: &str) -> 
 
 pub async fn set_secret(conn: &mut SqliteConnection, id: i64, sealed: &str) -> sqlx::Result<bool> {
     Ok(sqlx::query("UPDATE telepy_webhook SET secret = ? WHERE id = ?").bind(sealed).bind(id).execute(conn).await?.rows_affected() > 0)
+}
+
+/// 還沒有密鑰的就用這一把；已經有了（別人剛給過、剛換過）就留著原來的。回傳現在的那一把。
+/// Uses this secret for a webhook that has none yet, and keeps the one that is there (somebody just gave or rotated it). Returns the one it has now.
+pub async fn first_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("UPDATE telepy_webhook SET secret = CASE WHEN secret = '' THEN ? ELSE secret END WHERE id = ? RETURNING secret").bind(sealed).bind(id).fetch_optional(&db.write).await
 }
 
 /// 送完一則：記下結果。`count` = 這次算不算進連續失敗（測試送出不算）。回傳現在的連續失敗次數。

@@ -288,6 +288,55 @@ async fn an_administrator_switched_off_while_waiting_changes_nothing() {
     assert_eq!(members().await, [s.bob.id, s.carol.id]);
 }
 
+/// 兩個都在等著寫：第一個寫完，第二個才輪到。/ Both waiting to write: the second gets its turn once the first has written.
+async fn one_after_the_other<A, B>(s: &Scene, first: impl std::future::Future<Output = A>, second: impl std::future::Future<Output = B>) -> (A, B) {
+    let writer = s.lab.app.state.db.write.acquire().await.unwrap();
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        second.await
+    };
+    let let_go = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        drop(writer);
+    };
+    let (first, second, ()) = tokio::join!(first, second, let_go);
+    (first, second)
+}
+
+/// 一個改動照它寫進去那一刻的樣子判斷：排在它前面寫好的都算，不管它自己是什麼時候送出的。
+/// A change is judged by how things are the moment it is written: whatever was written ahead of it counts, whenever it was sent.
+#[tokio::test]
+async fn a_change_is_judged_by_how_things_are_when_it_is_written() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+
+    // 看過清單之後 carol 又建了一把通道 token：收回分享會讓它失效，而這是沒看過的，所以要再看一次。
+    // After the list was looked at carol made a tunnel token, which would end with the share. Nobody has seen that, so it is to be looked at again.
+    let unshare = s.unshare(&s.carol, "");
+    let seen = s.send(&s.alice.token, None, asking(&unshare)).await.json["seen"].as_str().unwrap().to_string();
+    let as_seen = s.send(&s.alice.token, None, with(&unshare, &format!("seen={seen}")));
+    let (_, r) = one_after_the_other(&s, s.tunnel_token(&s.carol, "late"), as_seen).await;
+    assert_eq!((r.status, r.json["code"].as_str(), s.row(&s.carol).await.is_some()), (StatusCode::CONFLICT, Some("share_changed"), true), "{}", r.text);
+
+    // 有人先加了一個叫 deploy 的登入帳號：改成同名就是重複，不是出錯。/ Somebody added a login account called deploy first: renaming another to it is a duplicate, not a failure.
+    let rename = (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "deploy" }));
+    let (_, r) = one_after_the_other(&s, account(&s.lab, &s.alice, s.nas, "deploy"), s.send(&s.alice.token, None, rename)).await;
+    assert_eq!((r.status, &r.json), (StatusCode::BAD_REQUEST, &json!(["This tunnel already has a target user named 'deploy'."])), "{}", r.text);
+
+    // 要留下的那把 token 剛好到期：沒有東西可以留，日誌也就不說留下了。/ The token to be kept has just run out: there is nothing to keep, and the log doesn't say that it was kept.
+    let (lamp, _) = s.tunnel_token(&s.carol, "lamp").await;
+    let db = &s.lab.app.state.db;
+    let runs_out = sqlx::query("UPDATE telepy_api_token SET expires_at = '2020-01-01 00:00:00.000000' WHERE id = ?").bind(lamp).execute(&db.write);
+    let (_, r) = one_after_the_other(&s, runs_out, s.send(&s.alice.token, None, s.unshare(&s.carol, &format!("?keep_machine_tokens={lamp}")))).await;
+    let kept: Vec<String> = s.log(&["machine_token"]).await.into_iter().filter(|line| line.contains(" kept ")).collect();
+    assert_eq!((r.status, s.row(&s.carol).await, kept), (StatusCode::OK, None, vec![]), "{}", r.text);
+
+    // nas 剛改成要先確認是本人。/ nas has just begun to ask people to confirm it's them.
+    let [give, ..] = s.gives(&s.bob);
+    let (_, r) = one_after_the_other(&s, s.ask_first(), s.send(&s.alice.token, None, give)).await;
+    assert_eq!((r.status, r.json["code"].as_str(), s.row(&s.bob).await), (StatusCode::FORBIDDEN, Some("step_up_required"), None), "{}", r.text);
+}
+
 #[tokio::test]
 async fn two_managers_at_once_leave_one_answer() {
     let Some(s) = Scene::start().await else { return };

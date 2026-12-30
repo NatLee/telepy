@@ -1,7 +1,8 @@
 //! 稽核日誌的測試共用的：送一個請求，看它寫下哪幾行；和走到那幾行需要的東西（一條通道、一把 token、第二因素）。
 //! What the tests of the audit log share: send a request and see which lines it writes; and what it takes to get there (a tunnel,
 //! a token, a second factor).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
@@ -52,6 +53,39 @@ pub async fn everything(app: &TestApp) -> BTreeMap<String, Vec<String>> {
 /// 哪幾張表不一樣了，和它們現在的樣子。/ The tables that are different now, as they are now.
 pub fn different(was: &BTreeMap<String, Vec<String>>, is: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     is.iter().filter(|(table, rows)| was.get(*table) != Some(*rows)).map(|(table, rows)| format!("{table}: {rows:?}")).collect()
+}
+
+/// 寫入連線每一次提交動了哪些表。看「改動和它那一行是同一次提交」：分成兩次，中間斷掉就是改了卻沒有紀錄。
+/// Which tables each commit of the writing connection touched. For "the change and its line are one commit": as two, a crash in between leaves a change that
+/// nothing was said about.
+#[derive(Clone, Default)]
+pub struct Commits(Arc<Mutex<Vec<BTreeSet<String>>>>);
+
+impl Commits {
+    /// 從現在開始看。寫入連線換了一條就看不到了：有交易在裡面斷掉的時候會換。
+    /// Looks from now on. It sees nothing more once the writing connection was replaced, as it is when a transaction broke down in it.
+    pub async fn watch(app: &TestApp) -> Commits {
+        let commits = Commits::default();
+        let touched: Arc<Mutex<BTreeSet<String>>> = Arc::default();
+        let mut writer = app.state.db.write.acquire().await.unwrap();
+        let mut handle = writer.lock_handle().await.unwrap();
+        let (row, all, end) = (touched.clone(), commits.0.clone(), touched.clone());
+        handle.set_update_hook(move |change| {
+            row.lock().unwrap().insert(change.table.to_string());
+        });
+        handle.set_commit_hook(move || {
+            all.lock().unwrap().push(std::mem::take(&mut *end.lock().unwrap()));
+            true
+        });
+        handle.set_rollback_hook(move || touched.lock().unwrap().clear());
+        drop(handle);
+        commits
+    }
+
+    /// 寫了這張表的每一次提交：稽核日誌是不是也在裡面。/ For each commit that wrote this table: was the audit log in it as well?
+    pub fn told(&self, table: &str) -> Vec<bool> {
+        self.0.lock().unwrap().iter().filter(|tables| tables.contains(table)).map(|tables| tables.contains("telepy_gateway_event")).collect()
+    }
 }
 
 pub async fn user_id(app: &TestApp, name: &str) -> i64 {

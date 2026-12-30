@@ -4,7 +4,7 @@
 //! `auth_user`; approving enables it and drops the row, declining marks it declined, and 7 days later the account goes
 //! with it (`purge_declined`).
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -71,8 +71,8 @@ pub async fn create_account(db: &Db, new: super::users::NewUser<'_>, method: &st
 /// An administrator enabled the account directly (the user list's switch, not Approve): the request is over whether
 /// it was waiting or declined; returns what it was. Left behind, the list kept saying it waits, and a declined one
 /// was worse: once used and disabled again, the 7-day purge deleted the whole account.
-pub async fn forget(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(&format!("DELETE FROM {T} WHERE user_id = ? RETURNING status")).bind(user_id).fetch_optional(&db.write).await
+pub async fn forget(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(&format!("DELETE FROM {T} WHERE user_id = ? RETURNING status")).bind(user_id).fetch_optional(conn).await
 }
 
 pub async fn get(db: &Db, user_id: i64) -> sqlx::Result<Option<Registration>> {
@@ -94,18 +94,18 @@ pub async fn statuses(db: &Db) -> sqlx::Result<std::collections::HashMap<i64, St
 }
 
 /// 核准：刪掉申請列（帳號由呼叫端啟用）。只有還在等的才算，回傳是否真的核准了。/ Approve a pending request.
-pub async fn approve(db: &Db, user_id: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE user_id = ? AND status = 'pending'")).bind(user_id).execute(&db.write).await?.rows_affected() == 1)
+pub async fn approve(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE user_id = ? AND status = 'pending'")).bind(user_id).execute(conn).await?.rows_affected() == 1)
 }
 
 /// 拒絕：還在等的才算。/ Decline a pending request.
-pub async fn decline(db: &Db, user_id: i64, by: i64, reason: &str) -> sqlx::Result<bool> {
+pub async fn decline(conn: &mut SqliteConnection, user_id: i64, by: i64, reason: &str) -> sqlx::Result<bool> {
     Ok(sqlx::query(&format!("UPDATE {T} SET status = 'declined', decided_by = ?, decided_at = ?, reason = ? WHERE user_id = ? AND status = 'pending'"))
         .bind(by)
         .bind(now_db())
         .bind(reason)
         .bind(user_id)
-        .execute(&db.write)
+        .execute(conn)
         .await?
         .rows_affected()
         == 1)

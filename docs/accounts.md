@@ -278,7 +278,7 @@ Every change to an account, or to a way into one, appears in the admin **Audit l
 | **Account created** | An administrator or `telepy-server create-user` made an account, with how it signs in first and its roles and groups; or someone signed up by themselves |
 | **Sign-up** | Someone asked for an account (with a password or Google) while sign-ups need approval, and an administrator approved it (with its roles and groups) or declined it (with the reason); 7 days later Telepy deleted the declined account |
 | **Administrator role** | An administrator gave it to someone, or took it away |
-| **Account disabled**, **Account enabled** | By whom, and what disabling ended on the spot: browsers signed out, sessions closed |
+| **Account disabled**, **Account enabled** | By whom, and how many browsers disabling signed out. Each session that was open has an entry of its own |
 | **Password changed** | Someone changed their password or set a first one, with how many other browsers were signed out |
 | **Password reset link** | A link was created (by whom, for how long), cancelled, or used |
 | **Temporary password** | An administrator set one, and whether two-step sign-in was removed |

@@ -25,7 +25,7 @@ use crate::api::access::{membership, usernames};
 use crate::db::oidc::Provider;
 use crate::db::scim::{ScimGroupRow, ScimUserRow};
 use crate::db::{self, users::NewUser};
-use crate::oidc::directory::{went_with_it, Wish};
+use crate::oidc::directory::{rules_ended, Wish};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -592,10 +592,15 @@ async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Path(id
         if !gone {
             return Err(no_such_group());
         }
+        // 指向它的登入規則跟著它走，要說一聲；群組的在 `access_change` 裡，跟刪掉它是一個寫入。
+        // The sign-in rules that point at it go with it, and that is told; a group's are taken care of in `access_change`, in the write that deletes it.
+        let rules = db::oidc::forget_group(&state.db, row.group_id).await.map_err(internal)?;
+        if let Some(line) = rules_ended(rules, Actor::directory(&p.name), noun(role), &row.name) {
+            state.gateway.event(kind(role), None, None, None, line).await;
+        }
     } else {
         change(&state, &p, Change::DeleteGroup { group: row.group_id }).await?;
     }
-    went_with_it(&state, kind(role), Actor::directory(&p.name), noun(role), (row.group_id, &row.name)).await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

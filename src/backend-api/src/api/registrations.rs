@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{admin_cli, body_object, AppJson};
-use crate::access_change::{self, Acting, Ask, Change, Doer};
+use crate::access_change::{self, Acting, Ask, Change, Doer, Stopped};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
@@ -106,18 +106,24 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
         Some(_) => return Err(ApiError::field("is_superuser", "Must be true or false.")),
     };
     let actor = if caller.confirm(&state, &headers, &me, &body, true).await? { actor.confirmed() } else { actor };
-    let changes: Vec<Change> = [Change::Active { person: id, on: true }].into_iter().chain(joins.changes(id)).collect();
-    // 先看群組給不給得出去，才收下申請。/ First whether the groups may give what they give, then the request is accepted.
-    access_change::check(&state, &Ask::new(actor.clone(), changes.clone())).await?;
-    // compare-and-set：兩位管理員同時按，只有一個算。/ Compare-and-set: of two admins at once only one counts.
-    if !db::registrations::approve(&state.db, id).await? {
-        return Err(not_waiting());
-    }
-    if admin {
-        db::users::set_superuser(&state.db, id, true).await?;
-    }
-    let approved = format!("{actor} approved {}{}'s sign-up", if admin { "the administrator " } else { "" }, user.username);
-    joins.apply(&state, &me, Ask::new(actor.confirmed(), changes), id, "registration", |joined| approved + &joined).await?;
+    let changes = [Change::Active { person: id, on: true }].into_iter().chain(joins.changes(id)).collect();
+    // 收下申請、管理員身分、角色、啟用、加入群組和日誌的每一行是一個寫入：群組給不出去的話，什麼都沒做，對方還在等。
+    // Accepting the request, the administrator role, the roles, the account switched on, the groups and every line of the log are one write: when a group may not give what
+    // it gives, nothing was done and they still wait.
+    access_change::run_with(&state, Ask::new(actor.clone(), changes), async |change, _| {
+        // 兩位管理員同時按，只有一個算。/ Of two administrators at once only one counts.
+        if !db::registrations::approve(change.conn(), id).await? {
+            return Err(Stopped::Refused(not_waiting()));
+        }
+        if admin {
+            db::users::set_superuser_on(change.conn(), id, true).await?;
+        }
+        let joined = joins.join_roles(change.conn(), id).await?;
+        let who = if admin { "the administrator " } else { "" };
+        Ok(change.tell("registration", None, &format!("{actor} approved {who}{}'s sign-up{}", user.username, joins.describe(&joined))).await?)
+    })
+    .await?;
+    joins.follow_up(&state, &me).await;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
     );
@@ -150,13 +156,15 @@ async fn decline(State(state): State<AppState>, Doer(me, actor): Doer, delegated
         Some(_) => return Err(not_waiting()),
         None => {}
     }
-    if !db::registrations::decline(&state.db, id, me.id, &reason).await? {
+    let mut change = state.gateway.event_log().change().await?;
+    if !db::registrations::decline(change.conn(), id, me.id, &reason).await? {
         return match db::registrations::get(&state.db, id).await? {
             Some(_) => Err(not_waiting()),
             None => Err(ApiError::not_found("No such sign-up.")),
         };
     }
     let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-    state.gateway.event("registration", None, None, None, format!("{actor} declined {}'s sign-up{why}", user.username)).await;
+    change.tell("registration", None, &format!("{actor} declined {}'s sign-up{why}", user.username)).await?;
+    change.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

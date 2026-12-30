@@ -274,6 +274,7 @@ async fn one_thing_deleted_twice_at_once_is_told_once() {
 struct Site {
     bob: i64,
     role: String,
+    group: String,
     provider: String,
     command: String,
     /// 一個現在的警告，確認它要送的內容。/ A warning there is now, and what acknowledging it sends.
@@ -295,53 +296,98 @@ async fn with_a_warning() -> TestApp {
 async fn site(app: &TestApp, nat: &str) -> Site {
     let made = async |path: &str, body: Value| said(app, nat, Method::POST, path, body).await.0.json;
     let role = format!("/api/access/groups/{}", made("/api/access/groups", json!({"name": "Ops"})).await["created_id"]);
+    let group = format!("/api/access/share-groups/{}", made("/api/access/share-groups", json!({"name": "SRE"})).await["created_id"]);
     let provider = format!("/api/site/oidc/{}", made("/api/site/oidc", json!({"name": "Corp", "issuer": "https://idp.example", "client_id": "telepy"})).await["created_id"]);
     let command = format!("/api/snippets/{}", made("/api/snippets", json!({"scope": "site", "name": "Disk", "command": "df -h"})).await["id"]);
     let health = app.get("/api/site/health", Some(nat)).await.json;
     let warning = health["checks"].as_array().unwrap().iter().find(|c| c["id"] == "secret_key").unwrap();
     let known = json!({"check_id": "secret_key", "fingerprint": warning["fingerprint"], "note": "a test box"});
-    Site { bob: user_id(app, "bob").await, role, provider, command, known }
+    Site { bob: user_id(app, "bob").await, role, group, provider, command, known }
 }
 
-/// 那一行寫不進去，改動也就沒有發生：不會角色改了、提供者換了，日誌卻沒有。看的是整個資料庫。通道的那些在 `tests/tunnel_log.rs`。
-/// When the line can't be written the change doesn't happen either: never a role changed or a provider replaced without its line. What is looked at is the
-/// whole database. A tunnel's: `tests/tunnel_log.rs`.
+/// 那一行寫不進去，改動也就沒有發生：不會角色改了、帳號核准了、提供者換了，日誌卻沒有。一次改動有好幾行的，少了哪一行都一樣。看的是整個資料庫，和
+/// 還登入著的人。通道的那些在 `tests/tunnel_log.rs`。
+/// When the line can't be written the change doesn't happen either: never a role changed, an account approved or a provider replaced without its line. Where one
+/// change leaves several lines, it is the same whichever of them is missing. What is looked at is the whole database, and who is still signed in. A tunnel's:
+/// `tests/tunnel_log.rs`.
 #[tokio::test]
 async fn a_change_whose_line_cannot_be_written_is_not_made() {
     let app = with_a_warning().await;
     let (nat, _) = app.admin_and_user("nat", "bob").await;
-    let Site { bob, role, provider, command, known } = site(&app, &nat).await;
+    let Site { bob, role, group, provider, command, known } = site(&app, &nat).await;
+    let id = |path: &str| path.rsplit('/').next().unwrap().parse::<i64>().unwrap();
+    let (role_id, group_id) = (id(&role), id(&group));
+    let from_corp = json!({"group_rules": [{"idp_group": "sre", "target": "group", "group_id": group_id}]});
+    said(&app, &nat, Method::PATCH, &provider, from_corp).await;
     said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
+    // 一個用著的帳號、一個停用的、三個等核准的。/ An account in use, a disabled one, and three that wait for approval.
+    let kim_in = app.login("kim", "pw").await;
+    app.create_user("eve", "pw").await;
+    let (kim, eve) = (format!("/api/user/users/{}", user_id(&app, "kim").await), format!("/api/user/users/{}", user_id(&app, "eve").await));
+    said(&app, &nat, Method::POST, &eve, json!({"is_active": false})).await;
+    let waiting = async |username: &str| {
+        let new = db::users::NewUser { username, password_hash: "!", email: "", first_name: "", last_name: "" };
+        db::registrations::create_account(&app.state.db, new, "password", None, "", None).await.unwrap().id
+    };
+    let (sue, max, zoe) = (waiting("sue").await, waiting("max").await, waiting("zoe").await);
     let other = said(&app, &nat, Method::POST, "/api/site/health/ack", json!({"check_id": known["check_id"], "fingerprint": known["fingerprint"], "note": "looked at"})).await.0;
     assert!(other.status.is_success());
-    sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&app.state.db.write).await.unwrap();
+    // 寫不進去的是哪幾行：全部，或一次改動的好幾行裡的一行。/ Which lines can't be written: all of them, or one of the several a change leaves.
+    let every: &[&str] = &["1"];
+    let or_the_groups: &[&str] = &["1", "NEW.event = 'share_group'"];
+    let or_the_new_name: &[&str] = &["1", "NEW.message LIKE '%renamed it to%'", "NEW.message LIKE '%added bob%'"];
+    let or_the_rules: &[&str] = &["1", "NEW.message LIKE '%sign-in rule%'"];
+    let requests = [
+        (every, Method::POST, "/api/access/groups".to_string(), json!({"name": "Dev", "members": [bob]})),
+        (every, Method::PATCH, role.clone(), json!({"name": "Ops 2", "description": "on call", "members": [bob]})),
+        (every, Method::POST, format!("{role}/members"), json!({"add": [bob]})),
+        (every, Method::PUT, "/api/access/grants".to_string(), json!({"subject": "user", "id": bob, "feature": "files", "value": "deny"})),
+        (or_the_groups, Method::POST, format!("/api/user/registrations/{sue}/approve"), json!({"roles": [role_id], "groups": [group_id], "is_superuser": true})),
+        (every, Method::POST, format!("/api/user/registrations/{zoe}/decline"), json!({"reason": "nobody knows zoe"})),
+        (or_the_groups, Method::POST, "/api/user/users".to_string(), json!({"username": "ann", "roles": [role_id], "groups": [group_id]})),
+        (every, Method::POST, "/api/user/users".to_string(), json!({"username": "joe", "sign_in": "temporary", "password": "Temp-4821-pass", "is_superuser": true})),
+        (every, Method::POST, format!("/api/user/users/{max}"), json!({"is_active": true})),
+        (every, Method::POST, eve, json!({"is_active": true})),
+        (every, Method::POST, kim.clone(), json!({"is_superuser": true})),
+        (every, Method::DELETE, role, json!({})),
+        (every, Method::POST, "/api/access/share-groups".to_string(), json!({"name": "Night", "members": [bob]})),
+        (every, Method::PATCH, group.clone(), json!({"description": "on call"})),
+        (or_the_new_name, Method::PATCH, group.clone(), json!({"name": "SRE 2", "members": [bob]})),
+        (or_the_rules, Method::DELETE, group, json!({})),
+        (every, Method::POST, "/api/site/oidc".to_string(), json!({"name": "Other", "issuer": "https://other.example", "client_id": "telepy", "client_secret": "s3cret"})),
+        (every, Method::PATCH, provider.clone(), json!({"name": "Corp SSO", "client_secret": "s3cret", "group_rules": [{"idp_group": "admins", "target": "admin"}]})),
+        (every, Method::POST, format!("{provider}/scim-token"), json!({})),
+        (every, Method::DELETE, format!("{provider}/scim-token"), json!({})),
+        (every, Method::PUT, "/api/notifications/defaults".to_string(), json!({"defaults": [{"event": "tunnel.ip_changed", "channel": "toast", "value": "off"}], "locks": [{"event": "tunnel.host_key_changed", "locked": true}]})),
+        (every, Method::POST, "/api/snippets".to_string(), json!({"scope": "site", "name": "Restart", "command": "reboot"})),
+        (every, Method::PATCH, command.clone(), json!({"name": "Disks"})),
+        (every, Method::DELETE, command, json!({})),
+        (every, Method::POST, "/api/site/health/ack".to_string(), known),
+        (every, Method::DELETE, "/api/site/health/ack/secret_key".to_string(), json!({})),
+        (every, Method::DELETE, provider, json!({})),
+        (every, Method::POST, kim, json!({"is_active": false})),
+    ];
     let mut wrong = Vec::new();
-    for (method, path, body) in [
-        (Method::POST, "/api/access/groups".to_string(), json!({"name": "Dev", "members": [bob]})),
-        (Method::PATCH, role.clone(), json!({"name": "Ops 2", "description": "on call", "members": [bob]})),
-        (Method::POST, format!("{role}/members"), json!({"add": [bob]})),
-        (Method::PUT, "/api/access/grants".to_string(), json!({"subject": "user", "id": bob, "feature": "files", "value": "deny"})),
-        (Method::DELETE, role, json!({})),
-        (Method::POST, "/api/site/oidc".to_string(), json!({"name": "Other", "issuer": "https://other.example", "client_id": "telepy", "client_secret": "s3cret"})),
-        (Method::PATCH, provider.clone(), json!({"name": "Corp SSO", "client_secret": "s3cret", "group_rules": [{"idp_group": "admins", "target": "admin"}]})),
-        (Method::POST, format!("{provider}/scim-token"), json!({})),
-        (Method::DELETE, format!("{provider}/scim-token"), json!({})),
-        (Method::PUT, "/api/notifications/defaults".to_string(), json!({"defaults": [{"event": "tunnel.ip_changed", "channel": "toast", "value": "off"}], "locks": [{"event": "tunnel.host_key_changed", "locked": true}]})),
-        (Method::POST, "/api/snippets".to_string(), json!({"scope": "site", "name": "Restart", "command": "reboot"})),
-        (Method::PATCH, command.clone(), json!({"name": "Disks"})),
-        (Method::DELETE, command, json!({})),
-        (Method::POST, "/api/site/health/ack".to_string(), known),
-        (Method::DELETE, "/api/site/health/ack/secret_key".to_string(), json!({})),
-        (Method::DELETE, provider, json!({})),
-    ] {
-        let before = everything(&app).await;
-        let r = app.request(method.clone(), &path, Some(&nat), Some(body)).await;
-        let changed = different(&before, &everything(&app).await);
-        if !r.status.is_server_error() || !changed.is_empty() {
-            wrong.push(format!("{method} {path}: {} {}, changed: {changed:#?}", r.status, r.text));
+    for (refused, method, path, body) in &requests {
+        for line in *refused {
+            let trigger = format!("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event WHEN {line} BEGIN SELECT RAISE(ABORT, 'no room'); END");
+            sqlx::query(&trigger).execute(&app.state.db.write).await.unwrap();
+            let before = everything(&app).await;
+            let r = app.request(method.clone(), path, Some(&nat), Some(body.clone())).await;
+            let changed = different(&before, &everything(&app).await);
+            let signed_in = app.get("/api/user/settings", Some(&kim_in)).await.status;
+            if !r.status.is_server_error() || !changed.is_empty() || signed_in != StatusCode::OK {
+                wrong.push(format!("{method} {path} {body}, no line where {line}: {} {}, kim is {signed_in}, changed: {changed:#?}", r.status, r.text));
+            }
+            sqlx::query("DROP TRIGGER no_lines").execute(&app.state.db.write).await.unwrap();
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // 日誌又寫得進去了，同樣的請求每一個都成：剛才擋下來的就是那一行。/ The log takes lines again, and each of the same requests goes through: it was the line that stopped it.
+    for (_, method, path, body) in requests {
+        let r = app.request(method.clone(), &path, Some(&nat), Some(body.clone())).await;
+        assert!(r.status.is_success(), "{method} {path} {body}: {} {}", r.status, r.text);
+    }
 }
 
 /// 兩位管理員同一刻存一樣的改動：先寫的那個改了，後寫的那個什麼都沒改到，所以只有一行。比的是輪到它寫的那一刻，不是它開始看的時候。
@@ -353,12 +399,14 @@ async fn the_same_change_twice_at_once_is_told_once() {
     let (nat, ann) = app.admin_and_user("nat", "ann").await;
     db::users::set_superuser(&app.state.db, user_id(&app, "ann").await, true).await.unwrap();
     app.login("bob", "pw").await;
-    let Site { bob, role, provider, command, known } = site(&app, &nat).await;
+    let Site { bob, role, group, provider, command, known } = site(&app, &nat).await;
     said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
     let mut wrong = Vec::new();
     for (method, path, body, kind, want) in [
         (Method::PATCH, role.clone(), json!({"name": "Ops 2", "members": [bob]}), "user_group", "changed the role \"Ops\": renamed it to \"Ops 2\"; added bob"),
         (Method::POST, format!("{role}/members"), json!({"remove": [bob]}), "user_group", "changed the role \"Ops 2\": removed bob"),
+        (Method::PATCH, group.clone(), json!({"name": "SRE 2", "description": "on call"}), "share_group", "changed the group \"SRE\": renamed it to \"SRE 2\"; changed its description"),
+        (Method::PATCH, group, json!({"members": [bob]}), "share_group", "changed the group \"SRE 2\": added bob"),
         (Method::PUT, "/api/access/grants".to_string(), json!({"subject": "user", "id": bob, "feature": "files", "value": "deny"}), "feature_grant", "denied File manager for bob"),
         (Method::PATCH, provider.clone(), json!({"name": "Corp SSO", "group_rules": [{"idp_group": "admins", "target": "admin"}]}), "sso_provider",
             "changed the sign-in provider \"Corp SSO\": name \"Corp\" → \"Corp SSO\"; group rules: added \"admins\" → administrator"),

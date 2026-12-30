@@ -30,6 +30,7 @@ use format::Format;
 use text::Lang;
 
 use crate::access_change::Actor;
+use crate::cache::Cache;
 use crate::config::Config;
 use crate::db::{self, webhooks::WebhookRow, Db};
 use crate::gateway::event_log::EventLog;
@@ -43,10 +44,10 @@ pub const PAUSE_AFTER: i64 = 20;
 /// 每個 webhook 一分鐘最多送幾則（超過的跳過，免得洗版或被對方限流）。/ Deliveries per webhook per minute.
 pub const PER_MINUTE: usize = 30;
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// 讀過的 webhook 放多久。/ How long the webhooks are kept once read.
+const CACHE_TTL: Duration = Duration::from_secs(30);
 /// 記錄裡留多少內容。/ How much of the body a delivery record keeps.
 const BODY_KEPT: usize = 16 * 1024;
-/// 快取多久重讀一次（使用者被停用之類不經 API 的變化）。/ Cache lifetime for changes that bypass the API.
-const CACHE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TunnelRef {
@@ -307,7 +308,7 @@ pub struct Webhooks {
     strict: reqwest::Client,
     /// 什麼都能連（全站 webhook、或管理員放行內網時）。/ Anything (site webhooks, or when private targets are allowed).
     open: reqwest::Client,
-    cache: Mutex<Option<(Instant, Arc<Vec<Hook>>)>>,
+    cache: Cache<Vec<Hook>>,
     gate: tokio::sync::Semaphore,
     flood: Mutex<HashMap<i64, Flood>>,
     retries: Mutex<Vec<Duration>>,
@@ -371,7 +372,7 @@ impl Webhooks {
             config: config.clone(),
             strict: client(true)?,
             open: client(false)?,
-            cache: Mutex::new(None),
+            cache: Cache::new(CACHE_TTL),
             gate: tokio::sync::Semaphore::new(16),
             flood: Mutex::new(HashMap::new()),
             retries: Mutex::new(vec![Duration::from_secs(10), Duration::from_secs(60)]),
@@ -399,43 +400,42 @@ impl Webhooks {
         *self.retries.locked() = delays;
     }
 
-    /// webhook 改了：下次重讀。/ Webhooks changed: reload next time.
+    /// webhook 改了（提交之後叫）：下次重讀。/ Webhooks changed (called after the commit): read again next time.
     pub fn invalidate(&self) {
-        *self.cache.locked() = None;
+        self.cache.clear();
     }
 
-    /// 現在會送的 webhook（快取 30 秒）。/ The webhooks that deliver now (cached for 30 s).
+    /// 現在會送的 webhook，讀過的放著一陣子（[`Cache`]）。/ The webhooks that deliver now; once read they are kept for a while ([`Cache`]).
     pub async fn hooks(&self) -> Arc<Vec<Hook>> {
-        if let Some((at, hooks)) = self.cache.locked().as_ref() {
-            if at.elapsed() < CACHE_TTL {
-                return hooks.clone();
-            }
+        if let Some(hooks) = self.cache.get() {
+            return hooks;
         }
-        let loaded: sqlx::Result<Vec<Hook>> = async {
-            let rows = db::webhooks::active(&self.db).await?;
-            let mut tunnels = db::webhooks::tunnel_map(&self.db).await?;
-            let mut optouts = db::webhooks::optout_map(&self.db).await?;
-            Ok(rows
-                .into_iter()
-                .map(|r| {
-                    let t = tunnels.remove(&r.id).unwrap_or_default();
-                    let o = optouts.remove(&r.id).unwrap_or_default().into_iter().map(|o| (o.tunnel_id, o.user_id)).collect();
-                    Hook::new(r, t).with_optouts(o)
-                })
-                .collect())
-        }
-        .await;
-        match loaded {
-            Ok(v) => {
-                let v = Arc::new(v);
-                *self.cache.locked() = Some((Instant::now(), v.clone()));
-                v
+        let reading = self.cache.begin();
+        match self.read_hooks().await {
+            Ok(hooks) => {
+                let hooks = Arc::new(hooks);
+                self.cache.keep(reading, &hooks);
+                hooks
             }
             Err(e) => {
                 tracing::warn!(error = %e, "webhooks: cannot load");
                 Arc::new(Vec::new())
             }
         }
+    }
+
+    /// 三張表在一個讀取交易裡讀：一個 webhook 的地址、它限定的通道和退出的人，說的是同一刻。/ The three tables are read in one read transaction: a webhook's address, the tunnels it is limited to and the opt-outs are of one moment.
+    async fn read_hooks(&self) -> sqlx::Result<Vec<Hook>> {
+        let mut tx = self.db.read.begin().await?;
+        let rows = db::webhooks::active(&mut *tx).await?;
+        let mut tunnels = db::webhooks::tunnel_map(&mut *tx).await?;
+        let mut optouts = db::webhooks::optout_map(&mut *tx).await?;
+        let hook = |row: WebhookRow| {
+            let only = tunnels.remove(&row.id).unwrap_or_default();
+            let out = optouts.remove(&row.id).unwrap_or_default().into_iter().map(|o| (o.tunnel_id, o.user_id)).collect();
+            Hook::new(row, only).with_optouts(out)
+        };
+        Ok(rows.into_iter().map(hook).collect())
     }
 
     /// 訊息裡的連結。/ A link for messages.
@@ -542,10 +542,16 @@ impl Webhooks {
     /// 簽章密鑰；還沒有就產生一把存起來。解不開（換了 SECRET_KEY）回 None。
     /// The signing secret, created on first use; None when it cannot be opened (SECRET_KEY changed).
     pub async fn secret(&self, row: &WebhookRow) -> Option<String> {
-        if row.secret.is_empty() {
-            return self.rotate_secret(&mut *self.db.write.acquire().await.ok()?, row.id).await.ok().flatten();
-        }
-        self.vault.open(&Self::aad(row.id), &row.secret).and_then(|b| String::from_utf8(b).ok())
+        let sealed = if row.secret.is_empty() {
+            // `row` 可能是一陣子以前讀的：這中間有了一把的話用那一把，所以只有第一次會產生。/ `row` may have been read a while ago: one it got since is used, so only the first time makes one.
+            let new = self.vault.seal(&Self::aad(row.id), sign::new_secret().as_bytes());
+            let has = db::webhooks::first_secret(&self.db, row.id, &new).await.ok().flatten()?;
+            self.invalidate();
+            has
+        } else {
+            row.secret.clone()
+        };
+        self.vault.open(&Self::aad(row.id), &sealed).and_then(|b| String::from_utf8(b).ok())
     }
 
     /// 換一把新的簽章密鑰。/ Replace the signing secret.

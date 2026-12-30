@@ -201,11 +201,11 @@ pub async fn live_machine_with_creator(db: &Db, tunnel: Option<i64>) -> sqlx::Re
     .await
 }
 
-/// 換建立者（留下一個人建的通道 token＝接手），在呼叫的人的連線上；已經撤銷的留不住 = false。
-/// Changes the creator (whoever keeps somebody's tunnel token takes it over), on the caller's connection; false for one that was revoked, which can't be kept.
+/// 換建立者（留下一個人建的通道 token＝接手），在呼叫的人的連線上；已經撤銷的、過期的留不住 = false。
+/// Changes the creator (whoever keeps somebody's tunnel token takes it over), on the caller's connection; false for one that was revoked or has run out, which can't be kept.
 pub async fn set_created_by(conn: &mut SqliteConnection, id: i64, user_id: i64) -> sqlx::Result<bool> {
-    let r = sqlx::query(&format!("UPDATE {T} SET created_by = ? WHERE id = ? AND revoked_at IS NULL")).bind(user_id).bind(id).execute(conn).await?;
-    Ok(r.rows_affected() == 1)
+    let sql = format!("UPDATE {T} SET created_by = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ?");
+    Ok(sqlx::query(&sql).bind(user_id).bind(id).bind(now_db()).execute(conn).await?.rows_affected() == 1)
 }
 
 /// 撤銷，在呼叫的人的連線上；早就撤銷了的不動。`made_by` 有給的話，還要現在仍然算那個人建的：讀到之後被別人接過去的，就不是那個人的了，不動。回是否真的改了。

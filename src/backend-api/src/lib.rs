@@ -25,6 +25,7 @@ pub mod api_calls;
 pub mod app;
 pub mod app_manifest;
 pub mod auth;
+pub mod cache;
 pub mod carriers;
 pub mod client_ip;
 pub mod command_rules;

@@ -112,6 +112,18 @@ fn webhook_json(row: &WebhookRow, tunnels: &[i64], names: &HashMap<i64, String>,
     })
 }
 
+/// 這個人還能不能再加一個自己的：管理員開著，而且沒到上限。/ Whether this person may add one more of their own: administrators allow them, and there is room.
+async fn room_for_one_more(state: &AppState, me: &User) -> ApiResult<()> {
+    let settings = db::settings::get_solo(&state.db).await?;
+    if !settings.notify_user_webhooks {
+        return Err(coded(StatusCode::FORBIDDEN, "personal_disabled", "An administrator has turned personal webhooks off."));
+    }
+    if db::webhooks::count_for_user(&state.db, me.id).await? >= settings.notify_max_webhooks {
+        return Err(coded(StatusCode::BAD_REQUEST, "limit", format!("You can have at most {} webhooks.", settings.notify_max_webhooks)));
+    }
+    Ok(())
+}
+
 async fn tunnel_names(state: &AppState) -> ApiResult<HashMap<i64, String>> {
     Ok(db::tunnels::all(&state.db).await?.into_iter().map(|t| (t.id, t.host_friendly_name)).collect())
 }
@@ -125,7 +137,7 @@ async fn one_json(state: &AppState, row: &WebhookRow) -> ApiResult<Value> {
     let names = tunnel_names(state).await?;
     let users = usernames(state).await?;
     let optouts = if row.is_site() {
-        let rows = db::webhooks::optout_map(&state.db).await?.remove(&row.id).unwrap_or_default();
+        let rows = db::webhooks::optout_map(&state.db.read).await?.remove(&row.id).unwrap_or_default();
         optouts_json(&rows, &names, &users, &db::webhooks::all_managers(&state.db).await?)
     } else {
         json!([])
@@ -425,8 +437,8 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
     let settings = db::settings::get_solo(&state.db).await?;
     let names = tunnel_names(&state).await?;
     let creators = usernames(&state).await?;
-    let map = db::webhooks::tunnel_map(&state.db).await?;
-    let optouts = db::webhooks::optout_map(&state.db).await?;
+    let map = db::webhooks::tunnel_map(&state.db.read).await?;
+    let optouts = db::webhooks::optout_map(&state.db.read).await?;
     let managers = db::webhooks::all_managers(&state.db).await?;
     let managed = managed_by(&managers, me.id);
     let ctx = OptOutContext { me: me.id, managed: &managed, managers: &managers, optouts: &optouts, users: &creators };
@@ -491,15 +503,15 @@ async fn create(State(state): State<AppState>, Doer(me, by): Doer, AppJson(body)
     if site && !me.is_superuser {
         return Err(coded(StatusCode::FORBIDDEN, "admins_only", "Only administrators can add site-wide webhooks."));
     }
-    let settings = db::settings::get_solo(&state.db).await?;
-    if !site && !settings.notify_user_webhooks {
-        return Err(coded(StatusCode::FORBIDDEN, "personal_disabled", "An administrator has turned personal webhooks off."));
+    if !site {
+        room_for_one_more(&state, &me).await?;
     }
     check_address(&state, site, &body, None).await?;
     let mut change = state.gateway.event_log().change().await?;
-    // 寫入鎖拿著才數：同時新增的兩個，不會一起擠過上限。/ Counted with the write lock held: of two added at once, both can't slip under the limit.
-    if !site && db::webhooks::count_for_user(&state.db, me.id).await? >= settings.notify_max_webhooks {
-        return Err(coded(StatusCode::BAD_REQUEST, "limit", format!("You can have at most {} webhooks.", settings.notify_max_webhooks)));
+    // 查地址的時候可能有人改了規矩，或自己又加了一個：寫入鎖拿著再問一次，同時新增的兩個也就不會一起擠過上限。
+    // While the address was looked up the rules may have changed, or one more been added: asked again with the write lock held, so two added at once can't both slip under the limit.
+    if !site {
+        room_for_one_more(&state, &me).await?;
     }
     let form = parse_form(&state, &me, site, &body, None).await?;
     let events = catalog::join_list(&form.events);
@@ -621,6 +633,7 @@ async fn rotate_secret(State(state): State<AppState>, Doer(me, by): Doer, Path(i
     let secret = state.webhooks.rotate_secret(change.conn(), id).await?.ok_or_else(not_found)?;
     tell_site(&mut change, &by, "rotated the signing secret of", &row, "").await?;
     change.commit().await?;
+    state.webhooks.invalidate();
     Ok(Json(json!({ "secret": secret })))
 }
 
@@ -652,7 +665,7 @@ async fn summary_for(state: &AppState, me: &User, row: &WebhookRow) -> ApiResult
     let names = tunnel_names(state).await?;
     let users = usernames(state).await?;
     let picked = db::webhooks::tunnels_of(&state.db, row.id).await?;
-    let optouts = db::webhooks::optout_map(&state.db).await?;
+    let optouts = db::webhooks::optout_map(&state.db.read).await?;
     let managers = db::webhooks::all_managers(&state.db).await?;
     let managed = managed_by(&managers, me.id);
     let visible: HashSet<i64> = if me.is_superuser { names.keys().copied().collect() } else { visible_tunnels(state, me).await? };
@@ -688,17 +701,17 @@ async fn save_optouts(state: &AppState, mut change: LoggedChange, (me, by): (&Us
 /// be manageable, so one such old opt-out made every later save fail, for a row the screen never showed.
 #[utoipa::path(put, path = "/api/webhooks/{id}/optout", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::WebhookOptOutInput, responses((status = 200, body = super::schemas::SiteWebhookSummary), (status = 400, description = "{tunnel_ids: [message]} or {error, code: enforced}", body = Object), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_optout(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let change = state.gateway.event_log().change().await?;
+    let row = site_hook(&state, id).await?;
+    if row.is_enforced() {
+        return Err(coded(StatusCode::BAD_REQUEST, "enforced", "This site-wide webhook is enforced: tunnels can't be opted out of it."));
+    }
     let mut ids: Vec<i64> = match body.get("tunnel_ids") {
         Some(Value::Array(items)) if items.iter().all(Value::is_i64) => items.iter().filter_map(Value::as_i64).collect(),
         _ => return Err(ApiError::field("tunnel_ids", "tunnel_ids must be a list of ids.")),
     };
     ids.sort_unstable();
     ids.dedup();
-    let change = state.gateway.event_log().change().await?;
-    let row = site_hook(&state, id).await?;
-    if row.is_enforced() {
-        return Err(coded(StatusCode::BAD_REQUEST, "enforced", "This site-wide webhook is enforced: tunnels can't be opted out of it."));
-    }
     let managers = db::webhooks::all_managers(&state.db).await?;
     let managed = managed_by(&managers, me.id);
     let picked = db::webhooks::tunnels_of(&state.db, id).await?;

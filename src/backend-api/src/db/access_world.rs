@@ -111,23 +111,28 @@ const IN: &str = "IN (SELECT value FROM json_each(?))";
 
 /// 讀出這個範圍。全部在一個讀取交易裡，看到的是同一刻。/ Reads the scope, in one read transaction, so it is all of one moment.
 pub async fn load(db: &Db, scope: &Scope) -> sqlx::Result<World> {
-    let mut tx = db.read.begin().await?;
+    load_on(&mut *db.read.begin().await?, scope).await
+}
+
+/// [`load`]，在別人的交易裡。拿著寫入的鎖時，讀到的就是寫進去那一刻的樣子，這個交易自己剛寫的也在裡面。
+/// [`load`] in somebody else's transaction. While that one holds the write lock, what is read is how things are the moment it writes, with what it has written itself.
+pub async fn load_on(c: &mut SqliteConnection, scope: &Scope) -> sqlx::Result<World> {
     let mut w = World { now: now_db(), ..World::default() };
-    let tunnels = ids(&reached(&mut tx, scope, &w.now).await?);
+    let tunnels = ids(&reached(&mut *c, scope, &w.now).await?);
 
     let rows: Vec<(i64, String, i64, bool, Option<i64>)> =
-        sqlx::query_as(&format!("SELECT id, host_friendly_name, user_id, require_step_up, default_username_id FROM {T} WHERE id {IN}")).bind(&tunnels).fetch_all(&mut *tx).await?;
+        sqlx::query_as(&format!("SELECT id, host_friendly_name, user_id, require_step_up, default_username_id FROM {T} WHERE id {IN}")).bind(&tunnels).fetch_all(&mut *c).await?;
     for (id, name, owner, step_up, default_account) in rows {
         w.tunnels.insert(id, Tunnel { name, owner, step_up, accounts: BTreeMap::new(), default_account });
     }
-    let accounts: Vec<(i64, i64, String, i64)> = sqlx::query_as(&format!("SELECT reverse_server_id, id, username, user_id FROM {U} WHERE reverse_server_id {IN}")).bind(&tunnels).fetch_all(&mut *tx).await?;
+    let accounts: Vec<(i64, i64, String, i64)> = sqlx::query_as(&format!("SELECT reverse_server_id, id, username, user_id FROM {U} WHERE reverse_server_id {IN}")).bind(&tunnels).fetch_all(&mut *c).await?;
     for (tunnel, id, name, owner) in accounts {
         if let Some(t) = w.tunnels.get_mut(&tunnel) {
             t.accounts.insert(id, Account { name, owner });
         }
     }
-    load_rows(&mut tx, &tunnels, &mut w).await?;
-    load_groups(&mut tx, &tunnels, scope, &mut w).await?;
+    load_rows(&mut *c, &tunnels, &mut w).await?;
+    load_groups(&mut *c, &tunnels, scope, &mut w).await?;
 
     // 通道 token 的身分不是人；帳號已經不在的也認不得。群組的名單照原樣留著，所以不會因此被改寫。
     // A tunnel token's identity is not a person, and an account that is gone is nobody. Group lists keep them as they are,
@@ -137,7 +142,7 @@ pub async fn load(db: &Db, scope: &Scope) -> sqlx::Result<World> {
     people.extend(w.rows.iter().flat_map(|((_, person), row)| [*person, row.shared_by]));
     people.extend(w.shares.values().map(|s| s.shared_by));
     people.extend(w.groups.values().flat_map(|g| g.members.iter().copied().chain(g.maker)));
-    let found: Vec<(i64, String, bool)> = sqlx::query_as(&format!("SELECT id, username, is_active FROM auth_user WHERE id {IN} AND id NOT IN ({NOT_A_PERSON})")).bind(ids(&people)).fetch_all(&mut *tx).await?;
+    let found: Vec<(i64, String, bool)> = sqlx::query_as(&format!("SELECT id, username, is_active FROM auth_user WHERE id {IN} AND id NOT IN ({NOT_A_PERSON})")).bind(ids(&people)).fetch_all(&mut *c).await?;
     w.people = found.into_iter().map(|(id, name, active)| (id, Person { name, active })).collect();
     Ok(w)
 }
@@ -280,6 +285,12 @@ pub enum WriteError {
 impl From<sqlx::Error> for WriteError {
     fn from(e: sqlx::Error) -> Self {
         WriteError::Db(e)
+    }
+}
+
+impl From<Unfit> for WriteError {
+    fn from(why: Unfit) -> Self {
+        WriteError::Unfit(why)
     }
 }
 

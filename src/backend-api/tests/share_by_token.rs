@@ -39,7 +39,7 @@ impl Scene {
     }
 
     /// 在 nas 上建一把通道 token；回編號與秘密。/ Makes a tunnel token on nas: its id and secret.
-    async fn tunnel_token(&self, by: &LabUser, name: &str) -> (i64, String) {
+    pub(crate) async fn tunnel_token(&self, by: &LabUser, name: &str) -> (i64, String) {
         let body = json!({ "name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": "never" });
         let r = self.lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", self.nas), Some(&by.token), body).await;
         (r.json["token"]["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text)), r.json["secret"].as_str().unwrap().to_string())

@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use common::log::{api_token, code_now, different, everything, login, proof, said, set_up_totp, steps, tunnel, user_id};
+use common::log::{api_token, code_now, different, everything, login, proof, said, set_up_totp, steps, tunnel, user_id, Commits};
 use common::{line, lines_of, share, TestApp};
 use telepy_server::access_change::{settle_due, Change};
 use telepy_server::db;
@@ -375,12 +375,18 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
 }
 
 /// Telepy 為了安全自己收回的不等日誌，跟人做的改動不一樣：設定的人停用了，他設的重掃、他建的通道 token 都停；時間到了的分享和暫時的帳號也收掉。
-/// 那幾行寫不進資料庫，就只在文字檔裡。
+/// 日誌寫得進去的話，收回的和說它的那一行是同一次提交；寫不進資料庫，就只在文字檔裡。
 /// What Telepy takes back by itself, to be safe, doesn't wait for the log, unlike what people change: whoever made them was disabled, so the rescan they set and
-/// the tunnel token they made both end; and a share and a temporary account whose time has come are over. The lines can't be written to the database, and are in
-/// the text file only.
+/// the tunnel token they made both end; and a share and a temporary account whose time has come are over. While the log takes lines, what is taken back and the
+/// line that tells of it are one commit; when the database refuses them, they are in the text file only.
 #[tokio::test]
 async fn what_telepy_takes_back_by_itself_does_not_wait_for_the_log() {
+    for refused in [false, true] {
+        telepy_takes_back(refused).await;
+    }
+}
+
+async fn telepy_takes_back(refused: bool) {
     let app = common::spawn().await;
     let db = &app.state.db;
     let (_, bob) = app.admin_and_user("nat", "bob").await;
@@ -402,12 +408,15 @@ async fn what_telepy_takes_back_by_itself_does_not_wait_for_the_log() {
         "UPDATE tunnels_tunnelsharing SET expires_at = '2020-01-01 00:00:00.000000' WHERE shared_with_id = (SELECT id FROM auth_user WHERE username = 'eve')",
         "UPDATE telepy_lan_schedule SET next_at = '2020-01-01 00:00:00.000000'",
         "UPDATE auth_user SET is_active = 0 WHERE username = 'lee'",
-        // 磁碟滿了就會這樣：連那個改動一起退掉。/ What a full disk does: the change itself is taken back too.
-        "CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ROLLBACK, 'no room'); END",
     ] {
         sqlx::query(sql).execute(&db.write).await.unwrap();
     }
+    if refused {
+        // 磁碟滿了就會這樣：連那個改動一起退掉。/ What a full disk does: the change itself is taken back too.
+        sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ROLLBACK, 'no room'); END").execute(&db.write).await.unwrap();
+    }
 
+    let commits = Commits::watch(&app).await;
     let ((over, ended), lines) = lines_of(&app, async {
         let over = settle_due(&app.state).await.unwrap();
         run_once(&app.state).await;
@@ -415,7 +424,7 @@ async fn what_telepy_takes_back_by_itself_does_not_wait_for_the_log() {
     })
     .await;
     let left = (db::lan::schedule(db, nas).await.unwrap().is_some(), db::api_tokens::live_machine_with_creator(db, Some(nas)).await.unwrap().len());
-    assert_eq!((over.shares, over.temporary, ended, left, lines), (1, 1, 1, (false, 0), vec![]));
+    assert_eq!((over.shares, over.temporary, ended, left), (1, 1, 1, (false, 0)), "refused: {refused}");
     let has: Vec<(String, i64)> = sqlx::query_as(
         "SELECT u.username, COUNT(a.tunnel_sharing_id) FROM tunnels_tunnelsharing s JOIN auth_user u ON u.id = s.shared_with_id LEFT JOIN tunnels_tunnelsharingallowedusername a ON a.tunnel_sharing_id = s.id \
          WHERE s.tunnel_id = ? GROUP BY 1 ORDER BY 1",
@@ -433,6 +442,12 @@ async fn what_telepy_takes_back_by_itself_does_not_wait_for_the_log() {
         "  Telepy itself revoked the tunnel token \"ci\" (",
     ] {
         assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
+        let told = lines.iter().filter(|(_, said)| format!("  {said}\n").starts_with(line)).count();
+        assert_eq!(told, usize::from(!refused), "refused: {refused}, {line}: {lines:?}");
+    }
+    if !refused {
+        let gone = ["tunnels_tunnelsharing", "tunnels_tunnelsharingallowedusername", "telepy_lan_schedule", "telepy_api_token"];
+        assert_eq!(gone.map(|table| (table, commits.told(table))), gone.map(|table| (table, vec![true])), "each in one commit with its line");
     }
 }
 
