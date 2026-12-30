@@ -1336,7 +1336,7 @@ mod tests {
         }
         prune_through(&db, Table::Gateway, 100).await.unwrap();
         // 換一個 Db（模擬重開機：鏈頭要從 prune 錨點讀回來）。/ Fresh state as after a restart.
-        let db2 = Db { read: db.read.clone(), write: db.write.clone(), audit: Default::default() };
+        let db2 = Db { audit: Default::default(), ..db.clone() };
         db2.audit.set_anchors_file(db.audit.anchors_file().unwrap());
         gw(&db2, "next").await;
         let r = report(&db2, Table::Gateway).await;

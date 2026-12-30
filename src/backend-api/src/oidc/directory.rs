@@ -6,8 +6,7 @@ use std::collections::HashSet;
 use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard};
 
-use crate::db;
-use crate::state::AppState;
+use crate::queue::Queue;
 use crate::util::{plural, quoted};
 
 /// 公司目錄說的（推來的請求、經由它的登入）一次做一件，從看現在是什麼樣子到最後一個寫入（`scim::api::changing`、`api::oidc::sign_in`）。
@@ -21,27 +20,18 @@ use crate::util::{plural, quoted};
 #[derive(Debug, Default)]
 pub struct Turns {
     one: tokio::sync::Mutex<()>,
-    waiting: std::sync::atomic::AtomicUsize,
+    queue: Queue,
 }
 
 impl Turns {
     /// 等到輪到自己；拿著回傳的東西直到做完。/ Waits for its turn, which lasts for as long as what this returns is held.
     pub async fn take(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        struct Waiting<'a>(&'a std::sync::atomic::AtomicUsize);
-        impl Drop for Waiting<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _waiting = Waiting(&self.waiting);
-        self.one.lock().await
+        self.queue.wait_for(self.one.lock()).await
     }
 
-    /// 現在有幾個在排隊。測試靠它知道「另一個真的在等了」，不是睡一下再猜。/ How many are waiting now. Tests learn from it that
-    /// the other one really waits, where a sleep would only guess.
+    /// 現在有幾個在排隊（[`Queue`]）。/ How many are waiting now ([`Queue`]).
     pub fn waiting(&self) -> usize {
-        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+        self.queue.waiting()
     }
 }
 
@@ -78,18 +68,9 @@ impl Refusals {
     }
 }
 
-/// 一個角色或群組剛刪掉：指向它的單一登入規則、誰從規則得到過它，和同步的對應，都跟著它走。規則是管理員設的，所以少了幾條要說一聲，寫在
-/// 刪掉它的那一行後面、同一種事件（`kind`）。
-/// A role or a group was just deleted: the sign-in rules pointing at it, the record of whom they gave it to, and the sync's own
-/// mapping go with it. Administrators made those rules, so how many went is told, in the line after its deletion and of the same `kind`.
-pub async fn went_with_it(state: &AppState, kind: &str, by: impl Display, noun: &str, (id, name): (i64, &str)) -> sqlx::Result<()> {
-    if let Some(line) = rules_ended(db::oidc::forget_group(&state.db, id).await?, by, noun, name) {
-        state.gateway.event(kind, None, None, None, line).await;
-    }
-    Ok(())
-}
-
-/// 那一行：幾條登入規則跟著走了（沒有 = 不說）。/ That line: how many sign-in rules went with it (none = nothing to tell).
+/// 一個角色或群組刪掉了，指向它的登入規則跟著它走（`db::oidc::forget_group`）：規則是管理員設的，所以少了幾條要說一聲，寫在刪掉它的那一行後面、同一種事件。沒有的話不說。
+/// A role or a group was deleted, and the sign-in rules pointing at it went with it (`db::oidc::forget_group`): administrators made those, so how many is told, in the line
+/// after its deletion and of the same kind. Nothing to tell when there were none.
 pub fn rules_ended(rules: usize, by: impl Display, noun: &str, name: &str) -> Option<String> {
     (rules > 0).then(|| format!("{} for the {noun} {} ended: {by} deleted the {noun}", plural(rules, "sign-in rule", "sign-in rules"), quoted(name)))
 }

@@ -127,6 +127,11 @@ pub async fn share_group(db: &Db, id: i64) -> sqlx::Result<Option<Group>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} WHERE id = ? AND {ADMIN_KEPT}")).bind(id).fetch_optional(&db.read).await
 }
 
+/// [`share_group`]，在要改它的那個寫入裡。/ [`share_group`] inside the write that changes it.
+pub async fn share_group_on(c: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Group>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} WHERE id = ? AND {ADMIN_KEPT}")).bind(id).fetch_optional(c).await
+}
+
 /// 分享用的一個群組（管理員維護的或個人的；角色 = None）。呼叫的地方還要看 `shareable_by`。
 /// One group used for sharing (admin-kept or personal; a role is None). Callers still check `shareable_by`.
 pub async fn sharing_group(db: &Db, id: i64) -> sqlx::Result<Option<Group>> {
@@ -157,10 +162,15 @@ pub async fn name_taken_on(c: &mut SqliteConnection, name: &str, except: Option<
 /// 名稱是否已被別的管理員維護的群組用了（不分大小寫；跟角色、個人群組各算各的）。
 /// Whether another admin-kept group has this name (case-insensitive; roles and personal groups are separate namespaces).
 pub async fn share_group_name_taken(db: &Db, name: &str, except: Option<i64>) -> sqlx::Result<bool> {
+    share_group_name_taken_on(&mut *db.read.acquire().await?, name, except).await
+}
+
+/// [`share_group_name_taken`]，在要用這個名字的那個寫入裡：同一刻沒有別人能拿走它。/ [`share_group_name_taken`] inside the write that wants the name: nobody else can take it in the same moment.
+pub async fn share_group_name_taken_on(c: &mut SqliteConnection, name: &str, except: Option<i64>) -> sqlx::Result<bool> {
     let row: Option<(i64,)> = sqlx::query_as(&format!("SELECT id FROM {GROUP} WHERE lower(display_name) = lower(?) AND id != ? AND {ADMIN_KEPT} LIMIT 1"))
         .bind(name)
         .bind(except.unwrap_or(0))
-        .fetch_optional(&db.read)
+        .fetch_optional(c)
         .await?;
     Ok(row.is_some())
 }
@@ -204,15 +214,7 @@ pub fn placeholder(prefix: &str) -> String {
     format!("{prefix}:{}", crate::util::random_alnum(32))
 }
 
-/// 建一個管理員維護的群組，連同成員。/ Creates an admin-kept group with its members.
-pub async fn create_share_group(db: &Db, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
-    let mut tx = db.begin_write().await?;
-    let id = create_share_group_on(&mut tx, name, description, members).await?;
-    tx.commit().await?;
-    Ok(id)
-}
-
-/// [`create_share_group`] 在呼叫端的交易裡。/ [`create_share_group`] inside the caller's transaction.
+/// 建一個管理員維護的群組，連同成員，在呼叫端的交易裡。/ Creates an admin-kept group with its members, inside the caller's transaction.
 pub(crate) async fn create_share_group_on(c: &mut SqliteConnection, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
     // `shareable` = 1 只是給退回舊版用（新程式不讀）。/ `shareable` = 1 only helps a rollback (nothing reads it now).
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, display_name, purpose, shareable) VALUES (?, ?, ?, ?, 'group', 1)"))
@@ -238,8 +240,13 @@ async fn first_members(c: &mut SqliteConnection, group: i64, members: &[i64]) ->
 
 /// 同 [`update_group`]，改的是管理員維護的群組。/ As [`update_group`], for an admin-kept group.
 pub async fn update_share_group(db: &Db, id: i64, name: Option<&str>, description: Option<&str>) -> sqlx::Result<bool> {
+    update_share_group_on(&mut *db.write.acquire().await?, id, name, description).await
+}
+
+/// [`update_share_group`] 在呼叫端的寫入裡。/ [`update_share_group`] inside the caller's write.
+pub async fn update_share_group_on(c: &mut SqliteConnection, id: i64, name: Option<&str>, description: Option<&str>) -> sqlx::Result<bool> {
     let sql = format!("UPDATE {GROUP} SET display_name = COALESCE(?, display_name), description = COALESCE(?, description) WHERE id = ? AND {ADMIN_KEPT}");
-    Ok(sqlx::query(&sql).bind(name).bind(description).bind(id).execute(&db.write).await?.rows_affected() > 0)
+    Ok(sqlx::query(&sql).bind(name).bind(description).bind(id).execute(c).await?.rows_affected() > 0)
 }
 
 /// 某人的個人群組。/ Someone's personal groups.
@@ -470,7 +477,7 @@ mod tests {
         let db = Db::open_memory().await.unwrap();
         crate::db::schema::ensure_schema(&db.write).await.unwrap();
         let [ops, gone] = [create_group(&db, "Ops", "On call", &[1, 2]).await.unwrap(), create_group(&db, "Gone", "", &[1]).await.unwrap()];
-        let crew = create_share_group(&db, "Crew", "", &[1]).await.unwrap();
+        let crew = create_share_group_on(&mut *db.write.acquire().await.unwrap(), "Crew", "", &[1]).await.unwrap();
         assert!(delete_role(&db, gone).await.unwrap() && !delete_role(&db, gone).await.unwrap() && !delete_role(&db, crew).await.unwrap());
 
         assert_eq!(set_role_members(&db, ops, &[2, 3]).await.unwrap(), Some((vec![3], vec![1])));

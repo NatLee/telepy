@@ -9,12 +9,16 @@ use std::time::Duration;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Connection, Sqlite, SqliteConnection, Transaction};
 
+use crate::queue::Queue;
+
 #[derive(Clone)]
 pub struct Db {
     pub read: SqlitePool,
     pub write: SqlitePool,
     /// 稽核表雜湊鏈共用的狀態（所有 clone 一份）。/ What the audit hash chains share, one for all clones.
     pub audit: Arc<super::audit_chain::AuditChains>,
+    /// 等著開始寫的（所有 clone 一份）。/ Those waiting to begin writing, one for all clones.
+    pub queue: Arc<Queue>,
 }
 
 impl Db {
@@ -46,7 +50,7 @@ impl Db {
         let opts = if create { opts.journal_mode(SqliteJournalMode::Wal) } else { opts };
         let write = connections(1).connect_with(opts.clone()).await?;
         let read = connections(8).connect_with(opts.read_only(false)).await?;
-        Ok(Self { read, write, audit: Default::default() })
+        Ok(Self { read, write, audit: Default::default(), queue: Default::default() })
     }
 
     /// 開一個寫入交易，寫入鎖從一開始就在手上，所以在裡面讀到的到提交為止都不會變。SQLite 自己要到第一次寫入才去拿鎖：先讀再寫的話，別的
@@ -56,9 +60,17 @@ impl Db {
     /// server) writes in between, it can never write any more, however long it waits. So every write transaction is opened here (a test
     /// watches over that).
     pub async fn begin_write(&self) -> sqlx::Result<Transaction<'static, Sqlite>> {
-        let mut tx = self.write.begin().await?;
-        take_write_lock(&mut tx).await?;
-        Ok(tx)
+        let turn = async {
+            let mut tx = self.write.begin().await?;
+            take_write_lock(&mut tx).await?;
+            Ok(tx)
+        };
+        self.queue.wait_for(turn).await
+    }
+
+    /// 有幾個在等著開始一個寫入交易（[`Queue`]）。/ How many are waiting to begin a write transaction ([`Queue`]).
+    pub fn waiting_to_write(&self) -> usize {
+        self.queue.waiting()
     }
 
     /// 測試用：記憶體資料庫（讀寫同一條連線才看得到同一份資料）。
@@ -68,7 +80,7 @@ impl Db {
             .filename(":memory:")
             .journal_mode(SqliteJournalMode::Memory);
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await?;
-        Ok(Self { read: pool.clone(), write: pool, audit: Default::default() })
+        Ok(Self { read: pool.clone(), write: pool, audit: Default::default(), queue: Default::default() })
     }
 
     /// 測試用（[`Db::open_memory`] 的那一條連線）：SQLite 每走約一百步就加一。看一個查詢會不會隨著歷史變長而變慢。

@@ -304,8 +304,11 @@ fn scope_of(rule: &Rule) -> &'static str {
     rule.record_scope()
 }
 
-/// 「the site-wide rule `rm -rf`」/「alice's rule `sudo`」/「their own rule」（「只有我」不寫比對式：看 Logs 的人不用知道）。
-/// A rule in words for the Logs ("only me" rules keep their pattern private).
+/// 擋下的那一次，在 agent 的紀錄裡怎麼說。/ What the agents' call log says of one that was blocked.
+pub fn blocked_by(rule: &Rule) -> String {
+    format!("blocked by the rule {}", crate::util::in_code(&rule.pattern))
+}
+
 /// agent 看到的提醒：說明（沒有就比對式）。/ A reminder as an agent reads it: the note, else the pattern.
 pub fn reminder_text(rule: &Rule) -> String {
     if rule.note.is_empty() {
@@ -315,6 +318,8 @@ pub fn reminder_text(rule: &Rule) -> String {
     }
 }
 
+/// 「the site-wide rule `rm -rf`」/「alice's rule `sudo`」/「their own rule」（「只有我」不寫比對式：看 Logs 的人不用知道）。
+/// A rule in words for the Logs ("only me" rules keep their pattern private).
 fn rule_words(rule: &Rule) -> String {
     match (rule.scope(), rule.who) {
         (Scope::Site, _) => format!("the site-wide rule {}", crate::util::in_code(&rule.pattern)),

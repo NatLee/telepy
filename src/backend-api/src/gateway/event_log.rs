@@ -158,17 +158,17 @@ impl EventLog {
     /// its lines, or what lets somebody in would stay, with nobody there to see the error. All of it anew, because a line that can't be written may have taken the change
     /// with it (what SQLite does when the disk is full). The lines are then in the backend's own log and in the text file. Not for a change somebody asks for: they hear why
     /// it wasn't made.
-    pub async fn take_back<T>(self: &Arc<Self>, work: impl AsyncFnOnce(&mut LoggedChange) -> sqlx::Result<T> + Copy) -> sqlx::Result<T> {
+    pub async fn take_back<T, E: From<sqlx::Error> + std::fmt::Debug>(self: &Arc<Self>, work: impl AsyncFnOnce(&mut LoggedChange) -> Result<T, E> + Copy) -> Result<T, E> {
         match self.make(true, work).await {
             Ok(done) => Ok(done),
             Err(e) => {
-                tracing::warn!(error = %e, "audit log: cannot record what is being taken back; taking it back all the same");
+                tracing::warn!(error = ?e, "audit log: cannot record what is being taken back; taking it back all the same");
                 self.make(false, work).await
             }
         }
     }
 
-    async fn make<T>(self: &Arc<Self>, in_the_table: bool, work: impl AsyncFnOnce(&mut LoggedChange) -> sqlx::Result<T>) -> sqlx::Result<T> {
+    async fn make<T, E: From<sqlx::Error>>(self: &Arc<Self>, in_the_table: bool, work: impl AsyncFnOnce(&mut LoggedChange) -> Result<T, E>) -> Result<T, E> {
         let mut change = self.change().await?;
         change.lines.in_the_table = in_the_table;
         let done = work(&mut change).await?;

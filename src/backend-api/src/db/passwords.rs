@@ -39,20 +39,18 @@ pub struct Pending {
     pub reenroll_factor: bool,
 }
 
-/// 發一條新連結（同一個帳號還能用的那一條一併撤銷），回傳有沒有撤銷到。
-/// Issue a new link (the account's live one is revoked in the same transaction); returns whether there was one.
-pub async fn create_link(db: &Db, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<bool> {
-    let mut tx = db.begin_write().await?;
-    let replaced = revoke_links_on(&mut tx, user_id).await?;
+/// 發一條新連結，同一個帳號還能用的那一條一併撤銷：在呼叫端的交易裡，兩樣一起。回傳有沒有撤銷到。
+/// Issue a new link and revoke the account's live one, both inside the caller's transaction; returns whether there was one.
+pub async fn create_link(conn: &mut SqliteConnection, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<bool> {
+    let replaced = revoke_links_on(&mut *conn, user_id).await?;
     sqlx::query(&format!("INSERT INTO {LINK} (user_id, token_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(user_id)
         .bind(token_hash)
         .bind(created_by)
         .bind(now_db())
         .bind(expires_at)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
-    tx.commit().await?;
     Ok(replaced)
 }
 
@@ -161,17 +159,6 @@ pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, 
     Ok(Ended { to_do: false, link, factors })
 }
 
-/// 管理員建立一個用臨時密碼登入的帳號：帳號與「先換密碼」的待辦一起出現。
-/// An administrator creates an account that signs in with a temporary password: the account and its "replace it
-/// first" to-do appear together.
-pub async fn create_account_with_temporary(db: &Db, new: super::users::NewUser<'_>, set_by: Option<i64>) -> sqlx::Result<super::users::User> {
-    let mut tx = db.begin_write().await?;
-    let (id, _) = super::users::insert(&mut tx, &new, true).await?;
-    set_pending_on(&mut tx, id, Pending { must_change_password: true, reenroll_factor: false }, set_by).await?;
-    tx.commit().await?;
-    super::users::by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
-}
-
 /// 結束超過 30 天的連結（用掉、撤銷或過期）。/ Links that ended more than 30 days ago.
 pub async fn purge_links(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
     Ok(sqlx::query(&format!("DELETE FROM {LINK} WHERE COALESCE(used_at, revoked_at, expires_at) < ? AND (used_at IS NOT NULL OR revoked_at IS NOT NULL OR expires_at < ?)"))
@@ -195,7 +182,8 @@ pub async fn pending_all(db: &Db) -> sqlx::Result<HashMap<i64, Pending>> {
     Ok(rows.into_iter().map(|(id, p, f)| (id, Pending { must_change_password: p, reenroll_factor: f })).collect())
 }
 
-async fn set_pending_on(conn: &mut SqliteConnection, user_id: i64, pending: Pending, set_by: Option<i64>) -> sqlx::Result<()> {
+/// 記下待辦，在給臨時密碼（或建立用它登入的帳號）的那個寫入裡。/ Files the to-do, inside the write that gives the temporary password (or makes the account that signs in with it).
+pub(crate) async fn set_pending_on(conn: &mut SqliteConnection, user_id: i64, pending: Pending, set_by: Option<i64>) -> sqlx::Result<()> {
     if !pending.must_change_password && !pending.reenroll_factor {
         sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
         return Ok(());
@@ -242,13 +230,14 @@ pub struct GoogleInvite {
     pub created_at: String,
 }
 
-pub async fn create_google_invite(db: &Db, user_id: i64, email: &str, created_by: Option<i64>) -> sqlx::Result<()> {
+/// 等一次 Google 登入；同一個地址已經有別的帳號在等，就是違反唯一。/ Waits for a first Google sign-in; another account waiting for the same address is a unique violation.
+pub async fn create_google_invite(conn: &mut SqliteConnection, user_id: i64, email: &str, created_by: Option<i64>) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO telepy_google_invite (user_id, email, created_by, created_at) VALUES (?, ?, ?, ?)")
         .bind(user_id)
         .bind(email)
         .bind(created_by)
         .bind(now_db())
-        .execute(&db.write)
+        .execute(conn)
         .await?;
     Ok(())
 }
