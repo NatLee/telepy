@@ -29,6 +29,7 @@ use crate::auth::AuthUser;
 use crate::client_ip::ClientMeta;
 use crate::db::{self, users::User};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
+use crate::gateway::event_log::LoggedChange;
 use crate::mfa::passkey::{credential_id_b64, relying_party, Ceremony, Purpose, MAX_NAME_CHARS};
 use crate::mfa::{self, LoginChallenge};
 use crate::state::AppState;
@@ -274,30 +275,47 @@ fn new_recovery_codes() -> (Vec<String>, Vec<String>) {
     (codes, hashes)
 }
 
-/// 第一個因素建立時一併產生復原碼；最後一個因素移除時清掉。回傳新的復原碼，和那一行紀錄的尾巴：兩步驟驗證因此開了，還是關了。
-/// Recovery codes follow the first / last factor. Returns the new codes, and the tail of the log's line: whether two-step
-/// sign-in came on, or went off, with it.
-async fn recovery_after_change(state: &AppState, user_id: i64, had_any: bool) -> ApiResult<(Option<Vec<String>>, &'static str)> {
-    let now_any = factors(state, user_id).await?.any();
-    if now_any {
-        // 臨時密碼要求的「重新設定第二因素」完成了。/ The temporary password's "set a factor up again" is done.
-        super::passwords::factor_enrolled(state, user_id).await?;
-    }
-    if now_any && !had_any {
+/// 一個因素加了或拿掉了，跟著它走的，寫在同一個寫入裡：第一個因素建立時一併產生復原碼，最後一個移除時清掉；有了因素，臨時密碼要求的「重新設定
+/// 第二因素」就算完成。`had_any` 也是在那個寫入裡問的。
+/// What goes with a factor added or taken away, in the same write: recovery codes come with the first factor and go with the last one, and once there
+/// is a factor the temporary password's "set a factor up again" is done. `had_any` was asked inside that write as well.
+async fn recovery_after_change(change: &mut LoggedChange, user_id: i64, had_any: bool) -> sqlx::Result<Followed> {
+    let now_any = db::mfa::has_factor_on(change.conn(), user_id).await?;
+    let to_do_done = now_any && db::passwords::clear_pending_on(change.conn(), user_id, false, true).await?;
+    let (codes, turned) = if now_any && !had_any {
         let (codes, hashes) = new_recovery_codes();
-        db::mfa::recovery_replace(&state.db, user_id, &hashes).await?;
-        return Ok((Some(codes), ": two-step sign-in is on"));
-    }
-    if !now_any && had_any {
-        db::mfa::recovery_replace(&state.db, user_id, &[]).await?;
-        return Ok((None, ": two-step sign-in is off"));
-    }
-    Ok((None, ""))
+        db::mfa::recovery_replace(change.conn(), user_id, &hashes).await?;
+        (Some(codes), ": two-step sign-in is on")
+    } else if !now_any && had_any {
+        db::mfa::recovery_replace(change.conn(), user_id, &[]).await?;
+        (None, ": two-step sign-in is off")
+    } else {
+        (None, "")
+    };
+    Ok(Followed { codes, turned, to_do_done })
 }
 
-/// 自己的第二因素改了：稽核日誌一行。/ One's own second factors changed: a line in the audit log.
-async fn note(state: &AppState, who: &Actor, what: String) {
-    state.gateway.event("mfa_changed", None, None, None, format!("{who} {what}")).await;
+/// [`recovery_after_change`] 做了什麼。/ What [`recovery_after_change`] did.
+struct Followed {
+    /// 新的復原碼（第一個因素才有）。/ The new recovery codes (with the first factor only).
+    codes: Option<Vec<String>>,
+    /// 那一行紀錄的尾巴：兩步驟驗證因此開了，還是關了。/ The tail of the log's line: whether two-step sign-in came on, or went off, with it.
+    turned: &'static str,
+    /// 清掉了一項待辦：提交之後要讓待辦的快取作廢（[`Self::committed`]）。/ A to-do was cleared: after the commit its cache has to go ([`Self::committed`]).
+    to_do_done: bool,
+}
+
+impl Followed {
+    fn committed(&self, state: &AppState) {
+        if self.to_do_done {
+            state.mfa.pending.invalidate_all();
+        }
+    }
+}
+
+/// 自己的第二因素改了：稽核日誌一行，寫在改它的那個寫入裡。/ One's own second factors changed: a line in the audit log, in the write that changes them.
+async fn note(change: &mut LoggedChange, who: &Actor, what: String) -> sqlx::Result<()> {
+    change.tell("mfa_changed", None, &format!("{who} {what}")).await
 }
 
 // ---------------------------------------------------------------- login (public)
@@ -446,14 +464,17 @@ async fn totp_enable(State(state): State<AppState>, Doer(user, actor): Doer, App
         return Err(mfa_error(StatusCode::BAD_REQUEST, "mfa_invalid", "That code is not valid. Check the time on your phone and try the next code."));
     };
     state.mfa.clear_failures(user.id);
-    let had_any = factors(&state, user.id).await?.any();
+    let mut change = state.gateway.event_log().change().await?;
+    let had_any = db::mfa::has_factor_on(change.conn(), user.id).await?;
     // 碼對的是這一份：另一個分頁剛才又重新開始設定的話，那一份還沒有人證明過。/ The code was for this one: should another tab have begun a new set-up since, nobody has proven that yet.
-    if !db::mfa::enable_totp(&state.db, user.id, &sealed, step).await? {
+    if !db::mfa::enable_totp(change.conn(), user.id, &sealed, step).await? {
         return Err(not_begun());
     }
-    let (codes, turned) = recovery_after_change(&state, user.id, had_any).await?;
-    note(&state, &actor, format!("turned on the authenticator app{turned}")).await;
-    Ok(Json(json!({ "totp_enabled": true, "recovery_codes": codes })))
+    let followed = recovery_after_change(&mut change, user.id, had_any).await?;
+    note(&mut change, &actor, format!("turned on the authenticator app{}", followed.turned)).await?;
+    change.commit().await?;
+    followed.committed(&state);
+    Ok(Json(json!({ "totp_enabled": true, "recovery_codes": followed.codes })))
 }
 
 #[utoipa::path(delete, path = "/api/auth/mfa/totp", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 204, description = "Disabled"), (status = 403, description = "reauth_required", body = super::schemas::MfaError)))]
@@ -462,12 +483,15 @@ async fn totp_disable(State(state): State<AppState>, Doer(user, actor): Doer, he
         return Err(ApiError::bad_request("Authenticator app sign-in is not enabled."));
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
-    let had_any = factors(&state, user.id).await?.any();
-    let was_on = db::mfa::disable_totp(&state.db, user.id).await?;
-    let (_, turned) = recovery_after_change(&state, user.id, had_any).await?;
+    let mut change = state.gateway.event_log().change().await?;
+    let had_any = db::mfa::has_factor_on(change.conn(), user.id).await?;
+    let was_on = db::mfa::disable_totp(change.conn(), user.id).await?;
+    let followed = recovery_after_change(&mut change, user.id, had_any).await?;
     if was_on {
-        note(&state, &actor, format!("turned off the authenticator app{turned}")).await;
+        note(&mut change, &actor, format!("turned off the authenticator app{}", followed.turned)).await?;
     }
+    change.commit().await?;
+    followed.committed(&state);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -478,8 +502,15 @@ async fn recovery_regenerate(State(state): State<AppState>, Doer(user, actor): D
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let (codes, hashes) = new_recovery_codes();
-    db::mfa::recovery_replace(&state.db, user.id, &hashes).await?;
-    note(&state, &actor, "made new recovery codes; the old ones stopped working".to_string()).await;
+    let mut change = state.gateway.event_log().change().await?;
+    // 這一刻還有因素才換：同一刻最後一個被拿掉的話，復原碼已經跟著清掉了，不再生一組沒有因素可以配的。
+    // Only while there is a factor at this moment: when the last one was taken away in the same moment the codes went with it, and no set is made that has no factor to go with.
+    if !db::mfa::has_factor_on(change.conn(), user.id).await? {
+        return Err(ApiError::bad_request("Set up a passkey or an authenticator app first."));
+    }
+    db::mfa::recovery_replace(change.conn(), user.id, &hashes).await?;
+    note(&mut change, &actor, "made new recovery codes; the old ones stopped working".to_string()).await?;
+    change.commit().await?;
     Ok(Json(json!({ "recovery_codes": codes })))
 }
 
@@ -526,18 +557,25 @@ async fn passkey_register(State(state): State<AppState>, Doer(user, actor): Doer
         .chars()
         .take(MAX_NAME_CHARS)
         .collect();
-    let had_any = factors(&state, user.id).await?.any();
     let json_pk = serde_json::to_string(&pk).map_err(|e| ApiError::internal(e.to_string()))?;
-    let row = db::mfa::passkey_create(&state.db, user.id, &name, &credential_id_b64(pk.cred_id().as_ref()), &json_pk).await.map_err(|e| {
+    let mut change = state.gateway.event_log().change().await?;
+    let had_any = db::mfa::has_factor_on(change.conn(), user.id).await?;
+    let row = db::mfa::passkey_create(change.conn(), user.id, &name, &credential_id_b64(pk.cred_id().as_ref()), &json_pk).await.map_err(|e| {
         if is_unique_violation(&e) {
             failed("This passkey is already registered.")
         } else {
             ApiError::from(e)
         }
     })?;
-    let (codes, turned) = recovery_after_change(&state, user.id, had_any).await?;
-    note(&state, &actor, format!("added the passkey {}{turned}", quoted(&row.name))).await;
-    Ok((StatusCode::CREATED, Json(json!({ "passkey": passkey_json(&row, state.config.tz_offset_minutes), "recovery_codes": codes }))))
+    let followed = recovery_after_change(&mut change, user.id, had_any).await?;
+    note(&mut change, &actor, format!("added the passkey {}{}", quoted(&row.name), followed.turned)).await?;
+    change.commit().await?;
+    followed.committed(&state);
+    Ok((StatusCode::CREATED, Json(json!({ "passkey": passkey_json(&row, state.config.tz_offset_minutes), "recovery_codes": followed.codes }))))
+}
+
+fn last_passkey() -> ApiError {
+    mfa_error(StatusCode::BAD_REQUEST, "last_sign_in_method", "This passkey is your only way to sign in. Set a password or add another passkey first.")
 }
 
 async fn own_passkey(state: &AppState, user: &User, id: i64) -> ApiResult<db::mfa::PasskeyRow> {
@@ -546,36 +584,46 @@ async fn own_passkey(state: &AppState, user: &User, id: i64) -> ApiResult<db::mf
 
 #[utoipa::path(patch, path = "/api/auth/passkeys/{id}", tag = "Two-Factor", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::PasskeyRename, responses((status = 200, body = super::schemas::PasskeyInfo), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn passkey_rename(State(state): State<AppState>, Doer(user, actor): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let row = own_passkey(&state, &user, id).await?;
+    own_passkey(&state, &user, id).await?;
     let name: String = body.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default().chars().take(MAX_NAME_CHARS).collect();
     if name.is_empty() {
         return Err(ApiError::field("name", "This field may not be blank."));
     }
-    if db::mfa::passkey_rename(&state.db, row.id, &name).await? {
-        note(&state, &actor, format!("renamed the passkey {} to {}", quoted(&row.name), quoted(&name))).await;
+    // 它這一刻叫什麼，在寫入裡讀：兩個分頁同時改名，後面那一行說的是前面改成的名字。
+    // What it is called at this moment is read inside the write: of two tabs renaming it at once, the second line starts from the name the first gave it.
+    let mut change = state.gateway.event_log().change().await?;
+    let was = db::mfa::passkey_by_id_on(change.conn(), id).await?.filter(|p| p.user_id == user.id).ok_or_else(ApiError::drf_not_found)?;
+    if db::mfa::passkey_rename(change.conn(), id, &name).await? {
+        note(&mut change, &actor, format!("renamed the passkey {} to {}", quoted(&was.name), quoted(&name))).await?;
     }
+    change.commit().await?;
     let row = own_passkey(&state, &user, id).await?;
     Ok(Json(passkey_json(&row, state.config.tz_offset_minutes)))
 }
 
 #[utoipa::path(delete, path = "/api/auth/passkeys/{id}", tag = "Two-Factor", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::ReauthRequest, responses((status = 204, description = "Removed"), (status = 403, description = "reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
 async fn passkey_delete(State(state): State<AppState>, Doer(user, actor): Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
-    let row = own_passkey(&state, &user, id).await?;
+    own_passkey(&state, &user, id).await?;
     // 只剩這把 passkey 能登入：先加別的方式。/ The last way in: add another one first.
     if !crate::ways_in::of(&state, &user).await?.after_removing_a_passkey() {
-        return Err(mfa_error(
-            StatusCode::BAD_REQUEST,
-            "last_sign_in_method",
-            "This passkey is your only way to sign in. Set a password or add another passkey first.",
-        ));
+        return Err(last_passkey());
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
-    let had_any = factors(&state, user.id).await?.any();
-    let removed = db::mfa::passkey_delete(&state.db, row.id).await?;
-    let (_, turned) = recovery_after_change(&state, user.id, had_any).await?;
-    if removed {
-        note(&state, &actor, format!("removed the passkey {}{turned}", quoted(&row.name))).await;
+    let mut change = state.gateway.event_log().change().await?;
+    // 輪到它寫的這一刻它還在不在、叫什麼：另一個分頁剛刪掉的話，這裡沒有事要做，也沒有那一行。
+    // Whether it is still there at the moment its turn to write has come, and what it is called: removed by another tab just now, there is nothing to do here and no line.
+    let Some(row) = db::mfa::passkey_by_id_on(change.conn(), id).await?.filter(|p| p.user_id == user.id) else { return Ok(StatusCode::NO_CONTENT) };
+    // 能不能刪也再問一次：兩個分頁同時各刪一把，後面那個看得到只剩這一把了。
+    // Whether it may go is asked once more as well: of two tabs that each remove one at once, the second sees that this is the only one left.
+    if !crate::ways_in::of(&state, &user).await?.after_removing_a_passkey() {
+        return Err(last_passkey());
     }
+    let had_any = db::mfa::has_factor_on(change.conn(), user.id).await?;
+    db::mfa::passkey_delete(change.conn(), row.id).await?;
+    let followed = recovery_after_change(&mut change, user.id, had_any).await?;
+    note(&mut change, &actor, format!("removed the passkey {}{}", quoted(&row.name), followed.turned)).await?;
+    change.commit().await?;
+    followed.committed(&state);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -588,6 +636,8 @@ async fn admin_reset(State(state): State<AppState>, Doer(me, actor): Doer, Path(
     // passkey 是這個人唯一的登入方式：清掉就再也進不來。臨時密碼會一起清掉第二因素，又留一個方式。
     // Their passkeys are their only way in: clearing them would lock them out. A temporary password clears the
     // factors too and leaves a way in.
+    // 能不能清，問的是輪到它寫的這一刻（這個人同一刻換掉密碼的話，看得到）。/ Whether they may go is asked at the moment its turn to write has come (a password the person removes in the same moment is seen).
+    let mut change = state.gateway.event_log().change().await?;
     if !crate::ways_in::of(&state, &target).await?.after_removing_passkeys() {
         return Err(mfa_error(
             StatusCode::BAD_REQUEST,
@@ -595,15 +645,18 @@ async fn admin_reset(State(state): State<AppState>, Doer(me, actor): Doer, Path(
             "Their passkeys are their only way to sign in. Set a temporary password instead: it removes two-step sign-in as well.",
         ));
     }
-    let removed = db::mfa::reset(&state.db, target.id).await?;
-    state.mfa.clear_failures(target.id);
+    let removed = db::mfa::reset_on(change.conn(), target.id).await?;
     if removed.any() {
-        tracing::warn!(by = %actor, user = %target.username, "[AUTH][2FA] Second factors reset by an administrator");
         let whose = if target.id == me.id { "their own".to_string() } else { format!("{}'s", target.username) };
         let app = removed.totp.then(|| "the authenticator app".to_string());
         let passkeys = (removed.passkeys > 0).then(|| plural(removed.passkeys, "passkey", "passkeys"));
         let what: Vec<String> = [app, passkeys].into_iter().flatten().collect();
-        state.gateway.event("mfa_reset", None, None, None, format!("{actor} reset {whose} two-step sign-in: {} removed", what.join(" and "))).await;
+        change.tell("mfa_reset", None, &format!("{actor} reset {whose} two-step sign-in: {} removed", what.join(" and "))).await?;
+    }
+    change.commit().await?;
+    state.mfa.clear_failures(target.id);
+    if removed.any() {
+        tracing::warn!(by = %actor, user = %target.username, "[AUTH][2FA] Second factors reset by an administrator");
     }
     Ok(StatusCode::NO_CONTENT)
 }

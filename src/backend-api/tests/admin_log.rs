@@ -320,35 +320,68 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     let from_corp = json!({"group_rules": [{"idp_group": "sre", "target": "group", "group_id": group_id}]});
     said(&app, &nat, Method::PATCH, &provider, from_corp).await;
     said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
-    // 一個用著的帳號、一個停用的、三個等核准的。/ An account in use, a disabled one, and three that wait for approval.
-    let kim_in = app.login("kim", "pw").await;
+    let other = said(&app, &nat, Method::POST, "/api/site/health/ack", json!({"check_id": known["check_id"], "fingerprint": known["fingerprint"], "note": "looked at"})).await.0;
+    assert!(other.status.is_success());
+    // 兩個用著的帳號、一個停用的、三個等核准的。/ Two accounts in use, a disabled one, and three that wait for approval.
+    let (ann, kim) = (app.login("ann", "pw").await, app.login("kim", "pw").await);
     app.create_user("eve", "pw").await;
-    let (kim, eve) = (format!("/api/user/users/{}", user_id(&app, "kim").await), format!("/api/user/users/{}", user_id(&app, "eve").await));
-    said(&app, &nat, Method::POST, &eve, json!({"is_active": false})).await;
+    let account = async |name: &str| format!("/api/user/users/{}", user_id(&app, name).await);
+    let (anns, kims, eves) = (account("ann").await, account("kim").await, account("eve").await);
+    said(&app, &nat, Method::POST, &eves, json!({"is_active": false})).await;
     let waiting = async |username: &str| {
         let new = db::users::NewUser { username, password_hash: "!", email: "", first_name: "", last_name: "" };
         db::registrations::create_account(&app.state.db, new, "password", None, "", None).await.unwrap().id
     };
     let (sue, max, zoe) = (waiting("sue").await, waiting("max").await, waiting("zoe").await);
-    let other = said(&app, &nat, Method::POST, "/api/site/health/ack", json!({"check_id": known["check_id"], "fingerprint": known["fingerprint"], "note": "looked at"})).await.0;
-    assert!(other.status.is_success());
-    // 寫不進去的是哪幾行：全部，或一次改動的好幾行裡的一行。/ Which lines can't be written: all of them, or one of the several a change leaves.
+    // 第二因素：ann 有驗證器和一把 passkey，kim 的驗證器設定到一半。/ Second factors: ann has the app and a passkey, kim's app is half set up.
+    let secret_of_ann = set_up_totp(&app, &ann).await;
+    said(&app, &ann, Method::POST, "/api/auth/mfa/totp/enable", json!({"code": code_now(&secret_of_ann)})).await;
+    let passkey = db::mfa::passkey_create(&mut *app.state.db.write.acquire().await.unwrap(), id(&anns), "laptop", "an-id", "{}").await.unwrap().id;
+    let secret_of_kim = set_up_totp(&app, &kim).await;
+
+    // 送出的那一刻才算碼：`Code` 是開啟驗證器要的那一組，`Proof` 是「再確認一次是本人」。/ The code is worked out when the request goes: `Code` is what turning the app on
+    // takes, `Proof` is confirming once more that it's them.
+    #[derive(Clone, Copy, PartialEq)]
+    enum With<'a> {
+        Nothing,
+        Code(&'a str),
+        Proof(&'a str),
+    }
+    use With::{Code, Nothing, Proof};
+    struct Asked<'a> {
+        by: &'a str,
+        /// 輪流寫不進去的是哪幾行。/ The lines that can't be written, one case after the other.
+        lost: &'a [&'a str],
+        method: Method,
+        path: String,
+        body: Value,
+        with: With<'a>,
+    }
+    // 全部，或一次改動的好幾行裡的一行。/ All of them, or one of the several a change leaves.
     let every: &[&str] = &["1"];
     let or_the_groups: &[&str] = &["1", "NEW.event = 'share_group'"];
     let or_the_new_name: &[&str] = &["1", "NEW.message LIKE '%renamed it to%'", "NEW.message LIKE '%added bob%'"];
     let or_the_rules: &[&str] = &["1", "NEW.message LIKE '%sign-in rule%'"];
-    let requests = [
+    let factors = [
+        (&kim, Method::POST, "/api/auth/mfa/totp/enable".to_string(), Code(&secret_of_kim)),
+        (&ann, Method::POST, "/api/auth/mfa/recovery-codes".to_string(), Proof(&secret_of_ann)),
+        (&ann, Method::PATCH, format!("/api/auth/passkeys/{passkey}"), Nothing),
+        (&ann, Method::DELETE, format!("/api/auth/passkeys/{passkey}"), Proof(&secret_of_ann)),
+        (&nat, Method::DELETE, format!("{anns}/mfa"), Nothing),
+        (&ann, Method::DELETE, "/api/auth/mfa/totp".to_string(), Proof(&secret_of_ann)),
+    ];
+    let site = [
         (every, Method::POST, "/api/access/groups".to_string(), json!({"name": "Dev", "members": [bob]})),
         (every, Method::PATCH, role.clone(), json!({"name": "Ops 2", "description": "on call", "members": [bob]})),
         (every, Method::POST, format!("{role}/members"), json!({"add": [bob]})),
         (every, Method::PUT, "/api/access/grants".to_string(), json!({"subject": "user", "id": bob, "feature": "files", "value": "deny"})),
         (or_the_groups, Method::POST, format!("/api/user/registrations/{sue}/approve"), json!({"roles": [role_id], "groups": [group_id], "is_superuser": true})),
         (every, Method::POST, format!("/api/user/registrations/{zoe}/decline"), json!({"reason": "nobody knows zoe"})),
-        (or_the_groups, Method::POST, "/api/user/users".to_string(), json!({"username": "ann", "roles": [role_id], "groups": [group_id]})),
+        (or_the_groups, Method::POST, "/api/user/users".to_string(), json!({"username": "amy", "roles": [role_id], "groups": [group_id]})),
         (every, Method::POST, "/api/user/users".to_string(), json!({"username": "joe", "sign_in": "temporary", "password": "Temp-4821-pass", "is_superuser": true})),
         (every, Method::POST, format!("/api/user/users/{max}"), json!({"is_active": true})),
-        (every, Method::POST, eve, json!({"is_active": true})),
-        (every, Method::POST, kim.clone(), json!({"is_superuser": true})),
+        (every, Method::POST, eves, json!({"is_active": true})),
+        (every, Method::POST, kims.clone(), json!({"is_superuser": true})),
         (every, Method::DELETE, role, json!({})),
         (every, Method::POST, "/api/access/share-groups".to_string(), json!({"name": "Night", "members": [bob]})),
         (every, Method::PATCH, group.clone(), json!({"description": "on call"})),
@@ -365,28 +398,56 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         (every, Method::POST, "/api/site/health/ack".to_string(), known),
         (every, Method::DELETE, "/api/site/health/ack/secret_key".to_string(), json!({})),
         (every, Method::DELETE, provider, json!({})),
-        (every, Method::POST, kim, json!({"is_active": false})),
+        (every, Method::POST, kims, json!({"is_active": false})),
     ];
+    let factors = factors.into_iter().map(|(by, method, path, with)| Asked { by, lost: every, method, path, body: json!({"name": "desk"}), with });
+    let site = site.into_iter().map(|(lost, method, path, body)| Asked { by: &nat, lost, method, path, body, with: Nothing });
+    let requests: Vec<Asked> = factors.chain(site).collect();
+
+    // 證明是本人會記下用掉的那一格時間，跟這個改動成不成無關：送之前、比之前都先清掉。/ Proving it's them notes the time step that was used, whether or not the change is made: cleared
+    // before a request goes, and before comparing.
+    let forget_the_code = async || {
+        sqlx::query("UPDATE telepy_user_mfa SET totp_last_step = NULL").execute(&app.state.db.write).await.unwrap();
+    };
+    let send = async |asked: &Asked| {
+        forget_the_code().await;
+        let mut body = asked.body.clone();
+        match asked.with {
+            Nothing => {}
+            Code(secret) => body["code"] = json!(code_now(secret)),
+            Proof(secret) => body["reauth"] = json!({"method": "totp", "code": code_now(secret)}),
+        }
+        app.request(asked.method.clone(), &asked.path, Some(asked.by), Some(body)).await
+    };
     let mut wrong = Vec::new();
-    for (refused, method, path, body) in &requests {
-        for line in *refused {
-            let trigger = format!("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event WHEN {line} BEGIN SELECT RAISE(ABORT, 'no room'); END");
+    forget_the_code().await;
+    let mut was = everything(&app).await;
+    for asked in &requests {
+        for lost in asked.lost {
+            let trigger = format!("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event WHEN {lost} BEGIN SELECT RAISE(ABORT, 'no room'); END");
             sqlx::query(&trigger).execute(&app.state.db.write).await.unwrap();
-            let before = everything(&app).await;
-            let r = app.request(method.clone(), path, Some(&nat), Some(body.clone())).await;
-            let changed = different(&before, &everything(&app).await);
-            let signed_in = app.get("/api/user/settings", Some(&kim_in)).await.status;
-            if !r.status.is_server_error() || !changed.is_empty() || signed_in != StatusCode::OK {
-                wrong.push(format!("{method} {path} {body}, no line where {line}: {} {}, kim is {signed_in}, changed: {changed:#?}", r.status, r.text));
+            let r = send(asked).await;
+            // 證明過是本人，用掉的那一組碼就是用掉了，改動沒成也一樣：不能拿同一組再試一次。
+            // Once it was proven to be them, the code that was used is used, also when the change wasn't made: the same one can't be tried again.
+            let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_user_mfa WHERE totp_last_step IS NOT NULL").fetch_one(&app.state.db.read).await.unwrap();
+            forget_the_code().await;
+            let is = everything(&app).await;
+            let changed = different(&was, &is);
+            let signed_in = app.get("/api/user/settings", Some(&kim)).await.status;
+            // 失敗要是因為那一行寫不進去，不是別的。/ It has to fail because the line can't be written, and for no other reason.
+            let for_the_line = r.status == StatusCode::INTERNAL_SERVER_ERROR && r.text.contains("no room");
+            if !for_the_line || !changed.is_empty() || signed_in != StatusCode::OK || used != i64::from(matches!(asked.with, Proof(_))) {
+                wrong.push(format!("{} {}, no line where {lost}: {} {}, codes used: {used}, kim is {signed_in}, changed: {changed:#?}", asked.method, asked.path, r.status, r.text));
             }
+            was = is;
             sqlx::query("DROP TRIGGER no_lines").execute(&app.state.db.write).await.unwrap();
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // 日誌又寫得進去了，同樣的請求每一個都成：剛才擋下來的就是那一行。/ The log takes lines again, and each of the same requests goes through: it was the line that stopped it.
-    for (_, method, path, body) in requests {
-        let r = app.request(method.clone(), &path, Some(&nat), Some(body.clone())).await;
-        assert!(r.status.is_success(), "{method} {path} {body}: {} {}", r.status, r.text);
+    for asked in &requests {
+        let r = send(asked).await;
+        assert!(r.status.is_success(), "{} {}: {} {}", asked.method, asked.path, r.status, r.text);
     }
 }
 
