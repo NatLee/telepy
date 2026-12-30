@@ -80,6 +80,9 @@ jobs:
           want=$(sed -n 's/^pub const SHA256: &str = "\([0-9a-f]\{64\}\)";.*$/\1/p' src/cli/src/wintun.rs)
           got=$(sha256sum < dist/wintun.dll | cut -d' ' -f1)
           [ -n "$want" ] && [ "$got" = "$want" ] || { echo "::error::wintun.dll is $got but src/cli/src/wintun.rs expects '$want'"; exit 1; }
+          # 剛裝好的 Windows 沒有 Visual C++ 的執行期：執行檔不能要它（.cargo/config.toml）。/ A freshly installed Windows has no
+          # Visual C++ runtime: the executables must not need it (.cargo/config.toml).
+          python scripts/windows-lab/imports.py dist/telepy.exe dist/telepy-carrier.exe
       - uses: actions/upload-artifact@v4
         with:
           name: telepy-windows
@@ -191,6 +194,105 @@ jobs:
         run: cargo build --locked --manifest-path src/cli/Cargo.toml --bin telepy
       - name: Five kinds of computer
         run: bash scripts/vpn-lab/v6.sh src/cli/target/debug/telepy
+
+  # 一台沒有人裝過任何東西的 Windows（dockur/windows 在這台 Linux runner 的 KVM 裡裝一台 Windows 11）：telepy.exe 與
+  # telepy-carrier.exe 跑得起來，`telepy vpn` 把 IPv6 收進來，然後把 IPv6 整個關掉、重開機，VPN 照樣起來
+  # （scripts/windows-lab/clean/）。GitHub 的 Windows runner 裝了 Visual Studio，也不能重開機，這兩件事在那裡都看不到。
+  # A Windows nobody installed anything on (dockur/windows installs a Windows 11 in this Linux runner's KVM): telepy.exe and
+  # telepy-carrier.exe start, `telepy vpn` takes IPv6 in, then IPv6 is turned off for the whole computer, Windows restarts and
+  # the VPN still comes up. GitHub's Windows runners have Visual Studio and can't restart, so neither shows there.
+  clean:
+    name: A Windows nobody installed anything on
+    needs: [cli]
+    if: ${{ inputs.vpn }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: telepy-windows
+          path: oem/bin
+      - name: What goes into it
+        run: |
+          mkdir -p shared
+          # 腳本用的 Python（可攜版，不必安裝）。/ The scripts' Python (the embeddable one: nothing to install).
+          curl -fsSL --retry 3 -o oem/python.zip https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip
+          echo "8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb  oem/python.zip" | sha256sum -c -
+          # 腳本有語法錯誤的話，Windows 裡什麼都不會跑，也什麼都不會說：先在這裡讀一遍，不要等四十分鐘才知道。
+          # With a syntax error in the script nothing runs inside Windows, and nothing says so: read here first, not found out forty minutes later.
+          pwsh -NoProfile -Command '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/windows-lab/clean/phase.ps1", [ref]$null, [ref]$e); $e | ForEach-Object { "::error::phase.ps1 line $($_.Extent.StartLineNumber): $($_.Message)" }; if ($e) { exit 1 }'
+          cp scripts/windows-lab/vpnv6.py scripts/windows-lab/clean/install.bat scripts/windows-lab/clean/phase.ps1 oem/
+          chmod -R a+rwX oem shared
+          ls -l /dev/kvm
+          # 映像檔要的空間：runner 上用不到的工具先清掉。/ Room for the disk image: tools this job never uses go first.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Windows 11 installed, the first part, a restart with IPv6 off, the second part
+        run: |
+          mkdir -p win
+          docker run -d --name windows -e VERSION=11e -e RAM_SIZE=8G -e CPU_CORES=4 -e DISK_SIZE=40G \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN --stop-timeout 120 \
+            -v "$PWD/win:/storage" -v "$PWD/oem:/oem" -v "$PWD/shared:/shared" dockurr/windows
+          seen=0
+          after=0
+          # 最多 80 分鐘（量到的是 35）。/ 80 minutes at most (35 measured).
+          for i in $(seq 1 480); do
+            sleep 10
+            if [ -f shared/progress.log ]; then n=$(wc -l < shared/progress.log); if [ "$n" -gt "$seen" ]; then tail -n +$((seen + 1)) shared/progress.log; seen=$n; fi; fi
+            if [ -f shared/result ]; then break; fi
+            if [ ! -f shared/progress.log ] && [ "$i" -gt 240 ]; then echo "nothing heard from Windows after 40 minutes"; break; fi
+            # 第二段量到的是 4 分鐘。/ Part two took 4 minutes when measured.
+            if [ -f shared/part1 ]; then after=$((after + 1)); fi
+            if [ "$after" -gt 120 ]; then echo "no end 20 minutes after Windows was told to restart"; break; fi
+            if [ $((i % 30)) = 0 ]; then echo "--- $((i / 6)) min"; docker logs --tail 2 windows 2>&1 | cut -c1-200 || true; fi
+            if ! docker inspect -f '{{.State.Running}}' windows 2>/dev/null | grep -q true; then echo "the container ended"; break; fi
+          done
+          docker logs windows > shared/docker.log 2>&1 || true
+          # 沒做完的話，先留一張它螢幕上的畫面（QEMU 的 monitor），再關機。/ Not at its end: what is on its screen is kept first (QEMU's monitor), then it is shut down.
+          if [ ! -f shared/result ]; then docker exec windows sh -c "echo 'screendump /shared/screen.ppm' | nc -q 1 -w 3 -U /run/shm/monitor.sock || echo 'screendump /shared/screen.ppm' | nc -q 1 -w 3 localhost 7100" > /dev/null 2>&1 || true; fi
+          docker stop -t 120 windows || true
+      - name: What it found
+        if: always()
+        run: |
+          # 沒有檔案的話迴圈就不跑，不會把 * 當成檔名去讀。/ With no file a loop does not run: a * is never read as a file's name.
+          shopt -s nullglob
+          if [ ! -f shared/result ]; then
+            # Windows 沒把話送出來：直接讀它的磁碟，看它自己記到哪裡。/ Windows did not get its word out: its disk is read for how far its own notes go.
+            loop=$(sudo losetup -fP --show win/data.img 2>/dev/null || true)
+            if [ -n "$loop" ]; then
+              sudo mkdir -p /mnt/w
+              for part in "${loop}p3" "${loop}p4" "${loop}p2"; do
+                sudo mount -t ntfs3 -o ro "$part" /mnt/w 2>/dev/null || sudo ntfs-3g -o ro "$part" /mnt/w 2>/dev/null || continue
+                if [ -d /mnt/w/OEM ]; then
+                  mkdir -p shared/disk
+                  sudo cp -r /mnt/w/OEM/out/. shared/disk/ 2>/dev/null || true
+                  sudo cp /mnt/w/OEM/task.log shared/disk/task.txt 2>/dev/null || true
+                  sudo chmod -R a+rX shared/disk
+                  sudo umount /mnt/w
+                  break
+                fi
+                sudo umount /mnt/w
+              done
+              sudo losetup -d "$loop" || true
+            fi
+            if [ -d shared/disk ]; then for f in shared/disk/*; do echo "=================== $f (read from the disk)"; cat "$f"; echo; done; else echo "its disk could not be read either"; fi
+          fi
+          for f in shared/*.log; do case $f in */docker.log|*/progress.log) ;; *) echo "=================== $f"; cat "$f"; echo ;; esac; done
+          if [ ! -f shared/result ]; then echo "::error::Windows never got to the end"; tail -30 shared/docker.log | cut -c1-300; exit 1; fi
+          result=$(tr -d '\r' < shared/result)
+          if [ "$result" != "ok" ]; then echo "::error::$result"; exit 1; fi
+          echo "all as it should be"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clean-windows-logs
+          path: |
+            shared/*.log
+            shared/*.txt
+            shared/*.ppm
+            shared/result
+            shared/disk/
+          retention-days: 5
 
   # 網頁給 Windows 使用者的 PowerShell 指令，前端自己的測試照跑，只是換成大家貼指令的那一個：Windows 內建的 5.1（平常在開發機
   # 上用的是 PowerShell 7）。什麼都不必先編，兩分鐘就有答案。/ The page's PowerShell commands: the frontend's own tests, run with
