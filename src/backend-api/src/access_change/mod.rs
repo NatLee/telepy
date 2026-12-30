@@ -29,6 +29,7 @@ mod permit;
 mod rules;
 #[cfg(test)]
 pub(crate) mod samples;
+mod steps;
 mod timeline;
 mod told;
 pub mod words;
@@ -265,11 +266,12 @@ fn turned(stored: &World, changes: &[Change]) -> Result<(World, World), Unfit> {
     Ok((now, after))
 }
 
-/// 這樣改的話誰會多了、少了哪些通道；什麼都不寫。/ Who a change would give or take which tunnels. Writes nothing.
-pub async fn preview(state: &AppState, change: Change) -> ApiResult<Value> {
+/// 這樣改的話誰會多了、少了哪些通道；什麼都不寫。`me` = 問的人；None = 維護群組的網站管理員，每一刻都說（[`steps::Reader`]）。
+/// Who a change would give or take which tunnels. Writes nothing. `me` = who asks; None = a site administrator who keeps the groups, told every moment ([`steps::Reader`]).
+pub async fn preview(state: &AppState, change: Change, me: Option<i64>) -> ApiResult<Value> {
     let changes = [change];
     let (now, then) = what_if(state, &Scope::of(&changes), &changes).await?;
-    Ok(answers::preview(&now, &then))
+    Ok(answers::preview(&now, &then, me))
 }
 
 /// 這個範圍裡現在算數的群組分享（暫停的不在裡面）。/ The group shares in this scope that count now (paused ones are not among them).

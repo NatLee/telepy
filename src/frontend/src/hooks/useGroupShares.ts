@@ -112,8 +112,11 @@ export function useGroupShares(tunnelId: number | null, isOpen: boolean, onChang
                 always: true,
                 request: () => ({ path: `${base}/${id}` }),
                 question: (look) => {
-                    const { gone, rest } = whoLoses(look);
-                    return { title: t("share.group.removeTitle", { name }), message: leaving(gone), confirmText: t("share.group.remove"), named: rest };
+                    const { gone, nobody, rest } = whoLoses(look);
+                    // 有人會進不來，但不是這個群組裡馬上的：「沒有人會失去存取」就不對了，是誰、什麼時候，下面的清單會說。
+                    // Somebody is locked out, though not one of its people at once: "nobody loses access" would be wrong, and who and when is in the list below.
+                    const message = gone > 0 || nobody ? leaving(gone) : look.others.length > 0 ? t("share.also.why") : "";
+                    return { title: t("share.group.removeTitle", { name }), message, confirmText: t("share.group.remove"), named: rest };
                 },
             },
             t("share.group.removed"),

@@ -18,7 +18,7 @@ import { ShareModalEditTargetUsersModal } from "@/components/tunnels/ShareModalE
 import { ShareModalGroups } from "@/components/tunnels/ShareModalGroups";
 import { AccessRequestsPanel } from "@/components/tunnels/AccessRequests";
 import { TunnelModalProps } from "@/types/tunnel";
-import type { Fallback } from "@/lib/fallback";
+import type { GoesBack } from "@/lib/alsoReached";
 import type { ShareQuestion } from "@/lib/shareChange";
 import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
@@ -75,18 +75,17 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     const tab: ShareTab = picked === "add" && !canAdd ? start : picked;
     // 對方還在被分享的群組裡：取消之後不是進不來，是改照群組的，所以問的是這件事。/ Still in a group it is shared with: they go by
     // the group instead of losing it, so that is what is asked.
-    const askToStop = (row: UnshareRow) => (fallback: Fallback | null): ShareQuestion => {
-        const { username } = row;
-        if (!fallback) return { title: t("share.unshareTitle"), message: t("share.unshareMessage", { username }), confirmText: t("share.unshare"), named: [] };
+    const askToStop = ({ username }: UnshareRow) => (back: GoesBack | null): ShareQuestion => {
+        if (!back) return { title: t("share.unshareTitle"), message: t("share.unshareMessage", { username }), confirmText: t("share.unshare"), named: [] };
         const toGroups = () => {
             cancel();
             setTab("groups");
         };
         return {
             title: t("share.backToGroup.title", { username }),
-            message: t("share.backToGroup.message", { username, group: fallback.group }),
+            message: t("share.backToGroup.message", { username, group: back.then.group }),
             confirmText: t("share.backToGroup.confirm"),
-            body: <BackToGroup username={username} held={row.held} expiresAt={row.expiresAt} fallback={fallback} onGroups={toGroups} />,
+            body: <BackToGroup username={username} back={back} onGroups={toGroups} />,
         };
     };
     // 正在改誰的帳號：選得到的（分享被關掉的人只有對方現在有的），和其中勾著的。/ Whose accounts are being changed: those to choose from (for somebody whose sharing is turned off, what they have now), and the ticked ones of them.

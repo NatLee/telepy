@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use super::world::{Account, Group, Person, Raise, Row, Share, Tunnel, World};
 use crate::permissions::Permission::{self, Admin, Edit, View};
 
@@ -34,6 +36,16 @@ pub(crate) const NOW: &str = "2026-12-24 10:00:00.000000";
 pub(crate) const NOON: &str = "2026-12-24 12:00:00.000000";
 pub(crate) const EVENING: &str = "2026-12-24 18:40:00.000000";
 pub(crate) const NEXT_WEEK: &str = "2026-12-31 15:59:00.000000";
+
+/// 回答裡「有什麼」的那一格寫成一小段，好讀也好比。/ What an answer says is held, in a few words: to read and to compare.
+pub(crate) fn held_in_short(v: &Value) -> String {
+    let Some(level) = v["permission_type"].as_str() else { return "nothing".to_string() };
+    let accounts = v["accounts"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+    let accounts = if v["every_account"] == true { "every account" } else if accounts.is_empty() { "no account" } else { &accounts };
+    let end = v["expires_at"].as_str().map(|at| format!(" until {}", &at[..10])).unwrap_or_default();
+    let through = v["group"].as_str().map(|g| format!(" ({g})")).unwrap_or_default();
+    format!("{level}, {accounts}{end}{through}")
+}
 
 /// `nas`、所有的人和帳號，還沒分享給任何人。/ `nas` with everyone and every account, shared with nobody.
 pub(crate) fn nas() -> World {

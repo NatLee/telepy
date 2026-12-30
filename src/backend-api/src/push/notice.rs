@@ -10,6 +10,7 @@
 use serde_json::{json, Value};
 
 use crate::notify_prefs::{channels, Channel};
+use crate::util::clip;
 use crate::webhooks::text::{sentence, Lang};
 use crate::webhooks::{Kind, TunnelRef};
 
@@ -60,6 +61,10 @@ pub fn pushed(kind: Kind) -> bool {
 pub fn pref_kind(kind: Kind) -> Kind {
     if kind == Kind::TunnelRecovered { Kind::TunnelDegraded } else { kind }
 }
+
+/// 內文最多幾個字。通知的框只放得下幾行，而推播只有一筆記錄大（[`super::crypto::PLAINTEXT_MAX`]），裝不下就整則送不出去。
+/// How many characters of text a push takes. A notification shows a few lines, and a push has room for one record ([`super::crypto::PLAINTEXT_MAX`]): what doesn't fit isn't sent at all.
+const BODY_MAX: usize = 900;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
@@ -114,7 +119,7 @@ pub fn notice(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, data: &Value, 
         Kind::TunnelOffline | Kind::TunnelOnline | Kind::TunnelDegraded | Kind::TunnelRecovered => format!("tunnel-{tid}"),
         other => other.name().to_string(),
     };
-    let body = if kind == Kind::CommandApprovalRequested && !details { hidden_command(lang, tunnel, data) } else { sentence(kind, lang, tunnel, data) };
+    let body = if kind == Kind::CommandApprovalRequested && !details { hidden_command(lang, tunnel, data) } else { clip(&sentence(kind, lang, tunnel, data), BODY_MAX) };
     let urgent = matches!(kind, Kind::CommandApprovalRequested | Kind::AccountSignInNewDevice | Kind::DeviceClaimAttempt | Kind::TunnelHostKeyChanged);
     Some(Notice {
         title: app_name.to_string(),
@@ -245,5 +250,18 @@ mod tests {
         assert_eq!(n.path, "/tunnels", "a protocol-relative link is not followed");
         assert!(n.payload().len() <= crate::push::crypto::PLAINTEXT_MAX, "the webhook sentence clips long commands");
         assert_eq!(Notice { tag: "command-12 é!".into(), ..n }.topic(), "command-12");
+        // 一次改動說得出好幾個人、好幾段，每一段都有一長串帳號：推播只有一筆記錄大，說到那裡為止。
+        // A change can tell of several people and several stretches, each with a long row of accounts: a push has room for one record, and is told up to there.
+        let accounts: Vec<String> = (0..60).map(|i| format!("運維帳號-{i:03}")).collect();
+        let stretch = json!({ "group": "ops", "permission": "view", "every_account": false, "accounts": accounts, "expires_at": "2026-12-31T15:59:00Z", "from": "2026-12-24T18:40:00Z" });
+        let mut entry = stretch.clone();
+        entry["tunnel"] = json!("nas");
+        entry["user"] = json!("bob");
+        entry["then"] = json!([stretch, stretch]);
+        let d = json!({ "via": { "kind": "token", "name": "ci" }, "changes": [entry, entry, entry], "others": 4 });
+        for lang in Lang::ALL {
+            let n = notice(Kind::ShareByCredential, *lang, None, &d, None, true, "Telepy").unwrap();
+            assert!(n.payload().len() <= crate::push::crypto::PLAINTEXT_MAX && n.body.contains("bob") && n.body.ends_with('…'), "{lang:?}: {} bytes", n.payload().len());
+        }
     }
 }

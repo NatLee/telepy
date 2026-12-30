@@ -10,6 +10,10 @@ use super::until;
 use super::*;
 use crate::cli_def::Permission;
 
+/// 能做什麼：權限，和可以用的帳號（「管理」是每一個，不列）；到什麼時候、經由誰，都不在裡面。
+/// What can be done: the permission, and the accounts (ADMIN is every one, so none is listed). Neither until when nor through whom.
+pub(super) type Rights = (Permission, BTreeSet<String>);
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Access {
     pub permission: Permission,
@@ -122,10 +126,8 @@ impl Access {
     /// 暫時提高的權限什麼時候回到原本的，和那之後有什麼（那時候已經到期的帳號不在裡面）；整份在那之前就結束的話沒有這回事。
     /// When a permission raised for a while goes back, and what they have from then on (without the accounts that have ended by then); None when the whole of it ends before that.
     pub fn goes_back(&self) -> Option<(&str, Access)> {
-        let (until, after) = self.raised.as_ref()?;
-        let end = Some(until.clone());
-        let accounts = || self.accounts.iter().filter(|(_, ends)| later(ends, &end)).cloned().collect();
-        later(&self.until, &end).then(|| (until.as_str(), Access { permission: *after, raised: None, accounts: accounts(), until: self.until.clone() }))
+        let (until, _) = self.raised.as_ref()?;
+        Some((until.as_str(), self.left_at(table::parse_iso(until)?)?))
     }
 
     /// 當「管理」到哪一刻（None = 一直都是）；不是「管理」就沒有這回事。/ Until which moment they are an ADMIN (None = for good); nothing for somebody who isn't one.
@@ -140,16 +142,34 @@ impl Access {
         self.until.iter().chain(self.raised.as_ref().map(|(until, _)| until)).chain(accounts).filter_map(|at| table::parse_iso(at))
     }
 
-    /// 那一刻起有什麼：權限，和可以用的帳號（「管理」是每一個，不列）；已經結束了就什麼都沒有。
-    /// What there is from that moment on: the permission, and the accounts (ADMIN is every one, so none is listed); nothing once it has ended.
-    fn at(&self, moment: i64) -> Option<(Permission, BTreeSet<&str>)> {
+    /// 那一刻起還有什麼：到期的帳號不在裡面，提高的權限回到原本的；整份已經結束了就什麼都沒有。
+    /// What is left from that moment on: without the accounts that have ended, and a raised permission back to what it was; nothing once all of it has ended.
+    pub fn left_at(&self, moment: i64) -> Option<Access> {
         let over = |iso: &String| table::parse_iso(iso).is_some_and(|end| end <= moment);
         if self.until.as_ref().is_some_and(over) {
             return None;
         }
-        let permission = self.raised.as_ref().filter(|(until, _)| over(until)).map_or(self.permission, |(_, after)| *after);
-        let accounts = self.accounts.iter().filter(|(_, until)| permission != Permission::Admin && !until.as_ref().is_some_and(over));
-        Some((permission, accounts.map(|(name, _)| name.as_str()).collect()))
+        let (permission, raised) = match &self.raised {
+            Some((until, after)) if over(until) => (*after, None),
+            raised => (self.permission, raised.clone()),
+        };
+        let accounts = self.accounts.iter().filter(|(_, until)| !until.as_ref().is_some_and(over)).cloned().collect();
+        Some(Access { permission, accounts, until: self.until.clone(), raised })
+    }
+
+    pub fn rights(&self) -> Rights {
+        let every = self.permission == Permission::Admin;
+        (self.permission, self.accounts.iter().filter(|_| !every).map(|(name, _)| name.clone()).collect())
+    }
+
+    /// 那一刻起能做什麼。/ What can be done from that moment on.
+    pub fn at(&self, moment: i64) -> Option<Rights> {
+        self.left_at(moment).map(|left| left.rights())
+    }
+
+    /// 同樣的權限和帳號，不說哪一樣到什麼時候。/ The same permission and accounts, without saying until when any of it lasts.
+    pub fn bare(self) -> Access {
+        Access { accounts: self.accounts.into_iter().map(|(name, _)| (name, None)).collect(), until: None, raised: None, ..self }
     }
 
     /// 跟那一份一樣：一樣的權限（一陣子的也要一樣）、帳號（不管先後）和期限。/ The same as that one: the permission (one for a while included), the accounts in any order, and the ends.
@@ -178,7 +198,7 @@ impl Access {
     /// Whether that is stopped is the server's to say; here it only gives a word ahead.
     pub fn exceeds(&self, now: &Access, after: Option<&(Access, Option<i64>)>) -> bool {
         let group = |moment: i64| after.filter(|(_, from)| from.is_none_or(|from| from <= moment)).and_then(|(gives, _)| gives.at(moment));
-        let at = |own: &Access, moment: i64| own.at(moment).map(owned).or_else(|| group(moment).map(owned));
+        let at = |own: &Access, moment: i64| own.at(moment).or_else(|| group(moment));
         let more = |moment: i64| match (at(self, moment), at(now, moment)) {
             // 沒有比「管理」更多的。/ Nothing is more than ADMIN.
             (None, _) | (Some(_), Some((Permission::Admin, _))) => false,
@@ -188,10 +208,6 @@ impl Access {
         let theirs = after.into_iter().flat_map(|(gives, from)| gives.ends().chain(*from));
         std::iter::once(i64::MIN).chain(self.ends()).chain(now.ends()).chain(theirs).any(more)
     }
-}
-
-fn owned((permission, names): (Permission, BTreeSet<&str>)) -> (Permission, BTreeSet<String>) {
-    (permission, names.into_iter().map(str::to_string).collect())
 }
 
 fn for_a_while(now: &str, until: &str, after: &str) -> String {

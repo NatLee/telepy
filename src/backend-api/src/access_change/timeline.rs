@@ -168,6 +168,12 @@ impl Timeline {
         self.later.iter().map(|(at, _)| at.as_str()).find(|at| *at > moment)
     }
 
+    /// 這些（權限和登入帳號）到什麼時候為止全都還有；None = 一直都有。/ Until when all of this (a level and login accounts) is held; None = for good.
+    pub fn held_until(&self, level: Option<Permission>, accounts: impl IntoIterator<Item = String>) -> Option<&str> {
+        let all = Access { level, accounts: Accounts::Named(accounts.into_iter().collect()) };
+        self.later.iter().find(|(_, has)| all.more_than(has)).map(|(at, _)| at.as_str())
+    }
+
     /// 第一個有東西的時刻；None = 從頭到尾什麼都沒有。/ The first moment there is anything at all; None = never.
     pub fn held_from<'a>(&'a self, now: &'a str) -> Option<&'a str> {
         [now].into_iter().chain(self.later.iter().map(|(at, _)| at.as_str())).find(|m| !self.at(m).is_none())
@@ -219,6 +225,24 @@ mod tests {
         ];
         for (what, before, after, more) in cases {
             assert_eq!(after.more_than(&before), more, "{what}");
+        }
+    }
+
+    #[test]
+    fn what_was_given_is_held_until_any_of_it_is_gone() {
+        let none = Access::none;
+        let root_for_now = || tl(e(&["root"]), &[("12:00", v(&["root"])), ("18:00", none())]);
+        for (what, has, level, accounts, until) in [
+            ("for good", tl(v(&["pi", "root"]), &[]), None, vec!["root"], None),
+            ("the whole share ends", tl(v(&["root"]), &[("12:00", none())]), None, vec!["root"], Some("12:00")),
+            ("the level goes first", root_for_now(), Some(Permission::Edit), vec!["root"], Some("12:00")),
+            ("only the account was asked for", root_for_now(), None, vec!["root"], Some("18:00")),
+            ("gone for a while", tl(v(&["root"]), &[("12:00", v(&[])), ("13:00", v(&["root"]))]), None, vec!["root"], Some("12:00")),
+            ("one of two", tl(v(&["pi", "root"]), &[("12:00", v(&["pi"]))]), None, vec!["pi", "root"], Some("12:00")),
+            ("ADMIN has every account", tl(admin(), &[("18:00", v(&["root"]))]), None, vec!["root"], None),
+            ("nothing that is still there", tl(v(&[]), &[("12:00", none())]), None, vec![], None),
+        ] {
+            assert_eq!(has.held_until(level, accounts.into_iter().map(String::from)), until, "{what}");
         }
     }
 

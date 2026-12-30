@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alsoReached, goesBackTo, parseLook, whoLoses, whoText, withQuery, worthAsking, type Look, type ReachedLine } from "./alsoReached.ts";
-import { accessText, momentText, type Move } from "./fallback.ts";
+import { readFileSync } from "node:fs";
+import { alsoReached, goesBackTo, handsOver, onlyGives, parseLook, whoLoses, whoText, withQuery, worthAsking, type Look, type ReachedLine } from "./alsoReached.ts";
+import { accessText, parseHeld } from "./fallback.ts";
+import type { Lasts, Move } from "./moments.ts";
 import { en, type TranslationKey } from "../locales/en.ts";
 import { ja } from "../locales/ja.ts";
 import { zhTW } from "../locales/zh-TW.ts";
 
 const ME = 8;
+const [NOON, EVENING] = ["2099-12-31T04:00:00Z", "2099-12-31T10:40:00Z"];
 const words = (all: Record<TranslationKey, string>) => (key: TranslationKey, vars?: Record<string, string | number>) =>
     Object.entries(vars ?? {}).reduce<string>((s, [k, v]) => s.split(`{${k}}`).join(String(v)), all[key]);
 
@@ -18,30 +21,31 @@ const held = (permission_type: string, accounts: string[] = [], group: string | 
     accounts,
     expires_at: null,
     group,
-    group_id: group ? 7 : null,
+    group_id: group ? ["night", "ops", "day", "leads"].indexOf(group) + 6 : null,
     personal: group !== null,
     owner: group ? "dave" : null,
 });
-const entry = (id: number, username: string, before: Raw | null, after: Raw | null, more: Raw = {}): Raw => ({
+/** 其中一刻：從什麼時候起、不改的話有什麼、改了有什麼、是不是比較多。/ One moment: since when, what is held without the change, what with it, and whether that is more. */
+type At = [from: string | null, before: Raw | null, after: Raw | null, more?: boolean];
+const entry = (id: number, username: string, steps: At[], more: Raw = {}): Raw => ({
     tunnel: { id: 1, name: "nas" },
     person: { id, username, email: `${username}@example.com` },
     group: null,
     named: false,
-    more: false,
-    before,
-    after,
-    later: null,
+    steps: steps.map(([from, before, after, more = false]) => ({ from, before, after, more })),
     ...more,
 });
 const answer = (changes: Raw[], more: Raw = {}): Raw => ({ dry_run: true, seen: "4f1c", changes, tokens: [], refused: null, ...more });
 const looked = (changes: Raw[], more: Raw = {}): Look => parseLook(answer(changes, more), ME)!;
 
-const dave = (after: Raw | null = held("edit", ["pi"])) => entry(5, "dave", held("admin"), after, { named: true });
-const inNight = (id: number, username: string) => entry(id, username, held("view", ["pi"], "night"), null);
+const dave = (after: Raw | null = held("edit", ["pi"])) => entry(5, "dave", [[null, held("admin"), after]], { named: true });
+const inNight = (id: number, username: string) => entry(id, username, [[null, held("view", ["pi"], "night"), null]]);
 
+const clock = (iso: string) => iso.slice(11, 16);
+const access = (h: Parameters<typeof accessText>[0]) => accessText(h, words(en));
 /** 一行寫成一句，好比。/ One line as one sentence, to compare. */
-const moved = (m: Move) => `${accessText(m.before, words(en))} → ${accessText(m.after, words(en))}${m.from ? ` from ${momentText(m.from, "en")}` : ""}`;
-const brief = (l: ReachedLine) => `${whoText(l, words(en))}${l.people.length > 1 ? ` (${l.people.join(" ")})` : ""}: ${moved(l)}`;
+const moved = (m: Move) => `${access(m.before)} → ${access(m.after)}${m.from ? ` from ${clock(m.from)}` : ""}${m.until ? ` until ${clock(m.until)}` : ""}`;
+const brief = (l: ReachedLine) => `${whoText(l, words(en))}${l.people.length > 1 ? ` (${l.people.join(" ")})` : ""}: ${l.moves.map(moved).join("; ")}`;
 
 test("nobody else is reached: there is nothing to show but what was asked for", () => {
     const { you, named, others } = looked([dave()]);
@@ -50,7 +54,14 @@ test("nobody else is reached: there is nothing to show but what was asked for", 
 });
 
 test("the caller is told apart from the others, and those who change alike through one group are one line", () => {
-    const { you, named, others } = looked([dave(), inNight(6, "erin"), entry(ME, "me", held("admin", [], "night"), null), inNight(9, "heidi"), entry(10, "ivan", held("view", [], "night"), null), entry(11, "judy", held("view", ["pi"], "day"), null)]);
+    const { you, named, others } = looked([
+        dave(),
+        inNight(6, "erin"),
+        entry(ME, "me", [[null, held("admin", [], "night"), null]]),
+        inNight(9, "heidi"),
+        entry(10, "ivan", [[null, held("view", [], "night"), null]]),
+        entry(11, "judy", [[null, held("view", ["pi"], "day"), null]]),
+    ]);
     assert.deepEqual(you.map(moved), ["Admin, every account → no access"]);
     assert.equal(named.length, 1);
     assert.deepEqual(others.map(brief), [
@@ -61,54 +72,73 @@ test("the caller is told apart from the others, and those who change alike throu
 });
 
 test("the caller is told even as one of a group the change is about: nobody can pick themselves here", () => {
-    const lowered = { named: true };
-    const { you, named } = looked([entry(6, "erin", held("admin", [], "leads"), held("view", [], "leads"), lowered), entry(ME, "me", held("admin", [], "leads"), held("view", [], "leads"), lowered)]);
+    const lowered: At[] = [[null, held("admin", [], "leads"), held("view", [], "leads")]];
+    const { you, named } = looked([entry(6, "erin", lowered, { named: true }), entry(ME, "me", lowered, { named: true })]);
     assert.deepEqual(you.map(moved), ["Admin, every account → View, no accounts"]);
     assert.deepEqual(named.map(brief), ["erin, through leads: Admin, every account → View, no accounts"]);
 });
 
-test("what is the same for now says from when; what differs both now and later says both", () => {
-    const later = { from: "2099-12-31T10:30:00Z", before: held("view", ["pi"], "night"), after: null };
-    const now = held("view", ["pi"], "night");
-    const { others } = looked([entry(6, "erin", now, now, { later }), entry(9, "heidi", held("edit", [], "night"), null, { more: true, later: { ...later, before: null, after: held("admin", [], "night") } })]);
-    assert.deepEqual(
-        others.map((l) => [l.people[0], l.from, l.more]),
-        [
-            ["erin", "2099-12-31T10:30:00Z", false],
-            ["heidi", null, false],
-            ["heidi", "2099-12-31T10:30:00Z", true],
-        ],
-    );
-    assert.match(brief(others[0]), /^erin, through night: View, account pi → no access from Dec 31, 2099/);
+test("every difference from now on is told, in turn, and only those who change alike all along are one line", () => {
+    const [night, all] = [held("view", ["pi"], "night"), held("admin", [], "night")];
+    const { others } = looked([
+        entry(6, "erin", [[null, night, night], [NOON, night, null]]),
+        entry(9, "heidi", [[null, held("edit", [], "night"), null], [NOON, null, all, true], [EVENING, null, null]]),
+        entry(10, "ivan", [[null, night, night], [NOON, night, null]]),
+        entry(11, "judy", [[null, night, night], [EVENING, night, null]]),
+    ]);
+    assert.deepEqual(others.map(brief), [
+        "2 people in night (erin ivan): View, account pi → no access from 04:00",
+        "heidi, through night: Edit, no accounts → no access; no access → Admin, every account from 04:00 until 10:40",
+        "judy, through night: View, account pi → no access from 10:40",
+    ]);
+    assert.deepEqual(others[1].moves.map((m) => m.more), [false, true], "each says whether it is more");
 });
 
-test("what is given for a while only says until when", () => {
-    const [later, until] = ["2099-12-31T10:30:00Z", "2099-12-31T18:40:00Z"];
-    const now = held("view", ["pi"], "night");
-    const { others } = looked([
-        entry(6, "erin", null, now, { more: true, until }),
-        entry(9, "heidi", held("edit", [], "night"), null, { more: true, until, later: { from: later, before: null, after: now } }),
-        entry(10, "ivan", null, now, { more: true, until: null }),
-    ]);
-    assert.deepEqual(
-        others.map((l) => [l.people[0], l.from, l.until]),
-        [
-            ["erin", null, until],
-            ["heidi", null, null],
-            ["heidi", later, until],
-            ["ivan", null, null],
-        ],
-        "of a change that takes away now and gives later, the end belongs to what is given",
-    );
+test("what somebody has through two groups is a line for each: the name is followed by the group it is about", () => {
+    const both = entry(6, "erin", [[null, held("edit", ["pi"], "night"), null], [NOON, held("view", ["pi"], "day"), null], [EVENING, null, null]]);
+    assert.deepEqual(looked([both]).others.map(brief), ["erin, through night: Edit, account pi → no access", "erin, through day: View, account pi → no access from 04:00"]);
+});
+
+// 指令列讀的是同一張表（`src/cli/src/cmd/share/moments.rs`）：兩邊讀出來的要一樣。/ The command line reads the same table: both have to read a change the same way.
+const table = JSON.parse(readFileSync(new URL("../../../backend-api/tests/data/access_steps.json", import.meta.url), "utf8")) as {
+    held: Record<string, Raw | null>;
+    cases: { what: string; steps: string[]; stretches: string[] }[];
+    in_two: { what: string; told: string[]; until: string | null; stretches: string[] }[];
+};
+
+test("a change is read as the stretches in which it makes a difference, as the command line reads it", () => {
+    const moment = (at: string) => `2099-12-31T${at}:00Z`;
+    const named = (name: string) => (name in table.held ? table.held[name] : assert.fail(name));
+    /** 「04:00 view → edit until 10:40」：從什麼時候起、改之前、改之後、到什麼時候為止。/ Since when, before, after, until when. */
+    const read = (line: string) => {
+        const [at, before, , after, , until] = line.split(" ");
+        return { from: at === "now" ? null : moment(at), before: named(before), after: named(after), until: until === undefined ? null : moment(until) };
+    };
+    const told = (raw: Raw) => looked([{ ...entry(6, "erin", []), ...raw }]).changes[0].moves.map(({ from, before, after, until }) => ({ from, before, after, until }));
+    const want = (stretches: string[]) => stretches.map(read).map(({ from, before, after, until }) => ({ from, before: parseHeld(before), after: parseHeld(after), until }));
+    assert.ok(table.cases.length > 10 && table.in_two.length > 3);
+    for (const { what, steps, stretches } of table.cases) assert.deepEqual(told({ steps: steps.map((line) => ({ ...read(line), more: false })) }), want(stretches), what);
+    // 不說給你每一刻的：現在，和代表其他全部的那一刻。/ Where every moment isn't told to you: now, and the one that stands for all the others.
+    for (const { what, told: both, until, stretches } of table.in_two) {
+        const [now, later] = both.map(read);
+        assert.deepEqual(told({ steps: null, more: true, before: now.before, after: now.after, later: later ?? null, until: until && moment(until) }), want(stretches), what);
+    }
+});
+
+test("where only two moments are told, what is more is the later one", () => {
+    const [night, all] = [held("view", ["pi"], "night"), held("admin", [], "night")];
+    const two = (more: Raw) => looked([{ ...entry(6, "erin", []), steps: null, more: true, until: null, later: null, ...more }]).others.flatMap((l) => l.moves.map((m) => [m.from, m.more]));
+    assert.deepEqual(two({ before: night, after: all }), [[null, true]]);
+    assert.deepEqual(two({ before: all, after: null, later: { from: NOON, before: null, after: night } }), [[null, false], [NOON, true]]);
 });
 
 test("a group nobody is in is a line of its own", () => {
-    const empty = { ...entry(0, "", held("view", ["pi"]), held("view", ["admin"])), person: null, group: { id: 7, name: "night", members: 0, personal: true, owner: "dave" } };
+    const empty = { ...entry(0, "", [[null, held("view", ["pi"]), held("view", ["admin"])]]), person: null, group: { id: 7, name: "night", members: 0, personal: true, owner: "dave" } };
     assert.deepEqual(looked([empty]).others.map(brief), ["the group night: View, account pi → View, account admin"]);
 });
 
 test("who a line is about, in every language", () => {
-    const line = (people: string[], group: string | null): ReachedLine => ({ ...looked([inNight(6, "erin")]).others[0], people, group });
+    const line = (people: string[], group: string | null): ReachedLine => ({ people, group, moves: [] });
     const cases: [ReachedLine, string, string, string][] = [
         [line(["erin"], null), "erin", "erin", "erin"],
         [line(["erin"], "night"), "erin, through night", "erin（經由群組 night）", "erin（グループ night 経由）"],
@@ -126,7 +156,7 @@ test("it is worth asking when somebody else, the caller or a tunnel token is hit
         ["only the one it names", looked([dave()]), false],
         ["nobody at all", looked([]), false],
         ["somebody else", looked(others), true],
-        ["the caller", looked([entry(ME, "me", held("admin"), null)]), true],
+        ["the caller", looked([entry(ME, "me", [[null, held("admin"), null]])]), true],
         ["a tunnel token ends", looked([dave()], { tokens: [token] }), true],
         ["it is asked about anyway", looked([dave()]), true, true],
         // 這幾種拒絕，問完就不是拒絕了：確認是本人、知道會照群組的、要留下的 token 重新勾過。/ These are no refusals once asked: confirming it is you, knowing that the group's applies, ticking again which tokens stay.
@@ -141,31 +171,107 @@ test("it is worth asking when somebody else, the caller or a tunnel token is hit
     assert.deepEqual(cases[4][1].tokens, [{ id: 3, name: "deploy", madeBy: "frank" }]);
 });
 
+test("a change that only gives is no dangerous step, and one that hands the tunnel over says so", () => {
+    const token = { id: 3, name: "deploy", made_by: "frank", tunnel_id: 1, keep: false };
+    const [view, edit, admin] = [held("view"), held("edit"), held("admin")];
+    const gives = (id: number, username: string) => entry(id, username, [[null, view, edit, true]], { named: true });
+    // (什麼情況, 清單, 只會多, 你自己管不了了) / (the case, the list, it only gives, you no longer manage it)
+    const cases: [string, Look, boolean, boolean][] = [
+        ["more for everyone", looked([gives(5, "dave"), gives(6, "erin")]), true, false],
+        ["more now, and less from noon on", looked([entry(5, "dave", [[null, view, edit, true], [NOON, view, null]], { named: true })]), false, false],
+        ["more for one, less for another", looked([gives(5, "dave"), inNight(6, "erin")]), false, false],
+        ["a tunnel token ends", looked([gives(5, "dave")], { tokens: [token] }), false, false],
+        ["you have more", looked([entry(ME, "me", [[null, view, edit, true]])]), true, false],
+        ["you no longer manage it", looked([entry(ME, "me", [[null, admin, view]])]), false, true],
+        ["only from noon on", looked([entry(ME, "me", [[null, admin, admin], [NOON, admin, null]])]), false, true],
+        // 本來中午就管不了了：不是這個改動害的。/ They would no longer have managed it from noon on anyway: that isn't this change's doing.
+        ["you lose what is left once you no longer manage it anyway", looked([entry(ME, "me", [[null, admin, admin], [NOON, view, null]])]), false, false],
+    ];
+    for (const [what, look, only, over] of cases) assert.deepEqual([onlyGives(look), handsOver(look)], [only, over], what);
+});
+
 test("no longer shared with a group: who is locked out, and what the rest of its people have then", () => {
-    const night = held("view", ["pi"], "night");
-    const inIt = (id: number, username: string, before: Raw | null, after: Raw | null, more: Raw = {}) => entry(id, username, before, after, { named: true, ...more });
-    const itself = { ...entry(0, "", held("view", ["pi"]), null, { named: true }), person: null, group: { id: 7, name: "night", members: 3, personal: true, owner: "dave" } };
+    const [night, day] = [held("view", ["pi"], "night"), held("view", ["pi"], "day")];
+    const inIt = (id: number, username: string, ...steps: At[]) => entry(id, username, steps, { named: true });
+    const out = (id: number, username: string) => inIt(id, username, [null, night, null]);
+    const itself = { ...inIt(0, "", [null, held("view", ["pi"]), null]), person: null, group: { id: 7, name: "night", members: 3, personal: true, owner: "dave" } };
     const cases: [string, Raw[], number, string[]][] = [
-        ["everyone in it", [inIt(6, "erin", night, null), inIt(9, "heidi", night, null), itself], 2, []],
-        ["the caller is one of them", [inIt(6, "erin", night, null), inIt(ME, "me", night, null), itself], 2, []],
-        ["one goes by another group", [inIt(6, "erin", night, null), inIt(9, "heidi", held("edit", ["pi"], "night"), held("view", ["pi"], "day")), itself], 1, ["heidi, through night: Edit, account pi → View, account pi"]],
-        ["the group's was to follow their own", [inIt(6, "erin", held("edit"), held("edit"), { later: { from: "2099-12-31T10:30:00Z", before: night, after: null } }), itself], 0, ["erin, through night: View, account pi → no access"]],
+        ["everyone in it", [out(6, "erin"), out(9, "heidi"), itself], 2, []],
+        ["the caller is one of them", [out(6, "erin"), out(ME, "me"), itself], 2, []],
+        ["one goes by another group", [out(6, "erin"), inIt(9, "heidi", [null, held("edit", ["pi"], "night"), day]), itself], 1, ["heidi, through night: Edit, account pi → View, account pi"]],
+        ["the group's was to follow their own", [inIt(6, "erin", [null, held("edit"), held("edit")], [NOON, night, null]), itself], 0, ["erin, through night: View, account pi → no access from 04:00"]],
+        // 他們有的本來就會變少：一樣是現在就進不來了。/ What they had would have become less anyway: they are locked out now all the same.
+        ["what they had was to become less", [inIt(6, "erin", [null, held("admin", [], "night"), null], [NOON, night, null]), itself], 1, []],
+        ["they had it through two groups, and both go", [inIt(6, "erin", [null, held("edit", ["pi"], "night"), null], [NOON, day, null]), itself], 1, []],
+        // 進不來一陣子，也是現在就進不來了；到什麼時候，列在下面。/ Locked out for a while is locked out all the same; until when is on the line below.
+        ["locked out until another group takes over", [inIt(6, "erin", [null, night, null], [NOON, day, day]), out(9, "heidi"), itself], 2, ["erin, through night: View, account pi → no access until 04:00"]],
         ["nobody has it only through the group", [itself], 0, []],
-        ["somebody whose own group is on it", [inIt(5, "dave", held("admin", [], "night"), null), inNight(6, "erin")], 1, []],
+        ["somebody whose own group is on it", [inIt(5, "dave", [null, held("admin", [], "night"), null]), inNight(6, "erin")], 1, []],
     ];
     for (const [what, changes, gone, rest] of cases) {
         const got = whoLoses(looked(changes));
-        assert.deepEqual([got.gone, got.rest.map((l) => brief(l).replace(/ from .*/, ""))], [gone, rest], what);
+        assert.deepEqual([got.gone, got.rest.map(brief)], [gone, rest], what);
     }
+    // 「沒有人會失去存取」要對每一個人都是真的：現在或之後、跟著變的、你自己；沒有人在裡面的群組不算。
+    // "Nobody loses access" has to be true of everybody: now or later, those who change along, and yourself. A group nobody is in doesn't count.
+    const none: [string, Raw[], boolean][] = [
+        ["nobody has it only through the group", [itself], true],
+        ["one is left with less", [inIt(9, "heidi", [null, held("edit", ["pi"], "night"), day]), itself], true],
+        ["one is locked out", [out(6, "erin"), itself], false],
+        ["one loses it only later", [inIt(6, "erin", [null, held("edit"), held("edit")], [NOON, night, null]), itself], false],
+        ["somebody in a group of theirs loses it", [inIt(5, "dave", [null, held("admin", [], "leads"), held("view", [], "ops")]), inNight(6, "erin")], false],
+        ["you lose it", [inIt(ME, "me", [null, held("admin", [], "leads"), null])], false],
+    ];
+    for (const [what, changes, want] of none) assert.equal(whoLoses(looked(changes)).nobody, want, what);
 });
 
-test("whose share ends goes by a group at once, or from some moment on, or by none", () => {
-    const back = (after: Raw | null, more: Raw = {}) => goesBackTo(looked([entry(5, "dave", held("view", ["pi"]), after, { named: true, ...more })]), 5);
-    const ops = { permission: "admin", everyAccount: true, accounts: [], group: "ops", groupId: 7, owner: "dave", expiresAt: null, from: null };
-    assert.deepEqual(back(held("admin", [], "ops"), { more: true }), { ...ops, more: true });
-    assert.deepEqual(back(null, { more: true, later: { from: "2099-12-31T10:30:00Z", before: null, after: held("admin", [], "ops") } }), { ...ops, more: true, from: "2099-12-31T10:30:00Z" });
-    assert.equal(back(null), null);
-    assert.equal(goesBackTo(looked([dave(held("admin", [], "ops"))]), 99), null, "somebody else");
+test("whose share ends goes by a group at once, or from some moment on, or by none; and every later difference is told", () => {
+    const by = (group: string, level: string, accounts: string[] = ["pi"]) => held(level, accounts, group);
+    const [own, admin] = [held("view", ["pi"]), held("admin")];
+    const until = (ends: string, has: Raw): Raw => ({ ...has, expires_at: ends });
+    const back = (steps: At[], more: Raw = {}) => goesBackTo(looked([entry(5, "dave", steps, { named: true, ...more })]), 5);
+    /** 到什麼時候為止：之後變成別的，還是就沒有了。/ Until when: whether it turns into something else then, or there is nothing left. */
+    const lasts = (l: Lasts) => (l.until ? ` ${l.turns ? "until" : "ends"} ${clock(l.until)}` : "");
+    const told = (b: ReturnType<typeof back>) =>
+        b && [
+            `${access(b.now)}${lasts(b.now)} → ${b.then.group}: ${access(b.then)}${b.then.more ? ", more" : ""}${b.then.from ? ` from ${clock(b.then.from)}` : ""}${lasts(b.then)}`,
+            ...b.later.map((m) => `${m.group ?? "-"}: ${moved(m)}`),
+            `${b.more ? "gives" : "takes"}${b.others.length > 0 ? `, also through ${b.others.join(" ")}` : ""}`,
+        ];
+    const cases: [string, At[], string[] | null][] = [
+        ["nothing is left", [[null, own, null]], null],
+        ["less, at once", [[null, held("edit", ["pi"]), by("ops", "view")]], ["Edit, account pi → ops: View, account pi", "takes"]],
+        ["more, at once", [[null, own, by("ops", "admin", []), true]], ["View, account pi → ops: Admin, every account, more", "gives"]],
+        // 現在比較少，本來的提升結束之後比較多：圖上看不出來，下面那行說。/ Less now, and more once the raise would have been over: the picture doesn't show it, the line below does.
+        ["less now, more once a raise would have been over", [[null, admin, by("ops", "edit")], [NOON, own, by("ops", "edit"), true]], ["Admin, every account until 04:00 → ops: Edit, account pi", "ops: View, account pi → Edit, account pi from 04:00", "gives"]],
+        ["only later, and no more than it would have been", [[null, own, null], [NOON, null, null], [EVENING, by("ops", "view"), by("ops", "view")]], ["View, account pi ends 04:00 → ops: View, account pi from 10:40", "takes"]],
+        ["only later, and more", [[null, own, null], [NOON, null, by("ops", "admin", []), true]], ["View, account pi ends 04:00 → ops: Admin, every account from 04:00", "ops: no access → Admin, every account from 04:00", "gives"]],
+        [
+            "one group and then another",
+            [[null, held("edit", ["pi"]), by("ops", "view")], [NOON, held("edit", ["pi"]), by("leads", "view", ["root"])], [EVENING, held("edit", ["pi"]), null]],
+            ["Edit, account pi → ops: View, account pi until 04:00", "leads: Edit, account pi → View, account root from 04:00", "-: Edit, account pi → no access from 10:40", "takes, also through leads"],
+        ],
+        // 中午起本來就會照群組的，傍晚它給的變少：兩邊一樣，下面不說；卡片上寫的不能說成一直有。/ From noon on they would have gone by the group anyway, and in the evening it gives less: the same on both sides, so no line says it; what a card says must not read as if it lasted.
+        [
+            "what the group gives becomes less, with or without this",
+            [[null, own, by("ops", "edit"), true], [NOON, by("ops", "edit"), by("ops", "edit")], [EVENING, by("ops", "view", []), by("ops", "view", [])]],
+            ["View, account pi until 04:00 → ops: Edit, account pi, more until 10:40", "gives"],
+        ],
+        ["a group hands over to another that gives the same", [[null, own, by("ops", "view", [])], [NOON, own, by("leads", "view", [])], [EVENING, own, null]], ["View, account pi → ops: View, no accounts ends 10:40", "-: View, account pi → no access from 10:40", "takes, also through leads"]],
+        // 自己的分享到期，群組給的一樣：能做的沒有變，可是「自己的分享」就到那時候。/ Their own share ends and the group gives the same: nothing changes in what they can do, yet their own share is over by then.
+        ["their own share ends, and the group gives the same", [[null, until(NOON, own), by("ops", "view")]], ["View, account pi ends 04:00 → ops: View, account pi", "takes"]],
+        ["their own share ends first, and what the group gives later", [[null, until(NOON, own), by("ops", "view")], [EVENING, null, null]], ["View, account pi ends 04:00 → ops: View, account pi ends 10:40", "takes"]],
+        ["a raise that is over before their own share is", [[null, until(EVENING, admin), by("ops", "admin", [])], [NOON, until(EVENING, own), by("ops", "admin", []), true]], ["Admin, every account until 04:00 → ops: Admin, every account", "ops: View, account pi → Admin, every account from 04:00", "gives"]],
+    ];
+    for (const [what, steps, want] of cases) assert.deepEqual(told(back(steps)), want, what);
+    const after = { permission: "admin", everyAccount: true, accounts: [], group: "ops", groupId: 7, owner: "dave", expiresAt: null, more: true, from: null };
+    const now = { permission: "view", everyAccount: false, accounts: ["pi"], until: EVENING, turns: true };
+    assert.deepEqual(back([[null, own, by("ops", "admin", []), true], [EVENING, by("ops", "admin", []), by("ops", "admin", [])]]), { now, then: { ...after, until: null, turns: false }, later: [], others: [], more: true });
+    // 只說得出兩刻的時候也一樣。/ The same where only two moments are told.
+    assert.deepEqual(told(back([], { steps: null, more: true, before: own, after: null, later: { from: NOON, before: null, after: by("ops", "admin", []) }, until: null })), cases[5][2]);
+    // 沒有列出每一刻的，群組給的到什麼時候寫在那一份裡。/ Where the moments aren't listed, until when the group gives it is written on what it gives.
+    assert.deepEqual(told(back([], { steps: null, more: false, before: own, after: until(EVENING, by("ops", "view", [])), later: null, until: null })), ["View, account pi → ops: View, no accounts ends 10:40", "takes"]);
+    assert.equal(goesBackTo(looked([dave(by("ops", "admin", []))]), 99), null, "somebody else");
 });
 
 test("an answer that is not a list of who changes is none", () => {
@@ -175,7 +281,7 @@ test("an answer that is not a list of who changes is none", () => {
 });
 
 test("alsoReached leaves nobody out: every person of the answer is in exactly one place", () => {
-    const changes = [dave(), inNight(6, "erin"), entry(ME, "me", held("admin"), null), inNight(9, "heidi")];
+    const changes = [dave(), inNight(6, "erin"), entry(ME, "me", [[null, held("admin"), null]]), inNight(9, "heidi")];
     const { you, named, others } = alsoReached(parseLook(answer(changes), ME)!.changes, ME);
     assert.equal(you.length + named.flatMap((l) => l.people).length + others.flatMap((l) => l.people).length, changes.length);
 });

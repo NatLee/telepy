@@ -6,6 +6,7 @@
  */
 import type { TranslationKey } from "@/locales/en";
 import type { SharePermission } from "./groupShares.ts";
+import { dayKey } from "./timeline.ts";
 
 type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
@@ -15,18 +16,6 @@ export interface Held {
     /** 「管理」：每一個帳號，之後登記的也算（`accounts` 是空的）。/ ADMIN: every account, later ones too (`accounts` is empty). */
     everyAccount: boolean;
     accounts: string[];
-}
-
-/** 從什麼變成什麼。/ From what to what. */
-export interface Move {
-    before: Held;
-    after: Held;
-    /** 某一刻起會比原本多。/ More than before from some moment on. */
-    more: boolean;
-    /** 從什麼時候開始不同；null = 馬上。/ From when it differs; null = at once. */
-    from: string | null;
-    /** 多出來的到什麼時候為止；沒有 = 一直都有，或不是多（群組的預告不說這個）。/ Until when there is more; none = for good, or it is not more (a group's preview does not tell). */
-    until?: string | null;
 }
 
 /** 自己的分享結束之後，改照哪個群組、有什麼。/ Which group they go by once their own share ends, and what it gives. */
@@ -73,14 +62,20 @@ export function parseFallback(raw: unknown): Fallback | null {
     };
 }
 
+/** 群組現在就給的；之後才輪到的不算，到那時之前看不到這條通道。/ What a group gives now; one that takes over only later doesn't count: until then the tunnel is out of sight. */
+export function givenNow(raw: unknown): Fallback | null {
+    const given = parseFallback(raw);
+    return given?.from === null ? given : null;
+}
+
 /**
- * 取消一個人的分享時送的參數：留下哪些通道 token，和「知道照群組的會更多」。後者只有確認窗真的那樣說過才送；打開之後才變成
+ * 取消一個人的分享時送的參數：留下哪些通道 token，和「知道照群組的會更多」（`gives`）。後者只有確認窗真的那樣說過才送；打開之後才變成
  * 那樣的話，伺服器會再問一次。
- * What goes with stopping someone's share: which tunnel tokens stay, and "I know the group gives more". The latter only when
+ * What goes with stopping someone's share: which tunnel tokens stay, and "I know the group gives more" (`gives`). The latter only when
  * the dialog said so; had it become so while the dialog was open, the server asks again.
  */
-export function unshareQuery(keep: number[], fallback: Fallback | null): string {
-    const said = [keep.length > 0 && `keep_machine_tokens=${keep.join(",")}`, fallback?.more && "back_to_group=true"].filter(Boolean);
+export function unshareQuery(keep: number[], gives: boolean): string {
+    const said = [keep.length > 0 && `keep_machine_tokens=${keep.join(",")}`, gives && "back_to_group=true"].filter(Boolean);
     return said.length > 0 ? `?${said.join("&")}` : "";
 }
 
@@ -133,19 +128,19 @@ export function ownShareBody(row: {
     };
 }
 
-/**
- * 那之後照哪個群組、有什麼，寫在期限（`until`，[`heldUntil`]）下面的那一行；不是馬上接著的才說從什麼時候起。
- * The line under an end (`until`, [`heldUntil`]): which group they go by after it, and what they have; from when is said only if it doesn't follow at once.
- */
-export function afterEndText(after: Fallback, until: string | null, t: Translate, locale: string): string {
-    const text = t("share.backToGroup.afterEnd", { group: after.group, access: accessText(after, t) });
-    return after.from === null || after.from === until ? text : `${text} · ${t("share.backToGroup.from", { when: momentText(after.from, locale) })}`;
-}
+/** 差不多一年：再久，同一天就可能被當成另一年的。/ Nearly a year: beyond it, a day could be taken for the same one of another year. */
+const FAR = 300 * 86_400_000;
 
-/** 之後的某一刻：「12月31日 18:30」，不是今年才寫年份。/ A moment to come: "Dec 31, 6:30 PM", with the year only when it is not this one. */
+/**
+ * 之後的某一刻：「今天 下午5:24」「明天 上午9:00」「1月31日 下午5:00」；快一年以後的（和已經過了的）才寫年份。
+ * A moment to come: "today 5:24 PM", "tomorrow 9:00 AM", "Jan 31, 5:00 PM"; with the year only when it is nearly a year away (or gone by).
+ */
 export function momentText(iso: string, locale: string, now: number = Date.now()): string {
-    const at = new Date(iso);
+    const [at, today] = [new Date(iso), new Date(now)];
     if (Number.isNaN(at.getTime())) return iso;
-    const year = at.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
-    return at.toLocaleString(locale, { year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const clock = { hour: "numeric", minute: "2-digit" } as const;
+    const near = [0, 1].find((days) => dayKey(at) === dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days)));
+    if (near !== undefined) return `${new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(near, "day")} ${at.toLocaleTimeString(locale, clock)}`;
+    const ahead = at.getTime() - now;
+    return at.toLocaleString(locale, { year: ahead < 0 || ahead > FAR ? "numeric" : undefined, month: "short", day: "numeric", ...clock });
 }

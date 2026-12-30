@@ -8,14 +8,20 @@
  * tested; the asking and the doing are in `lib/shareChange.ts`.
  */
 import type { TranslationKey } from "@/locales/en";
-import { parseFallback, parseHeld, type Fallback, type Move } from "./fallback.ts";
+import { parseFallback, type Fallback, type Held } from "./fallback.ts";
+import { lasts, movesOf, parseStep, stepsOf, type Lasts, type Move, type Step } from "./moments.ts";
 
 type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 type Raw = Record<string, unknown>;
 
-interface Moved extends Move {
+/** 從現在起的其中一刻，和那時的存取是哪個群組給的。/ One moment from now on, and which group gives the access then. */
+interface Moment extends Step {
     /** 經由哪個群組；這一筆說的就是群組時，是那個群組。/ Through which group; when the entry is about a group, that group. */
     group: string | null;
+    /** 改了之後照哪個群組的；null = 不是群組給的，或什麼都沒有。/ With the change, the group they go by; null = no group gives it, or there is nothing. */
+    by: Fallback | null;
+    /** 不改的話那時有的那一份，寫著到什麼時候。/ The end written on what they hold then without the change. */
+    ends: string | null;
 }
 
 /** 清單上的一筆：一個人，或一個群組得到的（現在裡面不一定有人）。/ One entry: a person, or what a group is given (nobody may be in it now). */
@@ -23,15 +29,31 @@ interface Change {
     person: { id: number; username: string } | null;
     /** 改動說的就是他們，不是跟著變的。/ The change is about them; they don't just change along. */
     named: boolean;
-    /** 馬上變的，和之後才變的。/ What changes at once, and what changes later. */
-    moves: Moved[];
-    /** 之後照哪個群組的。/ Which group they go by afterwards. */
-    then: Fallback | null;
+    /** 從現在起的每一刻，第一個是現在；`moves` = 裡面不一樣的那幾段。/ Every moment from now on, the first is now; `moves` = the stretches of it that differ. */
+    moments: Moment[];
+    moves: (Moment & Move)[];
 }
 
-/** 變得一樣的人寫成一行。/ People who change alike, as one line. */
-export interface ReachedLine extends Moved {
+/** 變得一樣的人寫成一行；`moves` = 從現在起的每一次改變。/ People who change alike, as one line; `moves` = every change from now on. */
+export interface ReachedLine {
     people: string[];
+    /** 經由哪個群組；說的就是群組時，是那個群組。/ Through which group; when it is about a group, that group. */
+    group: string | null;
+    moves: Move[];
+}
+
+/** 一個人自己的分享結束之後，改照群組的。/ Once somebody's own share ends, they go by a group. */
+export interface GoesBack {
+    /** 現在有什麼、到什麼時候。/ What they have now, and until when. */
+    now: Held & Lasts;
+    /** 照哪個群組、有什麼、到什麼時候；`more` = 馬上就比現在多。/ The group they go by, what it gives, and until when; `more` = more than now, at once. */
+    then: Fallback & Lasts;
+    /** 「現在 → 之後」看不出來的：之後每一段跟不取消不一樣的，和那時照哪個群組。/ What "now → afterwards" can't show: every later stretch that differs from not stopping it, and the group they go by then. */
+    later: (Move & { group: string | null })[];
+    /** 之後還會經由哪些別的群組進來。/ Which other groups let them in later on. */
+    others: string[];
+    /** 有一刻會比不取消多。/ At some moment it is more than without stopping it. */
+    more: boolean;
 }
 
 export interface AlsoReached {
@@ -69,39 +91,29 @@ const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ?
 const list = (v: unknown): Raw[] => (Array.isArray(v) ? v.map(obj) : []);
 
 function parseChange(raw: Raw): Change[] {
-    const [who, about, later] = [obj(raw.person), obj(raw.group), obj(raw.later)];
+    const [who, about] = [obj(raw.person), obj(raw.group)];
     const person = typeof who.id === "number" ? { id: who.id, username: text(who.username) ?? `#${who.id}` } : null;
     const itself = text(about.name);
     if (person === null && itself === null) return [];
-    const from = text(later.from);
-    const more = raw.more === true;
-    // `later` 是第一次變多的時候，或（從來沒有變多）第一次不一樣的時候；有它，就不是馬上變多。/ `later` is the first moment with more,
-    // or, if there never is more, the first that differs; with it, nothing is more at once.
-    const until = more ? text(raw.until) : null;
+    const steps = stepsOf(raw);
     // 原本照哪個群組；原本什麼都沒有，就看之後的。/ The group they went by; with nothing before, the one afterwards.
-    const moved = (before: unknown, after: unknown, rest: Pick<Move, "more" | "from" | "until">): Moved => ({ before: parseHeld(before), after: parseHeld(after), group: itself ?? text(obj(before ?? after).group), ...rest });
-    const now = moved(raw.before, raw.after, { more: more && from === null, from: null, until: from === null ? until : null });
-    const then = from === null ? [] : [moved(later.before, later.after, { more, from, until })];
-    const differs = JSON.stringify(now.before) !== JSON.stringify(now.after);
-    return [
-        {
-            person,
-            named: raw.named === true,
-            moves: differs || then.length === 0 ? [now, ...then] : then,
-            then: parseFallback({ ...obj(raw.after), more }) ?? parseFallback({ ...obj(later.after), more, from }),
-        },
-    ];
+    const moments = steps.map((step): Moment => ({ ...parseStep(step), group: itself ?? text(obj(step.before ?? step.after).group), by: parseFallback({ ...obj(step.after), more: step.more, from: step.from }), ends: text(obj(step.before).expires_at) }));
+    return [{ person, named: raw.named === true, moments, moves: movesOf(moments) }];
 }
 
-/** 誰會變：你、點名的人、跟著變的人。變得一樣、經由同一個群組的寫成一行。/ Who changes: you, those it names, those who change along. People who change alike through one group are one line. */
+/** 畫一行要的那幾格。/ What a line is drawn from. */
+const plain = ({ from, before, after, more, until }: Move): Move => ({ from, before, after, more, until });
+
+/** 誰會變：你、點名的人、跟著變的人。變得一樣、經由同一個群組的寫成一行；一個人經由兩個群組的，各是一行。/ Who changes: you, those it names, those who change along. People who change alike through one group are one line; what one person has through two groups is a line for each. */
 export function alsoReached(changes: Change[], me: number | undefined): AlsoReached {
     const lines = (some: Change[]): ReachedLine[] => {
         const byKind = new Map<string, ReachedLine>();
         for (const { person, moves } of some) {
-            for (const move of moves) {
+            for (const group of new Set(moves.map((move) => move.group))) {
+                const through = moves.filter((move) => move.group === group).map(plain);
                 // 群組自己的一筆不跟裡面的人合在一起。/ A group's own entry is never merged with its people.
-                const kind = JSON.stringify([person === null, move]);
-                const line = byKind.get(kind) ?? { ...move, people: [] };
+                const kind = JSON.stringify([person === null, group, through]);
+                const line = byKind.get(kind) ?? { people: [], group, moves: through };
                 if (person) line.people.push(person.username);
                 byKind.set(kind, line);
             }
@@ -110,7 +122,7 @@ export function alsoReached(changes: Change[], me: number | undefined): AlsoReac
     };
     const mine = (c: Change) => me !== undefined && c.person?.id === me;
     const rest = changes.filter((c) => !mine(c));
-    return { you: changes.filter(mine).flatMap((c) => c.moves), named: lines(rest.filter((c) => c.named)), others: lines(rest.filter((c) => !c.named)) };
+    return { you: changes.filter(mine).flatMap((c) => c.moves.map(plain)), named: lines(rest.filter((c) => c.named)), others: lines(rest.filter((c) => !c.named)) };
 }
 
 /** 伺服器的回答（`dry_run`，或 409 `share_changed`）→ 型別；不是這種清單 = null。/ The server's answer (`dry_run`, or 409 `share_changed`) → typed; null when it is no such list. */
@@ -129,20 +141,49 @@ export function worthAsking(look: Look, anyway: boolean): boolean {
     return !look.blocked && (anyway || look.you.length + look.others.length + look.tokens.length > 0);
 }
 
-/**
- * 不再分享給一個群組：裡面有幾個人會完全進不來（你自己也算），和其他人之後還有什麼（照另一個群組的，或之後才沒有）。
- * No longer sharing with a group: how many of its people are locked out (yourself included), and what the rest have then (they
- * go by another group, or lose it only later).
- */
-export function whoLoses(look: Look): { gone: number; rest: ReachedLine[] } {
-    const out = (moves: Move[]) => moves.every((move) => move.from === null && move.after.permission === null);
-    const gone = look.changes.filter((c) => c.named && c.person !== null && out(c.moves)).length;
-    return { gone, rest: look.named.filter((line) => line.people.length > 0 && !out([line])) };
+/** 只會多、沒有通道 token 失效：不是危險的動作。/ It only gives and no tunnel token ends: not a dangerous step. */
+export function onlyGives(look: Look): boolean {
+    return look.tokens.length === 0 && [...look.you, ...[...look.named, ...look.others].flatMap((line) => line.moves)].every((move) => move.more);
 }
 
-/** 這個人自己的分享結束之後照哪個群組（null = 就沒有了）。/ Which group this person goes by once their own share ends (null = nothing is left). */
-export function goesBackTo(look: Look, person: number): Fallback | null {
-    return look.changes.find((c) => c.person?.id === person)?.then ?? null;
+/** 你自己會因為這個改動而管不了這條通道，也就改不回來了。/ This change is what makes you no longer manage the tunnel, so you couldn't change it back. */
+export function handsOver(look: Look): boolean {
+    return look.you.some((move) => move.before.permission === "admin" && move.after.permission !== "admin");
+}
+
+/**
+ * 不再分享給一個群組：裡面有幾個人馬上就進不來（你自己也算）；`nobody` = 不管是誰、什麼時候，都沒有人會進不來；和人數說不完的：
+ * 照另一個群組的、之後才沒有的、過一陣子又進得來的。
+ * No longer sharing with a group: how many of its people are locked out at once (yourself included); `nobody` = no one at all ever
+ * is; and what a number doesn't tell: who goes by another group, who loses it only later, who gets in again after a while.
+ */
+export function whoLoses(look: Look): { gone: number; nobody: boolean; rest: ReachedLine[] } {
+    const locked = look.changes.filter((c) => c.named && c.person !== null && c.moves[0]?.from === null && c.moves[0].after.permission === null);
+    const forGood = locked.filter((c) => c.moves.every((move) => move.after.permission === null && move.until === null)).map((c) => c.person?.username);
+    const nobody = look.changes.every((c) => c.person === null || c.moves.every((move) => move.after.permission !== null));
+    return { gone: locked.length, nobody, rest: look.named.filter((line) => line.people.some((name) => !forGood.includes(name))) };
+}
+
+/** 這個人自己的分享結束之後照群組的什麼（null = 就沒有了）。/ What this person goes by once their own share ends (null = nothing is left). */
+export function goesBackTo(look: Look, person: number): GoesBack | null {
+    const change = look.changes.find((c) => c.person?.id === person);
+    const given = change ? change.moments.findIndex((moment) => moment.by !== null) : -1;
+    const then = change?.moments[given];
+    if (!change || !then?.by) return null;
+    const { groupId } = then.by;
+    const [{ before, ends }, turn] = [change.moments[0], lasts(change.moments, "before")];
+    // 群組給的一樣的話，能做的不會變，可是「自己的分享」就到它的期限。/ Where the group gives the same, nothing changes in what they can do, yet their own share is over at its end.
+    const own: Lasts = ends !== null && (turn.until === null || Date.parse(ends) < Date.parse(turn.until)) ? { until: ends, turns: false } : turn;
+    const gives = lasts(change.moments, "after", given);
+    const others = new Map(change.moments.flatMap(({ by }) => (by && by.groupId !== groupId ? [[by.groupId, by.group] as const] : [])));
+    return {
+        now: { ...before, ...own },
+        // 沒有列出每一刻的，到什麼時候寫在群組給的那一份裡。/ Where the moments aren't listed, until when is written on what the group gives.
+        then: { ...then.by, more: then.more && then.from === null, ...gives, until: gives.until ?? then.by.expiresAt },
+        later: change.moves.filter((move) => move.from !== null).map((move) => ({ ...plain(move), group: move.by?.group ?? null })),
+        others: [...others.values()],
+        more: change.moments.some((moment) => moment.more),
+    };
 }
 
 /** 這一行說的是誰：「erin（經由群組 night）」「群組 night 的 7 個人」。/ Who a line is about: "erin, through night", "7 people in night". */

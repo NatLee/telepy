@@ -11,11 +11,15 @@ use super::apply::Change;
 use super::asked::{list, Entry, Who};
 use super::held::Held;
 use super::lines::Line;
+use super::steps::Reader;
 use super::world::World;
-use crate::util::db_to_iso_utc_z;
+use crate::util::{db_to_iso_utc_z, JsonAt};
 
 /// 最多說出幾筆，其餘只說還有幾筆。/ How many entries are spelled out; of the rest only the number is given.
 const NAMED: usize = 3;
+
+/// 一筆裡，接著再說幾段，其餘只說還會變幾次。/ How many more stretches of an entry are told after its first; beyond that only how many more changes there are.
+const NEXT: usize = 2;
 
 pub(super) struct Told {
     /// 用的是誰的帳號。/ Whose account it was.
@@ -37,7 +41,7 @@ pub(super) fn told(before: &World, after: &World, lines: &[Line], changes: &[Cha
         Via::Web | Via::TunnelToken { .. } | Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
     let (person, _) = by.person.as_ref()?;
-    let is_person = |e: &Entry| matches!(e.who, Who::Person(_));
+    let is_person = |e: &Entry| e.who.person().is_some();
     let mut entries = list(before, after, lines, changes, by);
     // 群組裡有人的話，那些人都在清單上了；沒有人的群組才說群組。/ The people in a group are all on the list; only a group with nobody in it is told as a group.
     if entries.iter().any(is_person) {
@@ -45,41 +49,57 @@ pub(super) fn told(before: &World, after: &World, lines: &[Line], changes: &[Cha
     }
     let first = entries.first()?.tunnel;
     let tunnel = entries.iter().all(|e| e.tunnel == first).then_some(first);
-    let said: Vec<Value> = entries.iter().take(NAMED).map(|e| entry(e, before, after)).collect();
+    let mut reader = Reader::new(before, Some(*person));
+    let said: Vec<Value> = entries.iter().take(NAMED).map(|e| entry(e, before, after, reader.hears_all(e.tunnel, e.who.person()))).collect();
     let data = json!({ "via": via, "others": entries.len().saturating_sub(said.len()), "changes": said });
     Some(Told { person: *person, tunnel, data, page })
 }
 
-/// 誰、在哪條通道、有什麼。只說一段：能做的事第一次跟原本不一樣的那一刻，落在改完之後的哪一段，就說那一段，從它開始（現在就是的話不必說）到下一次自己會變為止。
+/// 誰、在哪條通道、有什麼。從能做的事第一次跟原本不一樣的那一刻說起：它落在改完之後的哪一段，就說那一段，從它開始（現在就是的話不必說）到下一次自己會變為止；
+/// 接著的幾段照順序放在 `then`，再多的只說還會變幾次（`more_later`）；不是說給這個人聽的（`every_moment`，見 [`Reader`]），兩個都是 null。
 /// 所以只是拖得更久的，說的是變長的那一段，連它原本就有的前半；好幾個群組給的各到各的時候，合起來的這一段就只到先結束的那個為止。給的是哪個群組，看的也是不一樣的那一刻：
-/// 同一段裡可以先後由不同的群組給，改到的是那一刻在給的。能做的事從頭到尾都一樣（只有自己那份分享的設定變了）的，說現在這一段。
-/// Who, on which tunnel, and what they have. One stretch is told: of how things are to be, the one that holds at the first moment what they can do isn't what it was,
-/// from where that stretch begins (left out when it is so now) until the next change that comes by itself. So where something merely lasts longer it is the stretch that got longer, the
+/// 同一段裡可以先後由不同的群組給，改到的是那一刻在給的。能做的事從頭到尾都一樣（只有自己那份分享的設定變了）的，從現在這一段說起。
+/// Who, on which tunnel, and what they have. It is told from the first moment what they can do isn't what it was: the stretch, of how things are to be, that holds then,
+/// from where it begins (left out when it is so now) until the next change that comes by itself; the next few are in `then`, in order, and beyond those only how many more changes there are (`more_later`). Where that isn't for this person to hear (`every_moment`, see [`Reader`]) both are null.
+/// So where something merely lasts longer it is the stretch that got longer, the
 /// part they had anyway included; and what several groups give together lasts, as such, only until the first of them is over. Which group gives it is looked at in that first moment as well:
-/// one stretch can come from several groups in turn, and what changed is what gives it then. Where what they can do is the same throughout (only the settings of their own share changed), the present stretch is told.
-fn entry(e: &Entry, before: &World, after: &World) -> Value {
+/// one stretch can come from several groups in turn, and what changed is what gives it then. Where what they can do is the same throughout (only the settings of their own share changed), it is told from the present stretch on.
+fn entry(e: &Entry, before: &World, after: &World, every_moment: bool) -> Value {
     let label = |id: i64| after.groups.get(&id).or(before.groups.get(&id)).map(|g| g.label.clone());
     let differs = e.will.differs_from(&e.was, &before.now).unwrap_or(&before.now);
-    let (from, until) = (e.will.since(differs), e.will.next_after(differs));
-    let then = after.at(differs);
-    let held = match e.who {
-        Who::Person(person) => Held::by(&then, e.tunnel, person),
-        Who::Group { share, .. } => Held::promised(&then, share),
+    let stretch = |at: &str| {
+        let then = after.at(at);
+        let held = match e.who {
+            Who::Person(person) => Held::by(&then, e.tunnel, person),
+            Who::Group { share, .. } => Held::promised(&then, share),
+        };
+        json!({
+            "group": held.as_ref().and_then(|h| h.group.as_ref()),
+            "permission": held.as_ref().map(|h| h.permission_type),
+            "every_account": held.as_ref().is_some_and(|h| h.every_account),
+            "accounts": held.as_ref().map(|h| h.accounts.as_slice()).unwrap_or_default(),
+            "expires_at": e.will.next_after(at).map(db_to_iso_utc_z),
+            "from": e.will.since(at).map(db_to_iso_utc_z),
+        })
     };
-    let (user, group) = match e.who {
-        Who::Person(id) => (Some(after.name(id)), held.as_ref().and_then(|h| h.group.clone())),
-        Who::Group { group, .. } => (None, label(group)),
-    };
-    json!({
-        "tunnel": after.tunnels.get(&e.tunnel).or(before.tunnels.get(&e.tunnel)).map(|t| &t.name),
-        "user": user,
-        "group": group,
-        "permission": held.as_ref().map(|h| h.permission_type),
-        "every_account": held.as_ref().is_some_and(|h| h.every_account),
-        "accounts": held.as_ref().map(|h| h.accounts.as_slice()).unwrap_or_default(),
-        "expires_at": until.map(db_to_iso_utc_z),
-        "from": from.map(db_to_iso_utc_z),
-    })
+    let mut next: Vec<&str> = e.will.later.iter().map(|(at, _)| at.as_str()).filter(|at| *at > differs).collect();
+    // 最後什麼都沒有了：前一段說得到的話，它的「到什麼時候」就說了。/ Nothing left at the end: the stretch before it says so by its own end, when that one is told.
+    if next.len().saturating_sub(1) <= NEXT && next.last().is_some_and(|at| e.will.at(at).is_none()) {
+        next.pop();
+    }
+    let mut said = stretch(differs);
+    said.put("tunnel", json!(after.tunnels.get(&e.tunnel).or(before.tunnels.get(&e.tunnel)).map(|t| &t.name)));
+    match e.who {
+        Who::Person(id) => said.put("user", json!(after.name(id))),
+        Who::Group { group, .. } => {
+            said.put("user", Value::Null);
+            said.put("group", json!(label(group)));
+        }
+    }
+    let then = every_moment.then(|| next.iter().take(NEXT).map(|at| stretch(at)).collect::<Vec<_>>());
+    said.put("then", json!(then));
+    said.put("more_later", json!(every_moment.then(|| next.len().saturating_sub(NEXT))));
+    said
 }
 
 #[cfg(test)]
@@ -102,9 +122,11 @@ mod tests {
     fn cli(host: &str, verified: bool) -> Actor {
         alice(Via::Cli { host: host.into(), sign_in: 41, verified })
     }
+    /// alice 管得了 nas：分享它的人都是。/ alice manages nas, as whoever shares it does.
     fn after(w: &World, by: &Actor, change: Change) -> Option<Told> {
+        let w = w.clone().with_row(ALICE, own(Admin, &[]));
         let then = w.apply(std::slice::from_ref(&change)).unwrap();
-        told(w, &then, &lines(w, &then), &[change], by)
+        told(&w, &then, &lines(&w, &then), &[change], by)
     }
     fn share(person: i64) -> Change {
         Change::Share { tunnel: NAS, person, by: ALICE, level: View, accounts: [PI].into(), expires_at: Some(NEXT_WEEK.into()) }
@@ -149,7 +171,7 @@ mod tests {
                 had.clone(),
                 cli("natlee-mbp", true),
                 Change::Grant { request: 12, tunnel: NAS, person: BOB, by: ALICE, level: Some(Edit), accounts: [SU].into(), until: EVENING.into() },
-                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, root, until 2026-12-24 18:40 UTC). Not you? Revoke it on the API page."),
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, root, until 2026-12-24 18:40 UTC; then VIEW: pi). Not you? Revoke it on the API page."),
             ),
             // 現在跟原本一樣，只有另一個群組結束之後才不同：不能說成「管理」到下禮拜。/ The same as before for now, and different only once another group's share is over: it isn't ADMIN until next week.
             (
@@ -158,12 +180,12 @@ mod tests {
                 Change::GroupShare { tunnel: NAS, group: LEADS, by: ALICE, level: View, accounts: [PI].into(), expires_at: Some(NEXT_WEEK.into()) },
                 format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 18:40 UTC: VIEW: pi, until 2026-12-31 15:59 UTC, through the group leads). Not you? Revoke it on the API page."),
             ),
-            // 兩個群組合成一列，各到各的時候：說的是現在這一段，到先結束的那個為止。/ Two groups make one row and end at different times: this first stretch is told, until the first of them is over.
+            // 兩個群組合成一列，各到各的時候：先說現在這一段，到先結束的那個為止，再說接著的。/ Two groups make one row and end at different times: this first stretch is told, until the first of them is over, and then what follows.
             (
                 nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ROOT, Edit, &[PI], Some(EVENING)).with_group(LEADS, None, "leads", &[BOB]).stored(),
                 cli("natlee-mbp", true),
                 Change::GroupShare { tunnel: NAS, group: LEADS, by: ALICE, level: View, accounts: [DEPLOY].into(), expires_at: Some(NEXT_WEEK.into()) },
-                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, deploy, until 2026-12-24 18:40 UTC, through the group ops). Not you? Revoke it on the API page."),
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, deploy, until 2026-12-24 18:40 UTC, through the group ops; then VIEW: deploy, until 2026-12-31 15:59 UTC, through the group leads). Not you? Revoke it on the API page."),
             ),
             // 只是期限變晚：現在說的就是全部，沒有「從什麼時候起」。/ Only a later end: what holds now says it all, with no "from when".
             (
@@ -172,12 +194,12 @@ mod tests {
                 Change::Edit { tunnel: NAS, person: BOB, level: None, accounts: None, expires_at: Some(Some(EVENING.into())) },
                 format!("{natlee} changed sharing with your account: bob on nas (VIEW: pi, until 2026-12-24 18:40 UTC). Not you? Revoke it on the API page."),
             ),
-            // 馬上就變少、晚上才在別的地方多一點：說的是現在這一段。/ Less right away, and a little more elsewhere tonight: what holds now is told.
+            // 馬上就變少、晚上才在別的地方多一點：先說現在這一段。/ Less right away, and a little more elsewhere tonight: what holds now is told first.
             (
                 nas().with_ops(View, &[PI, DEPLOY], &[BOB]).with_row(BOB, raised(own(View, &[PI]), Admin, EVENING)).stored(),
                 cli("natlee-mbp", true),
                 Change::Edit { tunnel: NAS, person: BOB, level: Some(Edit), accounts: Some([PI].into()), expires_at: Some(Some(NOON.into())) },
-                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, until 2026-12-24 12:00 UTC). Not you? Revoke it on the API page."),
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, until 2026-12-24 12:00 UTC; then VIEW: pi, deploy, through the group ops). Not you? Revoke it on the API page."),
             ),
             // 中午起先變少，之後才拖得比原本久：從第一次不一樣的中午說起，不能只說後面多出來的那一截。/ Less from noon on, and only later for longer than before: it is told from noon, where it first differs, and not from where there is more.
             (
@@ -220,7 +242,18 @@ mod tests {
                 nas().with_group(LEADS, None, "leads", &[CAROL]).with_share(44, LEADS, ROOT, Admin, &[], None).with_row(CAROL, until(own(View, &[]), NEXT_WEEK)).with_night(View, &[PI], &[BOB]).with_row(BOB, until(own(View, &[PI]), EVENING)).stored(),
                 cli("natlee-mbp", true),
                 Change::Edit { tunnel: NAS, person: BOB, level: None, accounts: None, expires_at: Some(Some(NOON.into())) },
-                format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 12:00 UTC: no access until 2026-12-31 15:59 UTC). Not you? Revoke it on the API page."),
+                format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 12:00 UTC: no access until 2026-12-31 15:59 UTC; then VIEW: pi, through the group night-shift). Not you? Revoke it on the API page."),
+            ),
+            // 之後還會變四次：接著的兩段說出來，其餘的只說還有幾次。/ Four more changes to come: the two stretches that follow are told, and of the rest how many there are.
+            (
+                nas()
+                    .with_group(OPS, None, "ops", &[BOB])
+                    .with_share(OPS_SHARE, OPS, ROOT, View, &[PI], Some(NEXT_WEEK))
+                    .with_row(BOB, and_for_a_while(and_for_a_while(until(own(View, &[PI]), EVENING), SU, "2026-12-24 11:00:00.000000"), DEPLOY, NOON))
+                    .stored(),
+                cli("natlee-mbp", true),
+                Change::Edit { tunnel: NAS, person: BOB, level: Some(Edit), accounts: None, expires_at: None },
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, root, deploy, until 2026-12-24 11:00 UTC; then EDIT: pi, deploy, until 2026-12-24 12:00 UTC; then EDIT: pi, until 2026-12-24 18:40 UTC; and 2 more changes after that). Not you? Revoke it on the API page."),
             ),
             // 還沒有人的群組，期限提早：說的是中午起，不是現在還有的。/ A group nobody is in yet, with an earlier end: it is told from noon on, not what the share still gives now.
             (
@@ -243,12 +276,50 @@ mod tests {
         }
     }
 
+    /// 之後還會怎樣，只說給管得了那條通道的人，和說的就是自己的時候；別人的說 null，不是「之後沒有了」。
+    /// What comes later is told to those who manage the tunnel, and of oneself; of anybody else it is null, which isn't "nothing after that".
+    #[test]
+    fn a_notice_tells_what_comes_later_only_to_those_who_manage_the_tunnel() {
+        // heidi 到中午為止只是「檢視」，之後經由 leads 又是「管理」，heidi 自己的群組那時才算數。frank 傍晚之前還有 ops，之後還有 payroll：後面那個 heidi 不會知道。
+        // Until noon heidi has VIEW only and after that is ADMIN through leads, which is when heidi's own group counts. frank has ops until the evening and payroll after that: of the second heidi has no way to know.
+        let w = nas()
+            .with_group(LEADS, None, "leads", &[HEIDI])
+            .with_share(44, LEADS, ROOT, Admin, &[], None)
+            .with_row(HEIDI, until(own(View, &[]), NOON))
+            .with_group(DAY, Some(HEIDI), "day-shift", &[FRANK])
+            .with_share(DAY_SHARE, DAY, HEIDI, View, &[SU], None)
+            .with_group(OPS, None, "ops", &[FRANK])
+            .with_share(OPS_SHARE, OPS, ROOT, Edit, &[PI], Some(EVENING))
+            .with_group(TEAM, None, "payroll", &[FRANK])
+            .with_share(TEAM_SHARE, TEAM, ROOT, View, &[PI], None)
+            .stored();
+        let out = || Change::Members { group: DAY, edit: MemberEdit::Delta { add: [].into(), remove: [FRANK].into() } };
+        let leaves = Change::End { tunnel: NAS, person: HEIDI };
+        let payroll = json!([{ "group": "payroll", "permission": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "from": "2026-12-24T18:40:00Z" }]);
+        for (what, by, change, about, then, more_later) in [
+            ("a tunnel one doesn't manage", (HEIDI, "heidi"), out(), "frank", Value::Null, Value::Null),
+            ("the owner", (ROOT, "root"), out(), "frank", payroll, json!(0)),
+            ("oneself", (HEIDI, "heidi"), leaves, "heidi", json!([]), json!(0)),
+        ] {
+            let told = after(&w, &Actor { via: Via::Token { name: "ci".into() }, ..Actor::web(by.0, by.1) }, change).expect("a notice");
+            let one = told.data["changes"].as_array().unwrap().iter().find(|c| c["user"] == about).unwrap_or_else(|| panic!("{what}: {}", told.data));
+            assert_eq!((&one["then"], &one["more_later"]), (&then, &more_later), "{what}: {one}");
+        }
+    }
+
     #[test]
     fn a_notice_carries_what_a_webhook_needs() {
         let one = after(&nas(), &cli("natlee-mbp", true), share(BOB)).expect("a notice");
-        let bob = json!({ "tunnel": "nas", "user": "bob", "group": null, "permission": "view", "every_account": false, "accounts": ["pi"], "expires_at": "2026-12-31T15:59:00Z", "from": null });
+        let bob = json!({ "tunnel": "nas", "user": "bob", "group": null, "permission": "view", "every_account": false, "accounts": ["pi"], "expires_at": "2026-12-31T15:59:00Z", "from": null, "then": [], "more_later": 0 });
         assert_eq!((one.person, one.tunnel), (ALICE, Some(NAS)));
         assert_eq!(one.data, json!({ "via": { "kind": "cli", "name": "natlee-mbp", "sign_in": 41, "verified": true }, "changes": [bob], "others": 0 }));
+
+        // 接著的每一段，寫法跟第一段一樣，少的是通道和人。/ Each stretch that follows is written as the first one is, but for the tunnel and the person.
+        let had = nas().with_row(BOB, own(View, &[PI])).stored();
+        let grant = Change::Grant { request: 12, tunnel: NAS, person: BOB, by: ALICE, level: Some(Edit), accounts: [SU].into(), until: EVENING.into() };
+        let for_now = after(&had, &cli("natlee-mbp", true), grant).expect("a notice");
+        let then = json!([{ "group": null, "permission": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "from": "2026-12-24T18:40:00Z" }]);
+        assert_eq!((&for_now.data["changes"][0]["then"], &for_now.data["changes"][0]["more_later"]), (&then, &json!(0)));
 
         // 一個群組分享了兩條通道：沒有哪一條可以當這則通知的通道。/ A group shared on two tunnels: neither of them is the notice's tunnel.
         let mut w = nas().with_ops(View, &[PI], &[BOB]);

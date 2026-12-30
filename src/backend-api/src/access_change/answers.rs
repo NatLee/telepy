@@ -2,7 +2,7 @@
 //! What is answered when a change was not made, what the groups would still give without settings of one's own, and who a
 //! change would give something to or take something from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -12,6 +12,7 @@ use super::held::Held;
 use super::lines::{lines, Line, Shift};
 use super::only::Beyond;
 use super::rules::Refusal;
+use super::steps::{one, steps, Reader};
 use super::timeline::{Access, Accounts, Timeline};
 use super::words::{giver, what};
 use super::world::{Group, Row, Tunnel, World};
@@ -156,6 +157,9 @@ pub struct Outlook {
     /// 那一列不再是那樣之後，群組給什麼。`from` = 從哪一刻起；自己的分享到期就馬上接著的話是 null。
     /// What the groups give once the row is no longer so. `from` = from which moment on; null when it follows at once on the end of their own share.
     pub after: Option<Value>,
+    /// 之後的每一次改變（`{ from, held }`）：從哪一刻起、那時有什麼，null 就是什麼都沒有了。上面兩格說的都在裡面；它們留給 3.2 以前的 `telepy`。
+    /// Every later change (`{ from, held }`): since when, and what is held then, null for nothing. It has all that the two above say; those stay for a `telepy` up to 3.2.
+    pub ahead: Vec<Value>,
 }
 
 /// 一條通道的名單上，每一列之後會怎樣。/ What becomes of every row of a tunnel's list.
@@ -163,10 +167,20 @@ pub fn outlook(now: &World, tunnel: i64) -> BTreeMap<i64, Outlook> {
     let Some(on) = now.tunnels.get(&tunnel) else { return BTreeMap::new() };
     let mut lines = now.timelines(tunnel);
     let rows = now.rows.range((tunnel, i64::MIN)..=(tunnel, i64::MAX));
+    // 每個時刻只推算一次。/ Each moment is worked out once.
+    let mut then: BTreeMap<String, World> = BTreeMap::new();
     let one = |(&(_, person), row): (&(i64, i64), &Row)| {
-        let line = lines.remove(&person).filter(|_| row.group_share.is_some());
-        let own = || Outlook { ends: row.expires_at.clone(), after: after_end(now, tunnel, person) };
-        (person, line.map_or_else(own, |line| through_groups(now, (tunnel, person), &line, |moment| row.alone(moment).access(on))))
+        let line = lines.remove(&person).unwrap_or_else(Timeline::nothing);
+        let own = row.group_share.is_none();
+        let (ends, after) = if own { (row.expires_at.clone(), after_end(now, tunnel, person)) } else { through_groups(now, (tunnel, person), &line, |moment| row.alone(moment).access(on)) };
+        // 自己的分享到期、群組還給一樣的：能做的事沒變，那一列卻換成群組的了，所以也算一次。
+        // Their own share ends and a group gives the same: nothing changes in what they can do, yet the row turns into the group's, so it counts as well.
+        let turns: BTreeSet<&str> = line.later.iter().map(|(at, _)| at.as_str()).chain(row.expires_at.as_deref().filter(|_| own)).collect();
+        let step = |at: &str| {
+            let then = then.entry(at.to_string()).or_insert_with(|| now.at(at));
+            json!({ "from": db_to_iso_utc_z(at), "held": Held::by(then, tunnel, person) })
+        };
+        (person, Outlook { ends, after, ahead: turns.into_iter().map(step).collect() })
     };
     rows.map(one).collect()
 }
@@ -176,10 +190,10 @@ pub fn outlook(now: &World, tunnel: i64) -> BTreeMap<i64, Outlook> {
 /// A row that comes through groups: of what several give together, the part of the first one to end goes with it; and a personal group's stops
 /// once its maker no longer manages the tunnel. `alone` = what the row by itself comes to by a moment (what was approved for a while has ended,
 /// which the list says): the first moment that differs from it is when the groups' part changed.
-fn through_groups(now: &World, (tunnel, person): (i64, i64), line: &Timeline, alone: impl Fn(&str) -> Access) -> Outlook {
+fn through_groups(now: &World, (tunnel, person): (i64, i64), line: &Timeline, alone: impl Fn(&str) -> Access) -> (Option<String>, Option<Value>) {
     let changed = || line.later.iter().skip_while(|(at, has)| *has == alone(at));
     let left = changed().find(|(_, has)| !has.is_none()).and_then(|(at, has)| by_group(&now.at(at), (tunnel, person), has.more_than(&alone(at)), Some(at)));
-    Outlook { ends: changed().find(|(_, has)| has.is_none()).map(|(at, _)| at.clone()), after: left }
+    (changed().find(|(_, has)| has.is_none()).map(|(at, _)| at.clone()), left)
 }
 
 /// 自己的分享到期之後，群組給這個人什麼：第一段有東西的時候。`from` = 從哪一刻起，null = 到期的那一刻就接著；沒有期限、沒有自己的分享，或
@@ -217,11 +231,12 @@ pub fn fallback(before: &World, after: &World, tunnel: i64, person: i64) -> Opti
 
 /// 從 `now` 改成 `then` 的話，誰會多了、少了哪些通道，誰在同一條通道上的權限或帳號會變，和幾筆群組分享會結束。
 /// Going from `now` to `then`: who gains and who loses which tunnels, whose level or accounts change on one they keep, and
-/// how many group shares end.
-pub(super) fn preview(now: &World, then: &World) -> Value {
+/// how many group shares end. `me`: see [`Reader`].
+pub(super) fn preview(now: &World, then: &World, me: Option<i64>) -> Value {
     let lines = lines(now, then);
+    let mut reader = Reader::new(now, me);
     let name = |l: &Line| now.tunnels.get(&l.tunnel).map(|t| t.name.as_str());
-    let people = |tunnel: &dyn Fn(&Line) -> Option<Value>| {
+    let people = |tunnel: &mut dyn FnMut(&Line) -> Option<Value>| {
         let mut found: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
         for l in &lines {
             if let Some(t) = tunnel(l) {
@@ -231,15 +246,15 @@ pub(super) fn preview(now: &World, then: &World) -> Value {
         let person = |(id, tunnels)| json!({ "user_id": id, "username": now.name(id), "is_active": now.people.get(&id).is_some_and(|p| p.active), "tunnels": tunnels });
         found.into_iter().map(person).collect::<Vec<_>>()
     };
-    let side = |shift: Shift| people(&|l| (l.shift() == shift).then(|| json!({ "id": l.tunnel, "name": name(l) })));
-    let changed = people(&|l| {
+    let side = |shift: Shift| people(&mut |l| (l.shift() == shift).then(|| json!({ "id": l.tunnel, "name": name(l) })));
+    let changed = people(&mut |l| {
         if matches!(l.shift(), Shift::Gained | Shift::Lost) {
             return None;
         }
-        let more = l.will.more_from(&l.was, &now.now);
-        let at = more.or_else(|| l.will.differs_from(&l.was, &now.now))?;
-        let from = Some(at).filter(|at| *at > now.now.as_str()).map(db_to_iso_utc_z);
-        Some(json!({ "id": l.tunnel, "name": name(l), "more": more.is_some(), "before": access(l.was.at(at)), "after": access(l.will.at(at)), "from": from }))
+        let steps = steps(&l.was, &l.will, &now.now, |at| (access(l.was.at(at)), access(l.will.at(at))));
+        let told = one(&steps)?;
+        let every_moment = reader.hears_all(l.tunnel, Some(l.person)).then_some(&steps);
+        Some(json!({ "id": l.tunnel, "name": name(l), "more": told.more, "before": told.before, "after": told.after, "from": told.from, "steps": every_moment }))
     });
     let ended = now.shares.keys().filter(|id| !then.shares.contains_key(id)).count();
     json!({ "gain": side(Shift::Gained), "lose": side(Shift::Lost), "changed": changed, "shares": ended })
@@ -349,7 +364,7 @@ mod tests {
             (Change::DeleteGroup { group: OPS }, json!({ "gain": [], "lose": [&carol, &dave, &erin], "changed": [], "shares": 1 })),
         ];
         for (change, want) in cases {
-            assert_eq!(preview(&w, &w.apply(std::slice::from_ref(&change)).unwrap()), want, "{change:?}");
+            assert_eq!(preview(&w, &w.apply(std::slice::from_ref(&change)).unwrap(), None), want, "{change:?}");
         }
     }
 
@@ -363,16 +378,20 @@ mod tests {
             .with_share(44, LEADS, ROOT, Admin, &[], None)
             .with_row(BOB, until(own(Edit, &[SU]), NOON))
             .stored();
-        let leads = |all: &[i64]| preview(&w, &w.apply(&[Change::Members { group: LEADS, edit: MemberEdit::Exactly(all.iter().copied().collect()) }]).unwrap());
+        let leads = |all: &[i64]| preview(&w, &w.apply(&[Change::Members { group: LEADS, edit: MemberEdit::Exactly(all.iter().copied().collect()) }]).unwrap(), None);
         let access = |level: Value, every: bool, accounts: &[&str]| json!({ "permission_type": level, "every_account": every, "accounts": accounts });
         let (all, pi, nothing) = (access(json!("admin"), true, &[]), access(json!("view"), false, &["pi"]), access(Value::Null, false, &[]));
-        let who = |id: i64, name: &str, more: bool, before: &Value, after: &Value, from: Value| {
-            json!({ "user_id": id, "username": name, "is_active": true, "tunnels": [{ "id": NAS, "name": "nas", "more": more, "before": before, "after": after, "from": from }] })
+        let who = |id: i64, name: &str, more: bool, before: &Value, after: &Value, from: Value, steps: Value| {
+            json!({ "user_id": id, "username": name, "is_active": true, "tunnels": [{ "id": NAS, "name": "nas", "more": more, "before": before, "after": after, "from": from, "steps": steps }] })
         };
+        let noon = json!(db_to_iso_utc_z(NOON));
+        let step = |from: &Value, before: &Value, after: &Value, more: bool| json!({ "from": from, "before": before, "after": after, "more": more });
+        let (now, own) = (Value::Null, access(json!("edit"), false, &["root"]));
+        // 每一刻都有，第一個是現在：bob 要到中午才不同。/ Every moment is there, the first is now: for bob it differs only from noon on.
         let changed = [
-            who(BOB, "bob", true, &nothing, &all, json!(db_to_iso_utc_z(NOON))),
-            who(DAVE, "dave", true, &pi, &all, Value::Null),
-            who(FRANK, "frank", false, &all, &pi, Value::Null),
+            who(BOB, "bob", true, &nothing, &all, noon.clone(), json!([step(&now, &own, &own, false), step(&noon, &nothing, &all, true)])),
+            who(DAVE, "dave", true, &pi, &all, Value::Null, json!([step(&now, &pi, &all, true)])),
+            who(FRANK, "frank", false, &all, &pi, Value::Null, json!([step(&now, &all, &pi, false)])),
         ];
         assert_eq!(leads(&[BOB, DAVE]), json!({ "gain": [], "lose": [], "changed": changed, "shares": 0 }));
         assert_eq!(leads(&[FRANK])["changed"], json!([]), "the same members");
@@ -511,6 +530,47 @@ mod tests {
         let bob = outlook(&sample("their own share gives more and ends"), NAS).remove(&BOB).unwrap();
         let after = bob.after.unwrap();
         assert_eq!((bob.ends.as_deref(), &after["group"], &after["from"]), (Some(NOON), &json!("ops"), &Value::Null));
+    }
+
+    /// 名單上的一列之後的每一次改變：從哪一刻起、那時有什麼。網頁和指令列照著列，所以每一筆都要跟真的走到那一刻的樣子一樣。
+    /// Every later change of a row on the list: since when, and what is held then. The web and the command line write it out as it is, so each has to be what
+    /// really holds once that moment has come.
+    #[test]
+    fn a_row_says_every_later_change_and_what_is_held_from_then_on() {
+        let sample = |name: &str| samples().into_iter().find(|(what, _)| *what == name).unwrap_or_else(|| panic!("{name}")).1;
+        let needless = "a raise that a group makes needless at noon, and a group that hung on it";
+        let cases: [(&str, World, i64, &[&str]); 11] = [
+            ("for good", sample("a share of their own"), BOB, &[]),
+            ("its own end", sample("a share of their own that ends"), BOB, &["12:00 nothing"]),
+            ("one account for a while", sample("one account for a while"), BOB, &["18:40 view, pi"]),
+            ("raised for a while", sample("raised for a while"), BOB, &["18:40 view, pi"]),
+            ("raised, on a share that ends first", sample("raised, and the share ends before that"), BOB, &["12:00 nothing"]),
+            ("a group after its end", sample("their own share gives more and ends"), BOB, &["12:00 view, pi (ops)"]),
+            // 能做的事一樣，可是那一列換成群組的了，名單上看得出來：說。/ What they can do is the same, but the row turns into the group's, which the list shows: told.
+            ("a group that gives the same after its end", nas().with_ops(View, &[PI], &[BOB]).with_row(BOB, until(own(View, &[PI]), NOON)), BOB, &["12:00 view, pi (ops)"]),
+            ("a group for a while after its end", sample("their own share ends, the group's share ends later"), BOB, &["12:00 view, root until 2026-12-24 (ops)", "18:40 nothing"]),
+            ("a gap between two groups", sample("two groups, one after the other"), BOB, &["12:00 nothing", "18:40 view, deploy (night-shift)"]),
+            // 從一個群組換到另一個、能做的一樣：對誰都沒有差別，不說。/ From one group to another with the same rights: it makes no difference to anybody, so it isn't told.
+            ("another group with the same", sample(needless), BOB, &[]),
+            ("a group that hung on somebody's raise", sample(needless), DAVE, &["12:00 nothing"]),
+        ];
+        for (what, w, person, want) in cases {
+            let ahead = outlook(&w.stored(), NAS).remove(&person).unwrap().ahead;
+            assert_eq!(ahead.iter().map(|step| format!("{} {}", &step["from"].as_str().unwrap()[11..16], held_in_short(&step["held"]))).collect::<Vec<_>>(), want, "{what}");
+        }
+        let rights = |held: Value| [held["permission_type"].clone(), held["every_account"].clone(), held["accounts"].clone()];
+        let mut seen = 0;
+        for (what, w) in samples() {
+            for (person, look) in outlook(&w, NAS) {
+                for moment in w.ends(NAS).iter().filter(|end| **end > w.now) {
+                    let by_then = |step: &&Value| step["from"].as_str().unwrap() <= db_to_iso_utc_z(moment).as_str();
+                    let told = look.ahead.iter().rev().find(by_then).map_or_else(|| json!(Held::by(&w, NAS, person)), |step| step["held"].clone());
+                    assert_eq!(rights(told), rights(json!(Held::by(&w.at(moment), NAS, person))), "{what}: {person} at {moment}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 20, "{seen} moments were looked at");
     }
 
     /// 自己的分享到期之後有好幾段的話，說的是第一段：那時候還進得來，就不能因為之後有一段更多的而說中間進不來。

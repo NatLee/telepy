@@ -6,11 +6,12 @@
 use crate::common;
 
 use axum::http::{Method, StatusCode};
-use common::lab::Lab;
+use common::lab::{Lab, LabUser};
 use common::log::said_of;
 use serde_json::{json, Value};
 use telepy_server::permissions::Permission::View;
-use telepy_server::{access_change, db};
+use telepy_server::access_change::Change;
+use telepy_server::{access_change, db, util};
 
 async fn item(lab: &Lab, token: &str, id: i64) -> Option<Value> {
     let r = lab.app.get("/api/reverse/server/dashboard", Some(token)).await;
@@ -172,6 +173,37 @@ async fn a_request_is_declined_only_once_people_can_be_told() {
     assert!(log.last().is_some_and(|line| line.contains("alice declined bob's request for a deleted account")), "{log:?}");
     let told: Vec<Value> = inbox.all().into_iter().filter(|m| m["action"] == "ACCESS-REQUEST-DECIDED").collect();
     assert!(told.len() == 1 && told[0]["details"].as_str().unwrap().contains("a deleted account"), "{told:?}");
+}
+
+/// 核可了一個申請，對方真的用得到什麼時候，就說到什麼時候：自己的分享比核可的先到期，就是它到期的那一刻。
+/// Whoever asked is told until when they really have it: where their own share ends before the approval does, that is the end.
+#[tokio::test]
+async fn an_approval_says_until_when_it_really_lasts() {
+    let Some(s) = crate::who_gets_what::Scene::start().await else { return };
+    let ends = util::db_time(chrono::Utc::now() + chrono::Duration::try_minutes(30).unwrap());
+    let dave = s.lab.user("dave").await;
+    let share = |who: &LabUser, expires_at: Option<String>| Change::Share { tunnel: s.nas, person: who.id, by: s.alice.id, level: View, accounts: [].into(), expires_at };
+    s.change(&s.alice, share(&s.bob, Some(ends.clone()))).await.unwrap();
+    s.change(&s.alice, share(&s.carol, None)).await.unwrap();
+    s.change(&s.alice, share(&dave, Some(ends.clone()))).await.unwrap();
+    for (who, share_ends, given_meanwhile) in [(&s.bob, Some(&ends), false), (&s.carol, None, false), (&dave, Some(&ends), true)] {
+        let rid = s.asks(who, json!({ "account_ids": [s.root], "duration_secs": 7200 })).await;
+        // 等的時候，有人直接給了同一個登入帳號：核可了也沒有多什麼，還是只到分享到期。
+        // While it waits somebody gives the same login account outright: the approval adds nothing, and it still lasts only as long as the share.
+        if given_meanwhile {
+            s.change(&s.alice, Change::Edit { tunnel: s.nas, person: who.id, level: None, accounts: Some([s.root].into()), expires_at: None }).await.unwrap();
+        }
+        let mut inbox = s.inbox(who);
+        let r = s.lab.app.post(&format!("/api/reverse/access-requests/{rid}/approve"), Some(&s.alice.token), json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let told: Vec<Value> = inbox.all().into_iter().filter(|m| m["action"] == "ACCESS-REQUEST-DECIDED").collect();
+        let (at, minutes) = match &share_ends {
+            Some(end) => (json!(util::db_to_iso_utc_z(end)), util::utc_minutes(end)),
+            // 沒有比較早的，就是核可的那個時間。/ With nothing that ends earlier it is the approval's own.
+            None => (r.json["ends_at"].clone(), util::utc_minutes(r.json["ends_at"].as_str().unwrap())),
+        };
+        assert!(told.len() == 1 && told[0]["ends_at"] == at && told[0]["details"].as_str().unwrap().ends_with(&format!("root until {minutes}")), "{}: {told:?}, not {at}", who.username);
+    }
 }
 
 /// 核可的時候，申請要的登入帳號有的已經刪掉了：給了什麼就說什麼，不說給不出去的；全都不在了，也不會說成有給。

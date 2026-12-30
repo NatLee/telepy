@@ -1,0 +1,32 @@
+{
+    "_": "How a change of somebody's access is read. `cases`: every moment of it (`steps` of AccessChange: since when, what is held without the change → with it) and the stretches in which it makes a difference. `in_two`: the same where the server tells only two moments (`before`/`after`, `later`, `until`). Read by the tests of src/cli/src/cmd/share/moments.rs and src/frontend/src/lib/alsoReached.ts: both have to read a change the same way. Times are of one and the same day.",
+    "held": {
+        "nothing": null,
+        "view": { "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": null, "group_id": null, "personal": false, "owner": null },
+        "edit": { "permission_type": "edit", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": null, "group_id": null, "personal": false, "owner": null },
+        "admin": { "permission_type": "admin", "every_account": true, "accounts": [], "expires_at": null, "group": null, "group_id": null, "personal": false, "owner": null },
+        "ops": { "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": "ops", "group_id": 3, "personal": false, "owner": null },
+        "leads": { "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": "leads", "group_id": 9, "personal": false, "owner": null }
+    },
+    "cases": [
+        { "what": "nothing makes a difference", "steps": ["now view → view", "04:00 nothing → nothing"], "stretches": [] },
+        { "what": "at once and for good", "steps": ["now view → edit"], "stretches": ["now view → edit"] },
+        { "what": "at once, for a while", "steps": ["now view → edit", "04:00 view → view"], "stretches": ["now view → edit until 04:00"] },
+        { "what": "less now, and more once a raise would have been over", "steps": ["now admin → edit", "04:00 view → edit"], "stretches": ["now admin → edit", "04:00 view → edit"] },
+        { "what": "taken away what would have ended anyway", "steps": ["now view → nothing", "04:00 nothing → nothing"], "stretches": ["now view → nothing"] },
+        { "what": "given what a group would have given later anyway", "steps": ["now nothing → view", "04:00 ops → view"], "stretches": ["now nothing → view"] },
+        { "what": "only later", "steps": ["now view → view", "04:00 view → nothing"], "stretches": ["04:00 view → nothing"] },
+        { "what": "only later, and for a while", "steps": ["now view → view", "04:00 nothing → view", "10:40 nothing → nothing"], "stretches": ["04:00 nothing → view until 10:40"] },
+        { "what": "three times", "steps": ["now view → admin", "04:00 nothing → admin", "10:40 nothing → view"], "stretches": ["now view → admin", "04:00 nothing → admin", "10:40 nothing → view"] },
+        { "what": "the same in between", "steps": ["now view → edit", "04:00 view → view", "10:40 nothing → view"], "stretches": ["now view → edit until 04:00", "10:40 nothing → view"] },
+        { "what": "through one group and then another", "steps": ["now ops → nothing", "04:00 leads → nothing", "10:40 nothing → nothing"], "stretches": ["now ops → nothing"] },
+        { "what": "nothing for a while, until a group takes over", "steps": ["now view → nothing", "04:00 ops → ops"], "stretches": ["now view → nothing until 04:00"] }
+    ],
+    "in_two": [
+        { "what": "at once and for good", "told": ["now view → edit"], "until": null, "stretches": ["now view → edit"] },
+        { "what": "at once, for a while", "told": ["now view → edit"], "until": "10:40", "stretches": ["now view → edit until 10:40"] },
+        { "what": "now and later: what has an end is the later one", "told": ["now admin → edit", "04:00 view → edit"], "until": "10:40", "stretches": ["now admin → edit", "04:00 view → edit until 10:40"] },
+        { "what": "only later", "told": ["now view → view", "04:00 view → nothing"], "until": null, "stretches": ["04:00 view → nothing"] },
+        { "what": "only the group is another", "told": ["now ops → leads"], "until": null, "stretches": [] }
+    ]
+}

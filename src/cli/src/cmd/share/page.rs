@@ -111,9 +111,7 @@ impl<'a> Giving<'a> {
         let given = |group: &&'a Who| Some(Gives { group: group.text(), what: Access::of(group.share.as_ref()?)?.ends_by(end.clone()), from: None });
         let mut all: Vec<Gives> = now.iter().filter_map(given).collect();
         if !now.iter().any(|group| Some(group.id) == id) {
-            let named = self.on.people.lets_in(&self.who.name, id).into_iter().find(|group| Some(group.id) == id);
-            let group = named.map_or_else(|| format!("group:{}", s(next, "group")), Who::text);
-            all.extend(Access::of(next).map(|what| Gives { group, what, from: next.at("from").as_str() }));
+            all.extend(Access::of(next).map(|what| Gives { group: self.on.people.giver(next), what, from: next.at("from").as_str() }));
         }
         // 兩份名單之間剛改過：照對方那一列寫的。/ It changed between the two lists: by what their row says.
         if all.is_empty() {

@@ -7,6 +7,7 @@
 use super::access::{self, Access};
 use super::change::{self, Change, Did, Line, Live, Making, Next, Question, Request, Statement, Told};
 use super::menu::{self, Menus, Spot, Tunnel};
+use super::moments::{self, Stay};
 use super::tokens;
 use super::who::{Kind, Who};
 use super::*;
@@ -137,7 +138,7 @@ impl<'a> Taking<'a> {
     /// 要說的全部，沒有縮短的。/ All there is to say, with nothing shortened.
     fn statement(&self, told: &Told) -> Statement {
         let left = self.left(told);
-        let about = left.iter().flat_map(|left| std::iter::once(left.told(self.spot.who, self.spot.on)).chain(self.way_out(&left.groups))).collect();
+        let about = left.iter().flat_map(|left| std::iter::once(left.told(self.spot.who, self.spot.on)).chain(self.way_out(&left.out_of))).collect();
         let others = self.named(told, left.as_ref()).into_iter().chain(told.others(None)).chain(self.unaffected(left.as_ref())).collect();
         Statement { about, others, exactly: None, kept: told.kept() }
     }
@@ -173,7 +174,7 @@ impl<'a> Taking<'a> {
             (None, _) if person => (and_others(tr!("Without this share, {} can't use {} any more.", who.called(), on.name())), Vec::new()),
             (None, _) => (and_others(tr!("Without this share, nobody can use {} through {} any more.", on.name(), who.text())), if self.said.picked { named() } else { Vec::new() }),
         };
-        let way_out = left.iter().flat_map(|left| self.way_out(&left.groups));
+        let way_out = left.iter().flat_map(|left| self.way_out(&left.out_of));
         let ask = if left.is_some() { tr!("Let {} have what the group gives?", who.name) } else { tr!("Stop sharing {} with {}?", on.name(), who.text()) };
         let flag = match (let_in, rest) {
             (true, true) => "--back-to-group --yes",
@@ -193,19 +194,33 @@ impl<'a> Taking<'a> {
     {
         let (on, who) = (self.spot.on, self.spot.who);
         let without = who.own().filter(|_| who.kind == Kind::Person)?.at("without_own");
-        let (held, from) = match told.change(&who.name) {
-            Some(change) if change.at("after").is_object() => (change.at("after"), None),
-            // 現在進不來，之後又進得來：群組的那一份到那時候才開始。/ Out for now and in again later: what the group gives only begins then.
-            Some(_) if without.at("from").is_string() => (without, without.at("from").as_str()),
-            // 讀完名單之後才變成那樣，而沒有記號的名單（v2.52.0）看不出來：預覽自己寫著。/ It became so after the lists were read, which lists without a mark (v2.52.0) don't show: the preview has it.
-            Some(change) if change.at("later").at("after").is_object() => (change.at("later").at("after"), change.at("later").at("from").as_str()),
-            Some(_) => return None,
-            // 不在清單上：每一刻都跟現在一樣，群組給的就是這些。/ Not on the list: the same at every moment, so this is just what the group gives.
-            None => (without, None),
+        let change = told.change(&who.name);
+        // 伺服器列得出每一刻的話，有東西的每一段都在這裡；不然只說得出一段。/ Where the server lists every moment, each stretch with something is here; else one can be told of.
+        let every = change.and_then(|change| moments::held_after(change, None));
+        let listed = every.is_some();
+        let one = || {
+            let (held, from) = match change {
+                Some(change) if change.at("after").is_object() => (change.at("after"), None),
+                // 現在進不來，之後又進得來：群組的那一份到那時候才開始。/ Out for now and in again later: what the group gives only begins then.
+                Some(_) if without.at("from").is_string() => (without, without.at("from").as_str()),
+                // 讀完名單之後才變成那樣，而沒有記號的名單（v2.52.0）看不出來：預覽自己寫著。/ It became so after the lists were read, which lists without a mark (v2.52.0) don't show: the preview has it.
+                Some(change) if change.at("later").at("after").is_object() => (change.at("later").at("after"), change.at("later").at("from").as_str()),
+                Some(_) => return Vec::new(),
+                // 不在清單上：每一刻都跟現在一樣，群組給的就是這些。/ Not on the list: the same at every moment, so this is just what the group gives.
+                None => (without, None),
+            };
+            vec![Stay { held, from, until: held.at("expires_at").as_str() }]
         };
-        let gives = Access::of(held)?;
-        let groups = on.people.lets_in(&who.name, held.at("group_id").as_i64());
-        Some(Left { held, from, groups, gives })
+        let mut every = every.unwrap_or_else(one).into_iter();
+        let first = every.next()?;
+        let groups = on.people.lets_in(&who.name, first.held.at("group_id").as_i64());
+        let mut gives = first.gives()?;
+        if !listed && groups.len() > 1 {
+            gives.until = None;
+        }
+        let then = |stay: Stay| Some(tr!("From {when} on, through {group}: {what}", when = access::short_moment(stay.from?, access::MINUTES), group = on.people.giver(stay.held), what = stay.gives()?.in_full()));
+        let named = change.into_iter().flat_map(moments::groups_after).chain(first.held.at("group_id").as_i64());
+        Some(Left { held: first.held, from: first.from, groups, gives, later: every.filter_map(then).collect(), out_of: on.people.lets_in(&who.name, named) })
     }
 
     /// 怎麼讓對方完全進不來：從每一個給了對方這條通道的群組裡拿掉（只拿掉一個，下一個還是讓人進來），或整個群組都不分享。
@@ -258,7 +273,9 @@ impl<'a> Taking<'a> {
         let mut out = match (&left, who.kind) {
             (Some(left), _) => {
                 let gone = left.from.map(|_| out_now());
-                gone.into_iter().chain(std::iter::once(left.result(who, on))).chain(if did.asked { Vec::new() } else { self.way_out(&left.groups) }).collect()
+                // 問過的話，之後的每一段和怎麼讓對方進不來都說過了。/ When it was asked, every later stretch and the way to keep them out were told there.
+                let rest = if did.asked { Vec::new() } else { left.later.iter().cloned().chain(self.way_out(&left.out_of)).collect() };
+                gone.into_iter().chain(std::iter::once(left.result(who, on))).chain(rest).collect()
             }
             (None, Kind::Group) => self.of_the_group(did),
             (None, Kind::Person) => vec![out_now()],
@@ -359,9 +376,9 @@ impl<'a> Taking<'a> {
         let Some(group) = who.through() else {
             return tr!("{} isn't shared with {}, so there is nothing to take back.", on.name(), who.called());
         };
-        let id = who.share.as_ref().and_then(|share| share.at("via_group").at("group_id").as_i64());
+        let named = who.share.iter().flat_map(moments::groups_of);
         let what = tr!("{} has {} only through group:{group}, so there are no settings of their own to take back.", who.called(), on.name());
-        std::iter::once(what).chain(self.way_out(&on.people.lets_in(&who.name, id))).collect::<Vec<_>>().join("\n  ")
+        std::iter::once(what).chain(self.way_out(&on.people.lets_in(&who.name, named))).collect::<Vec<_>>().join("\n  ")
     }
 }
 
@@ -380,9 +397,15 @@ struct Left<'t> {
     held: &'t Value,
     /// 從什麼時候起；None = 馬上。/ From when on; None = at once.
     from: Option<&'t str>,
-    /// 讓對方進得來的那幾個群組。/ The groups that let them in.
+    /// 那時候讓對方進得來的那幾個群組。/ The groups that let them in at that time.
     groups: Vec<&'t Who>,
+    /// 給什麼、到什麼時候。好幾個群組的話，到什麼時候要看到時候剩下哪一個：伺服器沒有列出每一刻的話看不出來，就不說。
+    /// What is given and until when. With several groups the end depends on which of them is left by then: where the server doesn't list every moment that doesn't show, and isn't said.
     gives: Access,
+    /// 那之後又不一樣的每一段，各一句。/ Every stretch after it in which that is another, a sentence each.
+    later: Vec<String>,
+    /// 要讓對方進不來，得拿掉的每一個群組：之後才讓人進來的也算。/ Every group that has to go to keep them out: those that let them in only later as well.
+    out_of: Vec<&'t Who>,
 }
 
 impl Left<'_> {
@@ -404,21 +427,15 @@ impl Left<'_> {
             None => tr!("{called} is in {groups} as well. Without settings of their own they still get into {name}, with what the group gives:"),
             // 給什麼一定要在這裡說：不比現在多的，伺服器不寫在那個人的那一行裡。/ What it gives has to be said here: when it is no more than now the server doesn't write it into that person's line.
             Some(when) => {
-                let what = self.what();
+                let what = self.gives.in_full();
                 tr!("{called} is in {groups} as well. Without settings of their own they are out for now, and get into {name} again from {when} on, with what the group gives ({what}):")
             }
         }
     }
 
-    /// 給什麼、到什麼時候。好幾個群組的話，到什麼時候要看到時候剩下哪一個，名單上看不出來，不說。
-    /// What is given and until when. With several groups the end depends on which of them is left by then, which the lists don't show, so it isn't said.
-    fn what(&self) -> String {
-        if self.groups.len() > 1 { self.gives.in_short() } else { self.gives.in_full() }
-    }
-
     /// 做完之後。/ Once it is done.
     fn result(&self, who: &Who, on: &Tunnel) -> String {
-        let (called, name, groups, has) = (who.called(), on.name(), self.through(), self.what());
+        let (called, name, groups, has) = (who.called(), on.name(), self.through(), self.gives.in_full());
         match self.when() {
             None => tr!("{called} still gets into {name}, through {groups}: {has}"),
             Some(when) => tr!("From {when} on {called} gets into {name} again, through {groups}: {has}"),
@@ -1022,6 +1039,93 @@ mod tests {
         let spot = Spot { tunnels: &tunnels, on: &on, who: on.people.find("erin").unwrap(), typed: (Some("nas"), Some("erin")) };
         let asked = taking(&spot, &said("yes")).question(&with, false).map(|q| (q.lines[0].clone(), q.flag));
         assert_eq!(asked, Some((heading, "--back-to-group")));
+    }
+
+    /// 之後不只一段的話，說的是第一次又進得來的時候，不是群組給得最多的那一段。/ With more than one stretch to come, the first time they get in again is the one told, and not the one in which the groups give most.
+    #[test]
+    fn the_first_time_they_get_in_again_is_the_one_told() {
+        let _said = Speaking::now(Lang::En);
+        const NOON: &str = "2126-12-25T04:00:00Z";
+        let (view, mut most) = (own("view", &[]), shift());
+        (most["permission_type"], most["from"]) = (json!("edit"), json!(LATER));
+        let on = tunnel("online", false, vec![person(6, "erin", "view", vec![], json!({ "without_own": most }))], vec![share(32, 13, "night-shift", "view", Some("carol"), &["dave", "erin"])]);
+        let tunnels = [on.device.tunnel.clone()];
+        let spot = Spot { tunnels: &tunnels, on: &on, who: on.people.find("erin").unwrap(), typed: (Some("nas"), Some("erin")) };
+        let step = |from: Option<&str>, after: &Value| json!({ "from": from, "before": view, "after": after, "more": false });
+        let mut entry = moves("erin", true, view.clone(), Value::Null);
+        entry["later"] = json!({ "from": LATER, "before": view, "after": most });
+        entry["steps"] = json!([step(None, &Value::Null), step(Some(NOON), &shift()), step(Some(LATER), &most)]);
+        let at = |iso: &str| access::short_moment(iso, access::MINUTES);
+        let question = taking(&spot, &said("")).question(&told(vec![entry], json!([])), false).unwrap();
+        assert_eq!(
+            question.lines[..4],
+            [
+                format!("erin (erin@example.com) is in group:night-shift as well. Without settings of their own they are out for now, and get into nas again from {} on, with what the group gives (view, pi, until {}):", at(NOON), at(LATER)),
+                "erin: view, can't sign in → no access".into(),
+                format!("erin: from {} on, view, can't sign in → view, pi (in group:night-shift, which carol made)", at(NOON)),
+                format!("erin: from {} on, view, can't sign in → edit, pi (in group:night-shift, which carol made)", at(LATER)),
+            ]
+        );
+    }
+
+    /// 之後不只一個群組讓人進來的：要讓對方進不來，每一個都得拿掉，現在暫停中的也是。沒有先問過的話，做完也把之後的每一段說完。
+    /// With more than one group that lets them in later: to keep them out every one of them has to go, one that is paused now included. And where nothing was asked, what is said once it is done goes on to every stretch that follows.
+    #[test]
+    fn every_group_that_lets_them_in_later_is_told() {
+        let _said = Speaking::now(Lang::En);
+        let [noon, two, three] = ["2126-12-25T04:00:00Z", "2126-12-25T06:00:00Z", "2126-12-25T07:00:00Z"];
+        let at = |iso: &str| access::short_moment(iso, access::MINUTES);
+        let by = |id: i64, name: &str, owner: &str, level: &str, accounts: &[&str]| {
+            let mut held = ops(level, accounts);
+            (held["group"], held["group_id"], held["personal"], held["owner"]) = (json!(name), json!(id), json!(true), json!(owner));
+            held
+        };
+        let (view, day, night) = (own("view", &[]), by(13, "day", "carol", "view", &["pi"]), by(15, "night", "dave", "admin", &[]));
+        let paused = |id: i64, group: i64, name: &str, owner: &str| {
+            let mut share = share(id, group, name, "view", Some(owner), &["erin", "heidi"]);
+            share["active"] = json!(false);
+            share
+        };
+        let mut heidi = person(9, "heidi", "admin", vec![], through(31, 12, "ops"));
+        heidi["ahead"] = json!([{ "from": noon, "held": night }]);
+        let shares = vec![paused(32, 13, "day", "carol"), paused(34, 15, "night", "dave"), share(31, 12, "ops", "admin", None, &["heidi"])];
+        let on = tunnel("online", false, vec![person(6, "erin", "view", vec![], json!({ "without_own": night })), heidi], shares);
+        let tunnels = [on.device.tunnel.clone()];
+        let spot = |who: &'static str| Spot { tunnels: &tunnels, on: &on, who: on.people.find(who).unwrap(), typed: (Some("nas"), Some(who)) };
+        let step = |from: Option<&str>, after: &Value| json!({ "from": from, "before": view, "after": after, "more": false });
+        let mut entry = moves("erin", true, view.clone(), Value::Null);
+        entry["steps"] = json!([step(None, &Value::Null), step(Some(noon), &day), step(Some(two), &Value::Null), step(Some(three), &night)]);
+        let told = told(vec![entry], json!([]));
+        let way_out = lines(&[
+            "To keep erin out, take them out of group:day (carol can do that), group:night (dave can do that).",
+            "Or stop sharing nas with the whole group: telepy share rm nas group:day",
+            "Or stop sharing nas with the whole group: telepy share rm nas group:night",
+        ]);
+        let asked = [
+            format!("erin (erin@example.com) is in group:day as well. Without settings of their own they are out for now, and get into nas again from {} on, with what the group gives (view, pi, until {}):", at(noon), at(two)),
+            "erin: view, can't sign in → no access".into(),
+            format!("erin: from {} on, view, can't sign in → view, pi (in group:day, which carol made)", at(noon)),
+            format!("erin: from {} on, view, can't sign in → no access", at(two)),
+            format!("erin: from {} on, view, can't sign in → admin, every account (in group:night, which dave made)", at(three)),
+        ];
+        assert_eq!(taking(&spot("erin"), &said("")).question(&told, false).unwrap().lines, [&asked[..], &way_out].concat());
+        let done = [
+            "erin (erin@example.com) can't use nas any more: their connections through Telepy end".to_string(),
+            format!("From {} on erin (erin@example.com) gets into nas again, through group:day: view, pi, until {}", at(noon), at(two)),
+            format!("From {} on, through group:night: admin, every account", at(three)),
+        ];
+        let did = |asked: bool| Did { told: told.clone(), answer: json!({ "device_keys_removed": 0 }), asked };
+        let again = lines(&["To share it again: telepy share add nas erin --no-accounts"]);
+        assert_eq!(taking(&spot("erin"), &said("back yes")).says(&did(false)), [&done[..], &way_out, &again].concat());
+        assert_eq!(taking(&spot("erin"), &said("back")).says(&did(true)), [&done[..2], &again].concat(), "the question told the rest");
+        // 只經由群組有的：名單上說之後還會經由哪一個，也要拿掉。/ One who has it only through groups: the one the list says it comes through later has to go too.
+        assert_eq!(
+            Taking::of(&spot("heidi"), &said("")).err().unwrap().to_string(),
+            "heidi (heidi@example.com) has nas only through group:ops, so there are no settings of their own to take back.\n  \
+             To keep heidi out, take them out of group:ops (an admin can do that), group:night (dave can do that).\n  \
+             Or stop sharing nas with the whole group: telepy share rm nas group:ops\n  \
+             Or stop sharing nas with the whole group: telepy share rm nas group:night"
+        );
     }
 
     /// 群組給的到什麼時候：只有一個群組時才說得出來，好幾個的話到時候剩下哪一個，名單上看不出來。

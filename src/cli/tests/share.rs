@@ -526,6 +526,38 @@ async fn who_can_use_a_tunnel_is_listed() {
     assert_eq!((code, err.as_str(), rows(&said)[1..].to_vec()), (0, "", vec![vec!["web", "view", "-", "never", "-", "1", "-"]]));
 }
 
+/// 一個人之後會怎麼變，名單上一次一句：核准的結束、自己的到期、群組的也到期。要收回的時候，哪一刻起跟現在有什麼不同也都說。
+/// How somebody's access changes later, one sentence for each change on the list: what was approved ends, their own share ends, the group's does too. Before it is taken back, every moment from which that makes a difference is told as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_later_change_is_told() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
+    let nas = tunnel(&lab, &alice, "nas").await;
+    let pi = account(&lab, &alice, nas, "pi").await;
+    let (ends, theirs) = ("2126-12-25T04:00:00Z", "2126-12-31T15:59:00Z");
+    give(&lab, &alice, nas, &bob, "view", json!({"allowed_target_username_ids": [pi], "expires_at": ends})).await;
+    let r = lab.app.post("/api/user/groups", Some(&alice.token), json!({"name": "ops", "members": [bob.id]})).await;
+    let r = lab.app.post(&format!("/api/reverse/server/{nas}/group-shares"), Some(&alice.token), json!({"group_id": r.json["created_id"], "permission_type": "view", "expires_at": theirs})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let full = api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await;
+    let share = |args: &[&str]| run(&mut telepy(home.path(), &[&["share"], args].concat(), &by_token(&base, &full)));
+    let wants = ask(&lab, &bob, nas, json!({"permission": "edit", "duration_secs": 7200, "reason": ""})).await;
+    let (code, said, err) = share(&["approve", &wants.to_string(), "--yes"]);
+    assert_eq!(code, 0, "{said} {err}");
+
+    let r = lab.app.get(&format!("/tunnels/shared-users/{nas}"), Some(&alice.token)).await;
+    let approved = r.json["users"][0]["permission_until"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string();
+    let (code, said, err) = share(&["ls", "nas"]);
+    let note = format!("from {approved} on: view, pi; from {ends} on, through group:ops: view, can't sign in; from {theirs} on: no access");
+    assert_eq!((code, rows(&said)[1].clone(), err.as_str()), (0, vec!["bob", "edit", "pi", ends, "-", "-", note.as_str()], ""), "{said}");
+    let (code, _, err) = share(&["rm", "nas", "bob"]);
+    let err = flat(&err);
+    assert!(code == 2 && err.contains("bob: edit, pi → view, can't sign in (in group:ops, which you made)") && err.contains(" on, view, pi → view, can't sign in (in group:ops, which you made)"), "{code} {err}");
+    assert_eq!(has(&lab, &alice, nas, "bob").await, "edit pi until", "nothing was taken back yet");
+}
+
 /// `telepy share add` 寫清楚的直接做；少了什麼、或會動到沒點名的人，腳本就停在那裡，什麼都沒做。
 /// `telepy share add`, said in full, is done at once; with something missing, or reaching people it doesn't name, a script stops there and nothing is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

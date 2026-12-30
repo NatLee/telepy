@@ -9,7 +9,7 @@
 import { createElement, useState } from "react";
 import { useShareChange } from "@/components/tunnels/ShareChange";
 import { useAuth } from "@/lib/auth";
-import { accessText, parseFallback, type Fallback } from "@/lib/fallback";
+import { accessText, givenNow, parseFallback, type Fallback } from "@/lib/fallback";
 import { useI18n } from "@/lib/i18n";
 import { throughGroup } from "@/lib/sharedUsers";
 import type { Tunnel } from "@/types/tunnel";
@@ -70,7 +70,7 @@ export function useLeaveTunnel(modals: Pick<TunnelModalsState, "setLeaveConfirm"
             if (!answer) return;
             if (answer.res.ok) {
                 // 還在被分享的群組裡：不是沒有了，是改照群組的。/ Still in a group it is shared with: not gone, but the group's from now on.
-                const still = parseFallback((answer.data as { now_through?: unknown } | null)?.now_through);
+                const still = givenNow((answer.data as { now_through?: unknown } | null)?.now_through);
                 showSuccess(still ? t("tunnels.leftToGroup", { name, group: still.group, access: accessText(still, t) }) : t("tunnels.left", { name }));
                 return after(still);
             }
