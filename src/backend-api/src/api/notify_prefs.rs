@@ -204,9 +204,11 @@ async fn put_defaults(State(state): State<AppState>, AuthUser(me): AuthUser, App
             locks.push((kind, locked));
         }
     }
+    // 一次存檔是一個寫入：要嘛全部改了、有那一行，要嘛什麼都沒改。/ One save is one write: all of it changed, with its line, or nothing.
+    let mut change = state.gateway.event_log().change().await?;
     let mut said = Vec::new();
     for (k, c, v) in &changes {
-        if !db::notify_prefs::set_default(&state.db, k.name(), c.as_str(), *v).await? {
+        if !db::notify_prefs::set_default(change.conn(), k.name(), c.as_str(), *v).await? {
             continue;
         }
         let v = match v {
@@ -218,12 +220,13 @@ async fn put_defaults(State(state): State<AppState>, AuthUser(me): AuthUser, App
     }
     for (k, locked) in &locks {
         let chans: Vec<&str> = np::channels(*k).iter().map(|c| c.as_str()).collect();
-        if db::notify_prefs::set_locked(&state.db, k.name(), &chans, *locked).await? {
+        if db::notify_prefs::set_locked(change.conn(), k.name(), &chans, *locked).await? {
             said.push(format!("{} {}", k.name(), if *locked { "enforced" } else { "overridable" }));
         }
     }
     if !said.is_empty() {
-        state.gateway.event("notify_default", None, None, None, format!("{} changed site notification defaults: {}", me.username, said.join(", "))).await;
+        change.tell("notify_default", None, &format!("{} changed site notification defaults: {}", me.username, said.join(", "))).await?;
     }
+    change.commit().await?;
     Ok(Json(defaults_json(&state).await?))
 }

@@ -497,16 +497,31 @@ async fn only_who_deleted_it_answers_for_what_went_with_it() {
         let id = dir.push(Method::POST, "/Groups", json!({"displayName": "Ops", "members": [{"value": ann}]})).await.json["id"].as_str().unwrap().to_string();
         let rule = json!([{"idp_group": "ops", "target": "group", "group_id": id.parse::<i64>().unwrap()}]);
         assert_eq!(dir.app.patch(&site, Some(&dir.nat), json!({"group_rules": rule})).await.status, StatusCode::OK);
-        // 角色在它動手的那一刻已經沒了。/ The role is gone the moment it sets about it.
-        dir.sql("CREATE TRIGGER meanwhile BEFORE DELETE ON telepy_user_group_member BEGIN DELETE FROM telepy_user_group WHERE name = 'Ops'; END").await;
-        let delete = async {
-            if by_sync { dir.push(Method::DELETE, &format!("/Groups/{id}"), Value::Null).await } else { dir.app.delete(&format!("/api/access/groups/{id}"), Some(&dir.nat)).await }
+        let (r, lines) = if by_sync {
+            // 角色在它動手的那一刻已經沒了。/ The role is gone the moment it sets about it.
+            dir.sql("CREATE TRIGGER meanwhile BEFORE DELETE ON telepy_user_group_member BEGIN DELETE FROM telepy_user_group WHERE name = 'Ops'; END").await;
+            let path = format!("/Groups/{id}");
+            let told = lines_of(&dir.app, dir.push(Method::DELETE, &path, Value::Null)).await;
+            dir.sql("DROP TRIGGER meanwhile").await;
+            told
+        } else {
+            // 管理員的刪除是一個寫入，裡面沒有別人插得進來：別人搶先 = 輪到它寫的時候角色已經不在了。
+            // An administrator's delete is one write, with no room for anybody inside it: somebody else being faster = the role is gone when its turn to write comes.
+            let mut writer = dir.app.state.db.write.acquire().await.unwrap();
+            let gone_first = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                for gone in ["DELETE FROM telepy_user_group_member WHERE group_id = ?", "DELETE FROM telepy_user_group WHERE id = ?"] {
+                    sqlx::query(gone).bind(id.parse::<i64>().unwrap()).execute(&mut *writer).await.unwrap();
+                }
+                drop(writer);
+            };
+            let path = format!("/api/access/groups/{id}");
+            let ((r, ()), lines) = lines_of(&dir.app, async { tokio::join!(dir.app.delete(&path, Some(&dir.nat)), gone_first) }).await;
+            (r, lines)
         };
-        let (r, lines) = lines_of(&dir.app, delete).await;
         if (r.status, lines.len()) != (StatusCode::NOT_FOUND, 0) {
             wrong.push(format!("by the sync: {by_sync}: {} {lines:?}", r.status));
         }
-        dir.sql("DROP TRIGGER meanwhile").await;
         db::oidc::forget_group(&dir.app.state.db, id.parse().unwrap()).await.unwrap();
     }
     // 群組也一樣：輪到它的時候群組已經不在了，那是 404，不是伺服器的錯。/ The same for a group: gone by its turn is a 404, not the server's fault.

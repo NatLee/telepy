@@ -83,12 +83,15 @@ impl Refusals {
 /// A role or a group was just deleted: the sign-in rules pointing at it, the record of whom they gave it to, and the sync's own
 /// mapping go with it. Administrators made those rules, so how many went is told, in the line after its deletion and of the same `kind`.
 pub async fn went_with_it(state: &AppState, kind: &str, by: impl Display, noun: &str, (id, name): (i64, &str)) -> sqlx::Result<()> {
-    let rules = db::oidc::forget_group(&state.db, id).await?;
-    if rules > 0 {
-        let what = plural(rules, "sign-in rule", "sign-in rules");
-        state.gateway.event(kind, None, None, None, format!("{what} for the {noun} {} ended: {by} deleted the {noun}", quoted(name))).await;
+    if let Some(line) = rules_ended(db::oidc::forget_group(&state.db, id).await?, by, noun, name) {
+        state.gateway.event(kind, None, None, None, line).await;
     }
     Ok(())
+}
+
+/// 那一行：幾條登入規則跟著走了（沒有 = 不說）。/ That line: how many sign-in rules went with it (none = nothing to tell).
+pub fn rules_ended(rules: usize, by: impl Display, noun: &str, name: &str) -> Option<String> {
+    (rules > 0).then(|| format!("{} for the {noun} {} ended: {by} deleted the {noun}", plural(rules, "sign-in rule", "sign-in rules"), quoted(name)))
 }
 
 #[cfg(test)]

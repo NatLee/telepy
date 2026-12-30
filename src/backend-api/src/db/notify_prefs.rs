@@ -1,5 +1,7 @@
 //! 站內通知偏好的三張表（規則在 `crate::notify_prefs`）。/ The three tables behind `crate::notify_prefs`.
 
+use sqlx::SqliteConnection;
+
 use super::Db;
 use crate::util::now_db;
 
@@ -35,7 +37,7 @@ pub async fn defaults(db: &Db) -> sqlx::Result<Vec<DefaultRow>> {
 /// 設全站的開 / 關（None = 回到內建），保留鎖。回傳有沒有改到什麼。沒有那一列就是內建的，所以回到內建不必新增一列。
 /// Set a site value (None = built-in), keeping the lock. Whether it changed anything. No row means built-in, so going back to
 /// that adds none.
-pub async fn set_default(db: &Db, event: &str, channel: &str, enabled: Option<bool>) -> sqlx::Result<bool> {
+pub async fn set_default(conn: &mut SqliteConnection, event: &str, channel: &str, enabled: Option<bool>) -> sqlx::Result<bool> {
     let sql = match enabled {
         None => "UPDATE telepy_notify_default SET enabled = ?3, updated_at = ?4 WHERE event = ?1 AND channel = ?2 AND enabled IS NOT NULL",
         Some(_) => {
@@ -43,12 +45,12 @@ pub async fn set_default(db: &Db, event: &str, channel: &str, enabled: Option<bo
              ON CONFLICT (event, channel) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at WHERE enabled IS NOT excluded.enabled"
         }
     };
-    let done = sqlx::query(sql).bind(event).bind(channel).bind(enabled).bind(now_db()).execute(&db.write).await?;
+    let done = sqlx::query(sql).bind(event).bind(channel).bind(enabled).bind(now_db()).execute(conn).await?;
     Ok(done.rows_affected() > 0)
 }
 
 /// 鎖 / 解鎖一個事件（每個管道都設）。回傳有沒有改到什麼。/ Lock or unlock an event (on every channel row). Whether it changed anything.
-pub async fn set_locked(db: &Db, event: &str, channels: &[&str], locked: bool) -> sqlx::Result<bool> {
+pub async fn set_locked(conn: &mut SqliteConnection, event: &str, channels: &[&str], locked: bool) -> sqlx::Result<bool> {
     let sql = if locked {
         "INSERT INTO telepy_notify_default (event, channel, enabled, locked, updated_at) VALUES (?1, ?2, NULL, 1, ?3) \
          ON CONFLICT (event, channel) DO UPDATE SET locked = 1, updated_at = excluded.updated_at WHERE locked = 0"
@@ -57,7 +59,7 @@ pub async fn set_locked(db: &Db, event: &str, channels: &[&str], locked: bool) -
     };
     let mut changed = false;
     for ch in channels {
-        changed |= sqlx::query(sql).bind(event).bind(ch).bind(now_db()).execute(&db.write).await?.rows_affected() > 0;
+        changed |= sqlx::query(sql).bind(event).bind(ch).bind(now_db()).execute(&mut *conn).await?.rows_affected() > 0;
     }
     Ok(changed)
 }
