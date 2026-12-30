@@ -11,8 +11,8 @@ import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
-import { goesBackTo, type Look } from "@/lib/alsoReached";
-import { ownShareBody, unshareQuery, type Fallback, type Held } from "@/lib/fallback";
+import { goesBackTo, type GoesBack } from "@/lib/alsoReached";
+import { ownShareBody, unshareQuery } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { useShareChange } from "@/components/tunnels/ShareChange";
@@ -24,11 +24,6 @@ export interface UnshareRow {
     username: string;
     /** 對方在這條通道建的通道 token。/ The tunnel tokens they made on this tunnel. */
     tokens: MachineTokenRef[];
-    /** 現在有什麼、到什麼時候。/ What they hold now, and until when. */
-    held: Held;
-    expiresAt: string | null;
-    /** 名單上寫的：沒有自己的分享的話照哪個群組。/ What the list says: the group they would go by without their own share. */
-    fallback: Fallback | null;
 }
 
 /** canAdd：能新增分享（「分享隧道」功能開著）；關著就不抓可分享的人（API 會 403）。/ canAdd: may add shares; skips the available-users fetch otherwise. */
@@ -170,23 +165,19 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         await change(what, t("share.updatePermissionFailed"), (data) => reportRevoked(data, username));
     };
 
-    /** 取消一個人的分享：一定先問；`ask` 寫出問句，`fallback` = 之後照哪個群組。/ Stop sharing with someone: always asked first; `ask` words the question, `fallback` = the group they go by afterwards. */
-    const handleUnshare = async (row: UnshareRow, ask: (fallback: Fallback | null) => ShareQuestion) => {
+    /** 取消一個人的分享：一定先問；`ask` 寫出問句，`back` = 之後照哪個群組的什麼，看剛問到的清單。/ Stop sharing with someone: always asked first; `ask` words the question, `back` = what they go by afterwards, from the list just asked for. */
+    const handleUnshare = async ({ userId, username, tokens }: UnshareRow, ask: (back: GoesBack | null) => ShareQuestion) => {
         if (!tunnelId) return;
-        const { userId, username } = row;
-        // 馬上照哪個群組的，看剛問到的清單。之後才照群組、給的又跟原本一樣，清單上不會有（那時候沒有改變），名單上才有。
-        // A group they go by at once is in the list just asked for. One that takes over only later, with as much as before, is not (nothing changes then): the shared list has it.
-        const after = (look: Look) => goesBackTo(look, userId) ?? (row.fallback?.from ? row.fallback : null);
-        let said: Fallback | null = null;
+        let said: GoesBack | null = null;
         const what: ShareChange = {
             method: "DELETE",
             always: true,
             request: (keep, look) => {
-                said = look && after(look);
-                return { path: `/tunnels/unshare/${tunnelId}/${userId}${unshareQuery(keep, said)}` };
+                said = look && goesBackTo(look, userId);
+                return { path: `/tunnels/unshare/${tunnelId}/${userId}${unshareQuery(keep, said?.more === true)}` };
             },
-            theirTokens: { username, tokens: row.tokens },
-            question: (look) => ask(after(look)),
+            theirTokens: { username, tokens },
+            question: (look) => ask(goesBackTo(look, userId)),
         };
         await change(what, t("share.unshareFailed"), (data) => {
             reportRevoked(data, username);

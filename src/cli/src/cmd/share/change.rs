@@ -16,6 +16,7 @@
 use super::access::{self, Access};
 use super::group::Mine;
 use super::menu::Tunnel;
+use super::moments::Stretch;
 use super::*;
 use crate::unreached::Unreached;
 
@@ -151,8 +152,10 @@ impl Told {
         let mut told = Told::answered(answer, me, Vec::new())?;
         let mut all = vec![(group.id, group.name.clone())];
         for change in told.list("changes") {
-            for held in [change.at("before"), change.at("after"), change.at("later").at("before"), change.at("later").at("after")] {
-                all.extend(held.at("group_id").as_i64().map(|id| (id, s(held, "group").to_string())));
+            for moment in [change, change.at("later")].into_iter().chain(change.at("steps").as_array().into_iter().flatten()) {
+                for held in [moment.at("before"), moment.at("after")] {
+                    all.extend(held.at("group_id").as_i64().map(|id| (id, s(held, "group").to_string())));
+                }
             }
         }
         let another = |(id, name): &(i64, String)| all.iter().any(|(one, other)| one != id && other == name);
@@ -287,10 +290,10 @@ impl Told {
         self.people(|names, change| names.moved(change.at("before"), change.at("after"), None).into_iter().collect())
     }
 
-    /// 之後才變的：怎麼變，不說是什麼時候（設定頁按了 Enter 之後，照這個比有沒有變）。現在照舊、變的是能用到什麼時候的人：從現在有的，
-    /// 到那時候過了剩下的。
-    /// What changes only later: how, without when (this is what is compared after a page's Enter). For those who keep what they have
-    /// for now, but for longer or not for as long: from what they have to what is left once it is over.
+    /// 之後才變的：怎麼變，不說是什麼時候（設定頁按了 Enter 之後，照這個比有沒有變）。先是伺服器說的那一刻（`later`）：現在照舊、變的是能用到什麼時候
+    /// 的人，從現在有的，到那時候過了剩下的（那一頁算得出來的就是這樣）；再來是它列出來的其他時刻。
+    /// What changes only later: how, without when (this is what is compared after a page's Enter). First the one moment the server names (`later`): for those
+    /// who keep what they have for now, but for longer or not for as long, from what they have to what is left once it is over (which is what a page can work out); then the other moments it lists.
     pub fn once_ended(&self) -> Vec<Line> {
         self.people(|names, change| {
             let (now, later) = (change.at("before"), change.at("later"));
@@ -301,13 +304,15 @@ impl Told {
                 (true, true) => (now, later.at("before")),
                 (true, false) => (now, later.at("after")),
             };
-            names.moved(from, to, None).filter(|_| later.is_object()).into_iter().collect()
+            let one = names.moved(from, to, None).filter(|_| later.is_object());
+            let others = moments::stretches(change).into_iter().filter(|s| s.from.is_some() && s.from != later.at("from").as_str());
+            one.into_iter().chain(others.filter_map(|s| names.moved(s.before, s.after, None))).collect()
         })
     }
 
     /// 之後才變的：從什麼時候起，怎麼變。/ What changes only later: from when on, and how.
     pub fn later_on(&self) -> Vec<Line> {
-        self.people(|names, change| names.later_on(change).into_iter().collect())
+        self.people(|names, change| moments::stretches(change).iter().filter(|s| s.from.is_some()).filter_map(|s| names.stretch(s)).collect())
     }
 
     fn people(&self, moves: fn(&Names, &Value) -> Vec<String>) -> Vec<Line> {
@@ -403,17 +408,15 @@ impl Names {
         all.into_iter().map(|(what, names)| Line::of(names, |names| tr!("{}: {what}", names))).collect()
     }
 
-    /// 馬上變的，和之後才變的。看不出差別的（只是換成照另一個群組的）不寫。
-    /// What changes at once, and what changes later. One that makes no difference to see (only another group's settings apply) isn't written.
+    /// 馬上變的，和之後才變的，一段一句。看不出差別的（只是換成照另一個群組的）不寫。
+    /// What changes at once, and what changes later, a sentence for each stretch. One that makes no difference to see (only another group's settings apply) isn't written.
     fn moves(&self, change: &Value) -> Vec<String> {
-        let until = change.at("until").as_str().filter(|_| change.at("later").is_null());
-        self.moved(change.at("before"), change.at("after"), until).into_iter().chain(self.later_on(change)).collect()
+        moments::stretches(change).iter().filter_map(|s| self.stretch(s)).collect()
     }
 
-    fn later_on(&self, change: &Value) -> Option<String> {
-        let later = change.at("later");
-        let what = self.moved(later.at("before"), later.at("after"), change.at("until").as_str())?;
-        Some(tr!("from {} on, {what}", access::short_moment(later.at("from").as_str()?, access::MINUTES)))
+    fn stretch(&self, s: &Stretch) -> Option<String> {
+        let what = self.moved(s.before, s.after, s.until)?;
+        Some(s.from.map_or_else(|| what.clone(), |from| tr!("from {} on, {what}", access::short_moment(from, access::MINUTES))))
     }
 
     fn moved(&self, before: &Value, after: &Value, until: Option<&str>) -> Option<String> {
@@ -996,6 +999,55 @@ mod tests {
         assert_eq!((ends.ends("bob"), ends.keeping(&[3]).ends("bob"), ends.ends("me")), (vec![3, 9], vec![9], vec![]));
         assert_eq!(ends.keeping(&[]), ends);
         assert_eq!((ends.kept(), ends.keeping(&[11, 9, 99]).kept()), (vec![], vec![9, 11]));
+    }
+
+    /// 伺服器列得出每一刻的話，不一樣的每一段各一行，不是只有代表全部的那一刻；設定頁上，馬上的和之後的分開說。按了 Enter 之後比的，也是全部。
+    /// From a server that lists every moment, each stretch that differs has a line of its own, and not just the one moment that stands for all; a page tells those at once and those later apart. What is compared after its Enter is all of them, too.
+    #[test]
+    fn every_later_change_has_a_line_of_its_own() {
+        let _said = Speaking::now(Lang::En);
+        let (team, noon, night) = (Some(("bob-team", Some("bob"))), "2126-12-25T04:00:00Z", "2126-12-25T12:00:00Z");
+        let (none, admin, edit, deploy, shift) = (Value::Null, held("admin", &[], None), held("edit", &["pi"], None), held("view", &["deploy"], team), held("view", &["pi"], Some(("ops", None))));
+        let at = |iso: &str| access::short_moment(iso, access::MINUTES);
+        let step = |from: Option<&str>, before: &Value, after: &Value| json!({ "from": from, "before": before, "after": after, "more": false });
+        // `one` = 代表全部的那一刻（`later`），舊的 `telepy` 只看它。/ `one` = the moment that stands for all (`later`), the only one an older `telepy` looks at.
+        let entry = |name: &str, steps: Vec<Value>, one: Option<usize>, until: Option<&str>| {
+            let later = one.map(|i| json!({ "from": steps[i]["from"], "before": steps[i]["before"], "after": steps[i]["after"] }));
+            with(person(name, false, steps[0]["before"].clone(), steps[0]["after"].clone()), json!({ "later": later, "until": until, "steps": steps }))
+        };
+        let lines = |all: &[&str]| all.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+        let twice = told(vec![entry("frank", vec![step(None, &deploy, &deploy), step(Some(noon), &deploy, &none), step(Some(night), &none, &shift)], Some(1), None)], json!([]));
+        let (gone, back) = ("view, deploy → no access (in group:bob-team, which bob made)", "no access → view, pi (in group:ops)");
+        let both = [format!("frank: from {} on, {gone}", at(noon)), format!("frank: from {} on, {back}", at(night))];
+        assert_eq!((said(twice.others(None)), said(twice.at_once()), said(twice.later_on())), (both.to_vec(), vec![], both.to_vec()));
+        assert_eq!(said(twice.once_ended()), [format!("frank: {gone}"), format!("frank: {back}")]);
+        assert_eq!(twice.on_each("frank").into_iter().map(|(on, what)| format!("{on}, {what}")).collect::<Vec<_>>(), [format!("web, from {} on, {gone}", at(noon)), format!("web, from {} on, {back}", at(night))]);
+        // 到什麼時候為止，只在真的是這個改動給到那時候才說：群組反正到那時候會給的，沒有「到」。/ An end is told only where it is this change that gives it until then: what a group would give from then on anyway has none.
+        for (what, steps, until, says) in [
+            ("for a while", vec![step(None, &none, &deploy), step(Some(noon), &none, &none)], Some(noon), format!("frank: no access → view, deploy, until {} (in group:bob-team, which bob made)", at(noon))),
+            ("a group would have given it later anyway", vec![step(None, &none, &deploy), step(Some(noon), &deploy, &deploy)], Some(noon), "frank: no access → view, deploy (in group:bob-team, which bob made)".into()),
+        ] {
+            assert_eq!(said(told(vec![entry("frank", steps, None, until)], json!([])).others(None)), [says], "{what}");
+        }
+        // 只有前面一樣的人：一樣的那一行寫在一起，之後的各說各的。/ Two who change alike only at first: they share the line in which they do, and each has their own for what follows.
+        let two = told(vec![entry("frank", vec![step(None, &admin, &edit)], None, None), entry("grace", vec![step(None, &admin, &edit), step(Some(noon), &shift, &edit)], Some(1), None)], json!([]));
+        assert_eq!(said(two.others(None)), lines(&["frank, grace: admin, every account → edit, pi", &format!("grace: from {} on, view, pi → edit, pi", at(noon))]));
+    }
+
+    /// 改一個群組的時候，同名的群組分得出是哪一個，之後哪一刻才出現的也一樣。/ When a group is changed, groups of one name are told apart, one that shows only at a later moment included.
+    #[test]
+    fn groups_of_one_name_are_told_apart_at_every_moment() {
+        let _said = Speaking::now(Lang::En);
+        let (none, ops, noon, night) = (Value::Null, held("view", &["pi"], Some(("ops", None))), "2126-12-25T04:00:00Z", "2126-12-25T12:00:00Z");
+        let mut other = ops.clone();
+        other["group_id"] = json!(9);
+        let step = |from: Option<&str>, before: &Value, after: &Value| json!({ "from": from, "before": before, "after": after, "more": false });
+        let steps = json!([step(None, &none, &ops), step(Some(noon), &none, &none), step(Some(night), &none, &other)]);
+        let frank = with(person("frank", true, none.clone(), ops.clone()), json!({ "until": noon, "steps": steps }));
+        let mine = Mine { id: 4, name: "crew".into(), entry: Value::Null, asks: Vec::new() };
+        let told = Told::of_group(json!({ "dry_run": true, "seen": "9f2c", "changes": [frank], "tokens": [], "refused": null }), "me", &mine).unwrap();
+        let at = |iso: &str| access::short_moment(iso, access::MINUTES);
+        assert_eq!(said(told.named()), [format!("frank: no access → view, pi, until {} (in group:ops (group-id:3))", at(noon)), format!("frank: from {} on, no access → view, pi (in group:ops (group-id:9))", at(night))]);
     }
 
     /// 裝置沒連上時，該拿掉的金鑰還在上面：進不來了的人有幾把由伺服器說；還進得來、但少了帳號的人也一樣要說。只動到期限、只多不少的不說。

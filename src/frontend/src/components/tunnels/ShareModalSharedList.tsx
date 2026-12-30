@@ -19,13 +19,15 @@ import { SHARED_CONTROLS_FROM, sharedUserActions, sharedUsersView, type SharedBu
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import { AccessTimeline } from "@/components/tunnels/AccessTimeline";
 import { ShareExpiryControl } from "@/components/tunnels/ShareExpiry";
 import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 import type { UnshareRow } from "@/hooks/useShareModal";
 import type { SharePermission } from "@/types/accessRequest";
-import { afterEndText, heldByRow, heldUntil, parseFallback } from "@/lib/fallback";
+import { heldByRow, heldUntil, parseFallback } from "@/lib/fallback";
+import { parseAhead, stopsOf } from "@/lib/moments";
 
 export interface SharedUserRow {
     id: number;
@@ -45,10 +47,10 @@ export interface SharedUserRow {
     via_group?: { group_share_id: number; group_id: number; name: string } | null;
     /** 他在這條通道建的通道 token（只有管理者看得到）。/ Tunnel tokens they made here (managers only). */
     machine_tokens?: MachineTokenRef[];
-    /** 沒有自己的分享的話，群組會給什麼（`parseFallback`；只有管理者看得到）。/ What a group would give without their own share (`parseFallback`; managers only). */
-    without_own?: unknown;
-    /** 自己的分享到期的那一刻，群組會給什麼（同上）。/ What a group gives the moment their own share ends (as above). */
+    /** 這一列不再是這樣之後，群組會給什麼（`parseFallback`；只有管理者看得到）。/ What a group gives once the row is no longer so (`parseFallback`; managers only). */
     after_end?: unknown;
+    /** 這一列之後的每一次改變（`parseAhead`；只有管理者看得到）。/ Every later change of the row (`parseAhead`; managers only). */
+    ahead?: unknown;
 }
 
 export interface ShareModalSharedListProps {
@@ -81,7 +83,7 @@ export function ShareModalSharedList({
     onOwnShare,
     onGroups,
 }: ShareModalSharedListProps) {
-    const { t, locale } = useI18n();
+    const { t } = useI18n();
     const me = useAuth().user?.id;
     const disabledCount = sharedUsers.filter((u) => u.is_active === false).length;
     // 分享給群組後可能上百人：搜尋、直接 / 經由群組分類，再分頁。/ A group share can bring in hundreds: search, buckets, pages.
@@ -151,14 +153,13 @@ export function ShareModalSharedList({
                     // 經由群組的分享：在群組分頁改，或改成他自己的。/ Through a group: changed on the Groups tab, or made their own.
                     const via = sharedUser.via_group ?? null;
                     const can = sharedUserActions(sharedUser, { me, readOnly, lessOnly });
-                    // 今天取消會怎樣，和到期時會怎樣，是兩個不同的時刻。/ What stopping it today leaves and what its end leaves are two different moments.
-                    const fallback = parseFallback(sharedUser.without_own);
-                    const afterEnd = parseFallback(sharedUser.after_end);
-                    const until = heldUntil(sharedUser.expires_at, afterEnd);
+                    const until = heldUntil(sharedUser.expires_at, parseFallback(sharedUser.after_end));
+                    const ahead = parseAhead(sharedUser.ahead);
                     // 分享被關掉的人只能拿掉帳號：一個都沒有就沒有事要做。/ Somebody with sharing turned off can only take accounts away: with none there is nothing to do.
                     const canEditTargets = can.edit && tunnelUsernames.length > 0 && !(lessOnly && accountsUpTo(sharedUser)?.length === 0);
                     const permission = (sharedUser.permission_type || (sharedUser.can_admin_tunnel ? "admin" : sharedUser.can_edit_tunnel ? "edit" : "view")) as SharePermission;
                     const levels = lessOnly ? levelsUpTo(sharedUser) : LEVELS;
+                    const stops = ahead ? stopsOf({ now: heldByRow({ ...sharedUser, permission_type: permission }), until, groupId: via?.group_id ?? null }, ahead) : [];
                     return (
                         <li key={sharedUser.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 transition-colors hover:bg-surface">
                             {/* 名字與期限至少 14rem：放不下時按鈕整組換到下一行，不會把它們擠成一字一行。
@@ -183,19 +184,23 @@ export function ShareModalSharedList({
                                             <Users size={12} aria-hidden /> {t("share.group.via", { name: via.name })}
                                         </button>
                                     )}
-                                    <ShareExpiryControl
-                                        expiresAt={until}
-                                        editable={can.edit}
-                                        noLaterThan={lessOnly ? (sharedUser.expires_at ?? null) : undefined}
-                                        onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
-                                    />
-                                    {/* 到期不等於進不來：還在群組裡的話，之後照群組的。/ The end doesn't lock them out while a group still gives. */}
-                                    {afterEnd && <span className="text-xs text-muted-foreground">{afterEndText(afterEnd, until, t, locale)}</span>}
-                                    <TemporaryGrantText
-                                        accounts={(sharedUser.allowed_target_usernames ?? []).map((a) => ({ username: a.username ?? `#${a.id}`, until: a.until }))}
-                                        permission={sharedUser.permission_type}
-                                        permissionUntil={sharedUser.permission_until}
-                                    />
+                                    {/* 改不了的期限，時間軸上已經有了。/ An end that can't be changed here is on the timeline already. */}
+                                    {(can.edit || stops.length === 0) && (
+                                        <ShareExpiryControl
+                                            expiresAt={until}
+                                            editable={can.edit}
+                                            noLaterThan={lessOnly ? (sharedUser.expires_at ?? null) : undefined}
+                                            onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
+                                        />
+                                    )}
+                                    {/* 之後會怎麼變沒有告訴你的話，只看得到哪些是暫時的。/ Where how it changes later isn't told to you, only what is temporary shows. */}
+                                    {ahead === null && (
+                                        <TemporaryGrantText
+                                            accounts={(sharedUser.allowed_target_usernames ?? []).map((a) => ({ username: a.username ?? `#${a.id}`, until: a.until }))}
+                                            permission={sharedUser.permission_type}
+                                            permissionUntil={sharedUser.permission_until}
+                                        />
+                                    )}
                                 </span>
                             </div>
                             {/* 手機上的日文、放大的字：三個放不成一排就換行，✕ 不會跑到畫面外。/ Japanese on a phone, or larger text: wrap, so × never ends up off the screen. */}
@@ -224,7 +229,7 @@ export function ShareModalSharedList({
                                     onValueChange={(val) => onUpdatePermission(sharedUser.id, val)}
                                     disabled={!can.edit || levels.every((l) => l === permission)}
                                 >
-                                    <SelectTrigger size="sm" className="w-[104px] text-xs" aria-label={t("share.thPermission")}>
+                                    <SelectTrigger size="sm" className="w-26 text-xs" aria-label={t("share.thPermission")}>
                                         <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -249,16 +254,7 @@ export function ShareModalSharedList({
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"
-                                        onClick={() =>
-                                            onUnshare({
-                                                userId: sharedUser.id,
-                                                username: sharedUser.username,
-                                                tokens: sharedUser.machine_tokens ?? [],
-                                                held: heldByRow(sharedUser),
-                                                expiresAt: sharedUser.expires_at ?? null,
-                                                fallback,
-                                            })
-                                        }
+                                        onClick={() => onUnshare({ userId: sharedUser.id, username: sharedUser.username, tokens: sharedUser.machine_tokens ?? [] })}
                                         className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                         title={t("share.unshareTitle")}
                                         aria-label={t("share.unshareTitle")}
@@ -270,6 +266,8 @@ export function ShareModalSharedList({
                                     A row without a button (your own) keeps its place, so the rows line up; not on a phone, where the controls wrap. */}
                                 {!readOnly && !can.makeOwn && !can.stop && <span className="hidden size-8 sm:block" aria-hidden="true" />}
                             </div>
+                            {/* 之後會怎麼變：到期不等於進不來，還在群組裡的話是照群組的。/ How it changes later: the end doesn't lock them out while a group still gives. */}
+                            {stops.length > 0 && <AccessTimeline name={sharedUser.username} stops={stops} className="basis-full pb-0.5 sm:pl-11" />}
                         </li>
                     );
                 })}

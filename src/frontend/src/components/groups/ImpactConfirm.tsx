@@ -19,7 +19,7 @@ import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
 import { useI18n } from "@/lib/i18n";
 import { foldList, impactEmpty, impactSummary, tunnelList, type ChangedPerson, type ChangedTunnel, type Impact, type ImpactPerson } from "@/lib/peopleGroups";
-import { AccessMove } from "@/components/tunnels/AccessMove";
+import { AccessMoves } from "@/components/tunnels/AccessMove";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 export interface ImpactRequest {
@@ -168,7 +168,7 @@ function ChangedTunnels({ tunnels }: { tunnels: ChangedTunnel[] }) {
             <ul className="space-y-1 text-xs leading-relaxed">
                 {(open ? tunnels : shown).map((c) => (
                     <li key={c.id}>
-                        <AccessMove move={c}>{c.name}</AccessMove>
+                        <AccessMoves moves={c.moves}>{c.name}</AccessMoves>
                     </li>
                 ))}
             </ul>

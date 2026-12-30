@@ -276,7 +276,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     let level = r.permission.as_deref().and_then(Permission::parse);
     let grant = Change::Grant { request: r.id, tunnel: t.id, person: r.requester_id, by: me.id, level, accounts: r.usernames().into_iter().collect(), until: until.clone() };
     let only_asked = asked.only();
-    match access_change::run(&state, Ask { asked, told: [r.requester_id].into(), ..Ask::new(actor, vec![grant]) }).await {
+    let done = match access_change::run(&state, Ask { asked, told: [r.requester_id].into(), ..Ask::new(actor, vec![grant]) }).await {
         // 等的時候分享沒了。/ The share went away while the request waited.
         Err(Stopped::Unfit(Unfit::NoShare)) => {
             if !only_asked {
@@ -291,18 +291,23 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
 
     let names = account_names(&state, t.id).await?;
     // 只說給了什麼，跟紀錄那一行一樣：申請之後被刪掉的登入帳號，核可了也沒有。/ Only what was given is told, as in the log: a login account deleted since isn't given, approved or not.
-    let given = words::asked(&r.usernames().iter().filter_map(|id| names.get(id).cloned()).collect::<Vec<_>>(), 0, level);
-    let ends = utc_minutes(&until);
+    let accounts: Vec<String> = r.usernames().iter().filter_map(|id| names.get(id).cloned()).collect();
+    let given = words::asked(&accounts, 0, level);
+    // 給的這些，對方真的全都有到什麼時候：自己的分享先到期的話，就是那時候，不是核可的時間。等的時候有人直接給了同樣的，也是。
+    // Until when they really have all of what was given: their own share may end before the approval does, and so it is where somebody gave the same outright while the request waited.
+    let will = done.after.timeline(t.id, r.requester_id);
+    let until = will.held_until(level, accounts).filter(|at| *at < until.as_str()).unwrap_or(&until);
+    let ends = utc_minutes(until);
     state.hub.notify_user(
         r.requester_id,
-        &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "approved", "tunnel_id": t.id, "request_id": r.id, "ends_at": db_to_iso_utc_z(&until),
+        &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "approved", "tunnel_id": t.id, "request_id": r.id, "ends_at": db_to_iso_utc_z(until),
                  "details": format!("{} approved your request on \"{}\": {given} until {ends}", me.username, t.host_friendly_name) }),
     );
     state.webhooks.emit(
         Event::new(Kind::AccessDecided)
             .tunnel(&t)
             .to([r.requester_id], Some(me.id))
-            .data(json!({ "request_id": r.id, "status": "approved", "by": me.username, "ends_at": db_to_iso_utc_z(&until) }))
+            .data(json!({ "request_id": r.id, "status": "approved", "by": me.username, "ends_at": db_to_iso_utc_z(until) }))
             .link("/tunnels"),
     );
     // 決定的人自己也要刷新（卡片上的待審數）。/ Deciders, the one who decided included (the badge on their cards).

@@ -215,6 +215,10 @@
     "ja": "{when} から、{called} はまた {name} を使えます（{groups} 経由）：{has}",
     "zh-TW": "從 {when} 起，{called} 又進得了 {name}，經由 {groups}：{has}"
   },
+  "From {when} on, through {group}: {what}": {
+    "ja": "{when} から、{group} 経由：{what}",
+    "zh-TW": "{when} 起，經由 {group}：{what}"
+  },
   "How long": {
     "ja": "期間",
     "zh-TW": "多久"
@@ -915,10 +919,6 @@
     "ja": "本人確認が必要：Web アプリで共有",
     "zh-TW": "要先確認是你：請在網頁上分享"
   },
-  "back to {0} at {1}": {
-    "ja": "{1} に{0}へ戻る",
-    "zh-TW": "{1} 起回到{0}"
-  },
   "can't sign in": {
     "ja": "ログイン不可",
     "zh-TW": "不能登入"
@@ -950,6 +950,14 @@
   "from {0} on, {what}": {
     "ja": "{0} から {what}",
     "zh-TW": "{0} 起，{what}"
+  },
+  "from {when} on, through {group}: {what}": {
+    "ja": "{when} から、{group} 経由：{what}",
+    "zh-TW": "{when} 起，經由 {group}：{what}"
+  },
+  "from {when} on: {what}": {
+    "ja": "{when} から：{what}",
+    "zh-TW": "{when} 起：{what}"
   },
   "go on": {
     "ja": "続ける",
@@ -986,10 +994,6 @@
   "only through group:{group}": {
     "ja": "group:{group} 経由のみ",
     "zh-TW": "只經由 group:{group}"
-  },
-  "out until {0}, then {after} through group:{group}": {
-    "ja": "{0} までは入れず、その後は group:{group} の{after}",
-    "zh-TW": "到 {0} 之前進不來，之後照 group:{group}：{after}"
   },
   "paused": {
     "ja": "一時停止中",
@@ -1066,10 +1070,6 @@
   "their account is deleted, so there is nothing to approve": {
     "ja": "相手のアカウントは削除済みで、承認するものがありません",
     "zh-TW": "對方的帳號已經刪除，沒有東西可以核准"
-  },
-  "then {0} through group:{1}": {
-    "ja": "その後は group:{1} の{0}",
-    "zh-TW": "之後照 group:{1}：{0}"
   },
   "token {name} of {on}: stops working (you made it)": {
     "ja": "{on} のトークン {name}：使えなくなります（あなたが作成）",
@@ -1367,6 +1367,10 @@
     "ja": "{name} はこのトンネルの所有者で、いつでも何でもできます。",
     "zh-TW": "{name} 是這條通道的擁有者，本來就什麼都能做。"
   },
+  "{name}: what changes later": {
+    "ja": "{name}：今後の変化",
+    "zh-TW": "{name}：之後會怎麼變"
+  },
   "{n} more are shared with nobody.": {
     "ja": "ほかに {n} 本が誰とも共有されていません。",
     "zh-TW": "另外 {n} 條沒有分享給任何人。"
@@ -1426,6 +1430,10 @@
   "{what} (in group:{group}, which {owner} made)": {
     "ja": "{what}（{owner} が作った group:{group} のメンバー）",
     "zh-TW": "{what}（在 {owner} 建立的 group:{group} 裡）"
+  },
+  "{what} (through {group})": {
+    "ja": "{what}（{group} 経由）",
+    "zh-TW": "{what}（經由 {group}）"
   },
   "{what} Others change with it:": {
     "ja": "{what}いっしょに変わるもの：",

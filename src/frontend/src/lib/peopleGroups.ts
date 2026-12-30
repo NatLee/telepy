@@ -6,7 +6,7 @@
  * personal groups (anyone makes them, only they see them). Roles (which decide features) are something else and never
  * show up in this sharing data. Parsing, search and the "who gains / loses which tunnels" summary. Pure, tested.
  */
-import { parseHeld, type Move } from "./fallback.ts";
+import { movesOf, parseStep, stepsOf, type Move } from "./moments.ts";
 
 export type GroupPermission = "view" | "edit" | "admin";
 
@@ -328,10 +328,11 @@ export interface ImpactPerson {
     tunnels: { id: number; name: string }[];
 }
 
-/** 通道還在，但權限或帳號會變。/ They keep the tunnel, with another permission or other accounts. */
-export interface ChangedTunnel extends Move {
+/** 通道還在，但權限或帳號會變；`moves` = 從現在起的每一次。/ They keep the tunnel, with another permission or other accounts; `moves` = every time, from now on. */
+export interface ChangedTunnel {
     id: number;
     name: string;
+    moves: Move[];
 }
 
 export interface ChangedPerson extends ImpactPerson {
@@ -366,7 +367,7 @@ function people<T extends ImpactPerson["tunnels"][number]>(v: unknown, tunnel: (
 /** `…/preview` 的回答 → 型別。/ The preview answer → typed. */
 export function parseImpact(v: unknown): Impact {
     const o = obj(v);
-    const changed = people(o.changed, (t, named) => ({ ...named, more: t.more === true, before: parseHeld(t.before), after: parseHeld(t.after), from: str(t.from) || null }));
+    const changed = people(o.changed, (t, named) => ({ ...named, moves: movesOf(stepsOf(t).map(parseStep)) }));
     return { gain: people(o.gain, (_, named) => named), lose: people(o.lose, (_, named) => named), changed, shares: num(o.shares) };
 }
 

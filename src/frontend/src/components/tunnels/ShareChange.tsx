@@ -9,12 +9,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, UserCog, Users } from "lucide-react";
 import { FoldedNames } from "@/components/groups/MemberNames";
-import { AccessMove } from "@/components/tunnels/AccessMove";
+import { AccessMoves } from "@/components/tunnels/AccessMove";
 import { KeepMachineTokens, toggleId } from "@/components/tunnels/KeepMachineTokens";
 import { Callout } from "@/components/ui/callout";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Section } from "@/components/ui/section";
-import { whoText, type EndingToken, type ReachedLine } from "@/lib/alsoReached";
+import { handsOver, onlyGives, whoText, type EndingToken, type ReachedLine } from "@/lib/alsoReached";
 import { apiFetch, readJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
@@ -86,17 +86,12 @@ function ShareQuestionDialog({ isOpen, change, look, stale, answer }: AboutToAsk
         message: others ? t("share.also.why") : "",
         confirmText: t("share.also.confirm"),
     };
-    const managing = look.you.every((move) => move.after.permission === "admin");
-    // 只會多、沒有東西失效：不是危險的動作。/ Everyone only gets more and nothing ends: not a dangerous step.
-    const gives = look.tokens.length === 0 && [...look.you, ...look.named, ...look.others].every((move) => move.more);
     const parts = [
         stale && <Callout key="stale" tone="info">{t("share.backToGroup.stale")}</Callout>,
         look.you.length > 0 && (
             <Callout key="you" tone="warning" title={t("share.also.you")}>
-                {look.you.map((move, i) => (
-                    <AccessMove key={i} move={move} />
-                ))}
-                {!managing && <p className="mt-1">{t("share.also.stuck")}</p>}
+                <AccessMoves moves={look.you} />
+                {handsOver(look) && <p className="mt-1">{t("share.also.stuck")}</p>}
             </Callout>
         ),
         body ? <React.Fragment key="named">{body}</React.Fragment> : named.length > 0 && <Lines key="named" icon={<UserCog />} title={t("share.also.named")} lines={named} />,
@@ -105,7 +100,7 @@ function ShareQuestionDialog({ isOpen, change, look, stale, answer }: AboutToAsk
         rest.length > 0 && <Ending key="rest" tokens={rest} />,
     ].filter(Boolean);
     return (
-        <ConfirmDialog isOpen={isOpen} onClose={() => answer(null)} onConfirm={() => answer(keep)} title={title} message={message} confirmText={confirmText} isDestructive={change.always || !gives}>
+        <ConfirmDialog isOpen={isOpen} onClose={() => answer(null)} onConfirm={() => answer(keep)} title={title} message={message} confirmText={confirmText} isDestructive={change.always || !onlyGives(look)}>
             {/* 上面那句話已經說完了：不留一塊空的。/ The message has said it all: no empty strip under it. */}
             {parts.length > 0 && <div className="space-y-4">{parts}</div>}
         </ConfirmDialog>
@@ -119,7 +114,7 @@ function Lines({ icon, title, lines }: { icon: React.ReactNode; title: string; l
             <ul className="space-y-2 text-sm leading-relaxed">
                 {lines.map((line, i) => (
                     <li key={i}>
-                        <AccessMove move={line}>{whoText(line, t)}</AccessMove>
+                        <AccessMoves moves={line.moves}>{whoText(line, t)}</AccessMoves>
                         {line.people.length > 1 && (
                             <p className="pl-5">
                                 <FoldedNames title={whoText(line, t)} names={line.people} />

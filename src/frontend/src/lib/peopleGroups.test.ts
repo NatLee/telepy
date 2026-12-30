@@ -141,22 +141,26 @@ test("the impact preview: someone who keeps a tunnel with another permission is 
     const pi = { permission_type: "view", every_account: false, accounts: ["pi"] };
     const all = { permission_type: "admin", every_account: true, accounts: [] };
     const nothing = { permission_type: null, every_account: false, accounts: [] };
+    const later = "2099-01-01T00:00:00Z";
     const i = parseImpact({
         gain: [{ user_id: 5, username: "erin", tunnels: [{ id: 3, name: "nas" }] }],
         lose: [],
         changed: [
-            { user_id: 4, username: "dave", is_active: false, tunnels: [{ id: 3, name: "nas", more: true, before: pi, after: all, from: null }] },
-            { user_id: 2, username: "bob", tunnels: [{ id: 7, name: "web", more: false, before: pi, after: nothing, from: "2099-01-01T00:00:00Z" }, { name: "no id" }] },
+            { user_id: 4, username: "dave", is_active: false, tunnels: [{ id: 3, name: "nas", steps: [{ from: null, before: pi, after: all, more: true }, { from: later, before: nothing, after: nothing, more: false }] }] },
+            { user_id: 2, username: "bob", tunnels: [{ id: 7, name: "web", steps: [{ from: null, before: pi, after: pi, more: false }, { from: later, before: pi, after: nothing, more: false }] }, { name: "no id" }] },
+            // 每一刻沒有告訴你的（那條通道你管不了）：說得出來的那一刻。/ Where every moment isn't told to you (you don't manage that tunnel): the one that is.
+            { user_id: 6, username: "frank", tunnels: [{ id: 9, name: "box", steps: null, before: pi, after: all, more: true, from: later }] },
             { user_id: 9, username: "nobody", tunnels: [] },
         ],
         shares: 0,
     });
     const held = (permission: string | null, everyAccount: boolean, accounts: string[]) => ({ permission, everyAccount, accounts });
     assert.deepEqual(i.changed, [
-        { user_id: 2, username: "bob", is_active: true, tunnels: [{ id: 7, name: "web", more: false, before: held("view", false, ["pi"]), after: held(null, false, []), from: "2099-01-01T00:00:00Z" }] },
-        { user_id: 4, username: "dave", is_active: false, tunnels: [{ id: 3, name: "nas", more: true, before: held("view", false, ["pi"]), after: held("admin", true, []), from: null }] },
+        { user_id: 2, username: "bob", is_active: true, tunnels: [{ id: 7, name: "web", moves: [{ from: later, before: held("view", false, ["pi"]), after: held(null, false, []), more: false, until: null }] }] },
+        { user_id: 4, username: "dave", is_active: false, tunnels: [{ id: 3, name: "nas", moves: [{ from: null, before: held("view", false, ["pi"]), after: held("admin", true, []), more: true, until: later }] }] },
+        { user_id: 6, username: "frank", is_active: true, tunnels: [{ id: 9, name: "box", moves: [{ from: later, before: held("view", false, ["pi"]), after: held("admin", true, []), more: true, until: null }] }] },
     ]);
-    assert.deepEqual(impactSummary(i), { gainPeople: 1, losePeople: 0, changedPeople: 2, tunnels: 2, shares: 0 });
+    assert.deepEqual(impactSummary(i), { gainPeople: 1, losePeople: 0, changedPeople: 3, tunnels: 3, shares: 0 });
     assert.equal(impactEmpty({ ...i, gain: [] }), false, "only a change of permission");
     assert.equal(impactEmpty({ gain: [], lose: [], changed: [], shares: 0 }), true);
 });

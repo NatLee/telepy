@@ -133,6 +133,22 @@ pub struct ChangedTunnel {
     pub after: PreviewAccess,
     /// 從什麼時候開始不同（UTC）；null = 馬上。/ From when it differs (UTC); null = at once.
     pub from: Option<String>,
+    /// 從現在起的每一刻，照時間排：第一個是現在，之後任何一邊變一次就一個。null = 你管不了這條通道，說的也不是你自己：那就只說上面那一刻。
+    /// Every moment from now on, in order: the first is now, then one for each time either side changes. null = you don't manage that tunnel and it isn't about you: then only the moment above is told.
+    pub steps: Option<Vec<PreviewStep>>,
+}
+
+/// 其中一刻。/ One of those moments.
+#[derive(ToSchema)]
+pub struct PreviewStep {
+    /// 從什麼時候起（UTC）；null = 現在。/ From when (UTC); null = now.
+    pub from: Option<String>,
+    /// 沒改的話那時有的。/ What is held then without the change.
+    pub before: PreviewAccess,
+    /// 改完那時有的。/ What is held then with it.
+    pub after: PreviewAccess,
+    /// 那時候改完的比較多。/ With the change it is more, at that moment.
+    pub more: bool,
 }
 
 #[derive(ToSchema)]

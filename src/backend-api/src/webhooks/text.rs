@@ -180,8 +180,37 @@ fn credential(lang: Lang, via: &Value) -> String {
     }
 }
 
-/// 誰（或哪個群組）在哪條通道，現在有什麼：「bob on nas (VIEW: pi, through the group ops)」。
-/// Who (or which group) on which tunnel, and what they have now: "bob on nas (VIEW: pi, through the group ops)".
+/// 一段時間裡有什麼：「VIEW: pi, until 2026-12-31 15:59 UTC, through the group ops」。
+/// What is held for one stretch of time: "VIEW: pi, until 2026-12-31 15:59 UTC, through the group ops".
+fn stretch(lang: Lang, c: &Value, group: &str) -> String {
+    let until = Some(s(c, "expires_at")).filter(|at| !at.is_empty()).map(utc_minutes);
+    let level = match s(c, "permission") {
+        "" => {
+            return match until {
+                None => tri(lang, "no access any more".into(), "不能用了".into(), "アクセスなし".into()),
+                Some(at) => tri(lang, format!("no access until {at}"), format!("到 {at} 為止不能用"), format!("{at} までアクセスなし")),
+            }
+        }
+        level => level.to_uppercase(),
+    };
+    let accounts = c.get("accounts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+    let level = match accounts.as_str() {
+        _ if c.get("every_account").and_then(Value::as_bool) == Some(true) => level,
+        "" => tri(lang, format!("{level}, no account"), format!("{level}，沒有登入帳號"), format!("{level}、アカウントなし")),
+        some => tri(lang, format!("{level}: {some}"), format!("{level}：{some}"), format!("{level}：{some}")),
+    };
+    let through = (!group.is_empty()).then(|| tri(lang, format!("through the group {group}"), format!("經由群組 {group}"), format!("グループ {group} 経由")));
+    let until = until.map(|at| tri(lang, format!("until {at}"), format!("到 {at}"), format!("{at} まで")));
+    let parts: Vec<String> = [Some(level), until, through].into_iter().flatten().collect();
+    parts.join(match lang {
+        Lang::En => ", ",
+        Lang::ZhTw => "，",
+        Lang::Ja => "、",
+    })
+}
+
+/// 誰（或哪個群組）在哪條通道，現在有什麼、接著又會怎樣：「bob on nas (EDIT: pi, until 2026-12-24 18:40 UTC; then VIEW: pi)」。
+/// Who (or which group) on which tunnel, what they have now and what comes next: "bob on nas (EDIT: pi, until 2026-12-24 18:40 UTC; then VIEW: pi)".
 fn has_now(lang: Lang, c: &Value) -> String {
     let (tunnel, user, group) = (s(c, "tunnel"), s(c, "user"), s(c, "group"));
     let who = if user.is_empty() {
@@ -196,31 +225,20 @@ fn has_now(lang: Lang, c: &Value) -> String {
             tri(lang, format!("from {at}: "), format!("從 {at} 起："), format!("{at} から："))
         }
     };
-    let until = Some(s(c, "expires_at")).filter(|at| !at.is_empty()).map(utc_minutes);
-    let what = match s(c, "permission") {
-        "" => match until {
-            None => tri(lang, "no access any more".into(), "不能用了".into(), "アクセスなし".into()),
-            Some(at) => tri(lang, format!("no access until {at}"), format!("到 {at} 為止不能用"), format!("{at} までアクセスなし")),
-        },
-        level => {
-            let level = level.to_uppercase();
-            let accounts = c.get("accounts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-            let level = match accounts.as_str() {
-                _ if c.get("every_account").and_then(Value::as_bool) == Some(true) => level,
-                "" => tri(lang, format!("{level}, no account"), format!("{level}，沒有登入帳號"), format!("{level}、アカウントなし")),
-                some => tri(lang, format!("{level}: {some}"), format!("{level}：{some}"), format!("{level}：{some}")),
-            };
-            let through = (!user.is_empty() && !group.is_empty()).then(|| tri(lang, format!("through the group {group}"), format!("經由群組 {group}"), format!("グループ {group} 経由")));
-            let until = until.map(|at| tri(lang, format!("until {at}"), format!("到 {at}"), format!("{at} まで")));
-            let parts: Vec<String> = [Some(level), until, through].into_iter().flatten().collect();
-            parts.join(match lang {
-                Lang::En => ", ",
-                Lang::ZhTw => "，",
-                Lang::Ja => "、",
-            })
-        }
+    let first = stretch(lang, c, if user.is_empty() { "" } else { group });
+    let next = c.get("then").and_then(Value::as_array).into_iter().flatten().map(|after| {
+        let after = stretch(lang, after, s(after, "group"));
+        // 中文後面接英文字母或數字才空一格。/ Chinese takes a space only before Latin letters and digits.
+        let gap = if after.starts_with(|c: char| c.is_ascii()) { " " } else { "" };
+        tri(lang, format!("; then {after}"), format!("；之後{gap}{after}"), format!("。その後は{gap}{after}"))
+    });
+    let next: String = next.collect();
+    let more = match c.get("more_later").and_then(Value::as_u64).unwrap_or(0) {
+        0 => String::new(),
+        n => tri(lang, format!("; and {n} more {} after that", if n == 1 { "change" } else { "changes" }), format!("；之後還會再變 {n} 次"), format!("。その後さらに {n} 回変わります")),
     };
-    tri(lang, format!("{who} ({from}{what})"), format!("{who}（{from}{what}）"), format!("{who}（{from}{what}）"))
+    let what = format!("{from}{first}{next}{more}");
+    tri(lang, format!("{who} ({what})"), format!("{who}（{what}）"), format!("{who}（{what}）"))
 }
 
 /// 事件的完整句子。/ The event's sentence.
@@ -684,6 +702,25 @@ mod tests {
             "API トークン「ci」があなたのアカウントで共有を変更しました：nas の carol（2026-12-24 12:00 UTC から：2026-12-24 18:00 UTC までアクセスなし）。心当たりがなければ、API ページで取り消してください。",
         ]) {
             assert_eq!(sentence(kind, *lang, None, &d), want);
+        }
+        // 之後的每一段接著說；再多的只說還有幾次。/ What follows is told stretch by stretch, and beyond that only how many more changes there are.
+        let stretch = |permission: Option<&str>, accounts: &[&str], group: Option<&str>, until: Option<&str>| {
+            json!({"group": group, "permission": permission, "every_account": permission == Some("admin"), "accounts": accounts, "expires_at": until, "from": "2026-12-24T18:40:00Z"})
+        };
+        for (more_later, ends) in [(1, ["; and 1 more change after that", "；之後還會再變 1 次", "。その後さらに 1 回変わります"]), (2, ["; and 2 more changes after that", "；之後還會再變 2 次", "。その後さらに 2 回変わります"])] {
+            let mut now = has(Some("bob"), None, Some("admin"), &[], None);
+            now["expires_at"] = json!("2026-12-24T18:40:00Z");
+            now["then"] = json!([stretch(None, &[], None, Some("2026-12-25T08:00:00Z")), stretch(Some("view"), &["pi"], Some("ops"), Some("2026-12-31T15:59:00Z"))]);
+            now["more_later"] = json!(more_later);
+            let d = json!({"via": {"kind": "token", "name": "ci"}, "changes": [now], "others": 0});
+            for ((lang, said), end) in Lang::ALL.iter().zip([
+                "bob on nas (ADMIN, until 2026-12-24 18:40 UTC; then no access until 2026-12-25 08:00 UTC; then VIEW: pi, until 2026-12-31 15:59 UTC, through the group ops",
+                "nas 的 bob（ADMIN，到 2026-12-24 18:40 UTC；之後到 2026-12-25 08:00 UTC 為止不能用；之後 VIEW：pi，到 2026-12-31 15:59 UTC，經由群組 ops",
+                "nas の bob（ADMIN、2026-12-24 18:40 UTC まで。その後は 2026-12-25 08:00 UTC までアクセスなし。その後は VIEW：pi、2026-12-31 15:59 UTC まで、グループ ops 経由",
+            ]).zip(ends) {
+                let text = sentence(kind, *lang, None, &d);
+                assert!(text.contains(&format!("{said}{end}{}", if *lang == Lang::En { ")" } else { "）" })), "{text}");
+            }
         }
         let by = |via: Value| Lang::ALL.iter().map(|l| sentence(kind, *l, None, &json!({"via": via, "changes": [], "others": 0}))).collect::<Vec<_>>();
         for (via, starts, page) in [

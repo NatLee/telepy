@@ -253,6 +253,22 @@ pub struct AccessChange {
     /// 多出來的到什麼時候為止（UTC）；null = 一直都有，或沒有變多。核可申請是從動手那一刻算起，所以那個時間不影響 `seen`。
     /// Until when there is more (UTC); null = for good, or there is no more. Approving a request counts from the moment it is made, so that time is no part of `seen`.
     pub until: Option<String>,
+    /// 從現在起的每一刻，照時間排：第一個是現在，之後沒改的話會有的、或改完會有的，每變一次就一個。上面那幾格只說得出其中的兩刻。null = 不說給你：你管不了那條通道，說的也不是你。
+    /// Every moment from now on, in order: the first is now, then one for each time that either what is held without the change or what is held with it changes. The fields above tell only two of them. null = not told to you: you don't manage that tunnel, and it isn't about you.
+    pub steps: Option<Vec<AccessStep>>,
+}
+
+/// 其中一刻。/ One of those moments.
+#[derive(ToSchema)]
+pub struct AccessStep {
+    /// 從什麼時候起（UTC）；null = 現在。/ From when (UTC); null = now.
+    pub from: Option<String>,
+    /// 沒改的話那時有的；null = 什麼都沒有。/ What is held then without the change; null = nothing.
+    pub before: Option<AccessHeld>,
+    /// 改完那時有的。/ What is held then with it.
+    pub after: Option<AccessHeld>,
+    /// 那時候改完的比較多。/ With the change it is more, at that moment.
+    pub more: bool,
 }
 
 #[derive(ToSchema)]
@@ -324,6 +340,15 @@ pub struct AllowedUsername {
     pub until: Option<String>,
 }
 
+/// 之後的一次改變。/ One later change.
+#[derive(ToSchema)]
+pub struct AccessAhead {
+    /// 從什麼時候起（UTC）。/ From when (UTC).
+    pub from: String,
+    /// 那時起有的；null = 什麼都沒有。/ What is held from then on; null = nothing.
+    pub held: Option<AccessHeld>,
+}
+
 #[derive(ToSchema)]
 pub struct SharedUser {
     pub id: i64,
@@ -349,6 +374,9 @@ pub struct SharedUser {
     /// What a group gives once this row is no longer so (owner / ADMIN only); null = no such moment, or nothing by then. A share of their own:
     /// after its end, at once when `from` is null. Through several groups: after the first of them to end, and `from` is that moment.
     pub after_end: Option<NowThrough>,
+    /// 這一列之後自己會變的每一次，照時間排（只給 owner / ADMIN 看）：提高的權限或暫時的帳號到期、分享到期、群組接手或停下；空的 = 一直是這樣。
+    /// Every time this row will change by itself, in order (owner / ADMIN only): a raise or an account given for a while ends, the share ends, a group takes over or stops; empty = it stays as it is.
+    pub ahead: Option<Vec<AccessAhead>>,
     /// 誰分享給對方的（只給 owner / ADMIN 看）；null = 經由群組（看那個群組的分享）。
     /// Who shared it with them (owner / ADMIN only); null = through a group (that group's share says it).
     pub shared_by: Option<String>,

@@ -245,12 +245,20 @@ impl People {
     }
 
     /// 讓這個人進得來的群組：這條通道分享給它、沒有暫停，而對方在裡面。把通道分享給那個群組的人自己不靠它（伺服器也不算）。
-    /// `id` = 伺服器說的那一個，名單上還沒有對方也算。
+    /// `named` = 伺服器說的那幾個：名單上還沒有對方、或現在暫停中（之後才讓人進來）的也算。
     /// The groups that let this person in: the tunnel is shared with it, not paused, and they are in it. Whoever shared it with the
-    /// group doesn't have it through that (nor does the server count it). `id` = the one the server names, which counts even when its list doesn't have them yet.
-    pub fn lets_in(&self, name: &str, id: Option<i64>) -> Vec<&Who> {
+    /// group doesn't have it through that (nor does the server count it). `named` = those the server names, which count even when their list doesn't have them yet, or they are paused now and let them in only later.
+    pub fn lets_in(&self, name: &str, named: impl IntoIterator<Item = i64>) -> Vec<&Who> {
+        let named: Vec<i64> = named.into_iter().collect();
         let has = |share: &Value| share.at("active") != false && share.at("shared_by") != name && share.at("member_names").as_array().is_some_and(|all| all.iter().any(|m| m == name));
-        self.all.iter().filter(|w| w.kind == Kind::Group && w.share.as_ref().is_some_and(|share| id == Some(w.id) || has(share))).collect()
+        self.all.iter().filter(|w| w.kind == Kind::Group && w.share.as_ref().is_some_and(|share| named.contains(&w.id) || has(share))).collect()
+    }
+
+    /// 伺服器寫的那一份是經由哪個群組，叫法跟名單上一樣；名單上沒有它的，照伺服器說的名字。
+    /// Through which group the server says something is held, called as in the lists; one that isn't in them goes by the name the server gives.
+    pub fn giver(&self, held: &Value) -> String {
+        let group = self.all.iter().find(|w| w.kind == Kind::Group && held.at("group_id") == w.id);
+        group.map_or_else(|| format!("group:{}", s(held, "group")), Who::text)
     }
 
     /// 打的字說的是誰，只看名單，不寫句子：句子要說別的名字怎麼寫（[`Self::written`]），那又得問這裡，連在一起就可能沒完沒了。
@@ -487,6 +495,10 @@ mod tests {
         assert_eq!((all.find("hal").unwrap().through().as_deref(), all.twins()), (Some("crew (group-id:17)"), vec![12, 13, 17, 18]));
         for (name, id, want) in [("bob", None, &[17, 14][..]), ("alice", None, &[14]), ("alice", Some(17), &[17, 14]), ("bob", Some(18), &[17, 14, 18]), ("carol", None, &[]), ("bob", Some(11), &[17, 14]), ("gina", None, &[19]), ("dan", None, &[]), ("dan", Some(19), &[19])] {
             assert_eq!(all.lets_in(name, id).iter().map(|w| w.id).collect::<Vec<_>>(), want, "{name} {id:?}");
+        }
+        assert_eq!(all.lets_in("carol", [18, 19]).iter().map(|w| w.id).collect::<Vec<_>>(), [18, 19], "several the server names");
+        for (id, name, says) in [(13, "leads", "group:leads (group-id:13)"), (77, "away", "group:away")] {
+            assert_eq!(all.giver(&json!({ "group": name, "group_id": id })), says);
         }
     }
 

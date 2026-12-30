@@ -444,9 +444,9 @@ async fn shared_users(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         Some(now) => access_change::marks(&state, now, [t.id]).await?.remove(&t.id),
         None => None,
     };
-    let mut ahead = now.as_ref().map(|now| access_change::outlook(now, t.id)).unwrap_or_default();
+    let mut outlook = now.as_ref().map(|now| access_change::outlook(now, t.id)).unwrap_or_default();
     for s in db::sharing::for_tunnel(&state.db, t.id).await? {
-        let then = ahead.remove(&s.shared_with_id);
+        let then = outlook.remove(&s.shared_with_id);
         let allowed = db::sharing::allowed_usernames(&state.db, s.id).await?;
         let ends = db::access_requests::username_ends(&state.db, s.id).await?;
         // 暫時提升（存取申請）：期滿還沒被收回的那幾秒就當作已經回去了。/ A raise past its end already counts as reverted.
@@ -469,7 +469,9 @@ async fn shared_users(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             // 經由哪個群組（null = 直接分享給他）。/ Which group it comes through (null = shared with them directly).
             "via_group": via.get(&s.id).map(|(gs, g, name)| json!({ "group_share_id": gs, "group_id": g, "name": name })),
             "without_own": now.as_ref().and_then(|now| access_change::without_own(now, t.id, s.shared_with_id)),
-            "after_end": then.and_then(|then| then.after),
+            // 之後的每一次改變；null = 不說（不是管理者）。/ Every later change; null = not told (to somebody who doesn't manage the tunnel).
+            "ahead": then.as_ref().map(|then| &then.ahead),
+            "after_end": then.as_ref().and_then(|then| then.after.as_ref()),
             // 誰分享給對方的；經由群組的，看那個群組的分享。/ Who shared it with them; for one through a group, that group's share says it.
             "shared_by": s.shared_by.as_ref().filter(|_| manager && s.group_share_id.is_none()),
         }));

@@ -1227,18 +1227,28 @@ async fn the_list_says_what_is_left_at_the_end_of_a_share() {
     let list = async |who: &LabUser| {
         let r = s.lab.app.get(&format!("/tunnels/shared-users/{}", s.nas), Some(&who.token)).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-        r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), json!([u["expires_at"], u["after_end"]]))).collect::<Value>()
+        r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), json!([u["expires_at"], u["after_end"], u["ahead"]]))).collect::<Value>()
     };
     let leads_gives = |more: bool, from: Value| json!({ "group": "leads", "group_id": leads, "personal": false, "owner": null, "permission_type": "view", "every_account": false, "accounts": ["root"], "expires_at": null, "more": more, "from": from });
     let (first, later) = (json!("2098-01-01T00:00:00Z"), json!("2099-01-01T00:00:00Z"));
     // dave 和 erin 只經由群組：dave 的 ops 先到期，之後照 leads；erin 那時候就什麼都沒有了。/ dave and erin have it only through groups: dave's ops ends first and leads counts from then on; erin has nothing left at that moment.
-    let says = json!({ "bob": [later, null], "carol": [later, leads_gives(true, Value::Null)], "dave": [null, leads_gives(false, first.clone())], "erin": [first, null], "frank": [later, null], "grace": [later, null] });
+    // 之後的每一次改變，和那時有什麼（null = 什麼都沒有）。/ Every later change, with what is held then (null = nothing).
+    let by_leads = json!({ "group": "leads", "group_id": leads, "personal": false, "owner": null, "permission_type": "view", "every_account": false, "accounts": ["root"], "expires_at": null });
+    let from = |at: &Value, held: Value| json!([{ "from": at, "held": held }]);
+    let says = json!({
+        "bob": [later, null, from(&later, Value::Null)],
+        "carol": [later, leads_gives(true, Value::Null), from(&later, by_leads.clone())],
+        "dave": [null, leads_gives(false, first.clone()), from(&first, by_leads)],
+        "erin": [first, null, from(&first, Value::Null)],
+        "frank": [later, null, from(&later, Value::Null)],
+        "grace": [later, null, from(&later, Value::Null)],
+    });
     assert_eq!(list(&s.alice).await, says, "not what ops gives them today");
     let seen = list(&s.bob).await;
-    assert!(seen.as_object().unwrap().values().all(|row| row[1].is_null()), "only for those who manage the sharing: {seen}");
+    assert!(seen.as_object().unwrap().values().all(|row| row[1].is_null() && row[2].is_null()), "only for those who manage the sharing: {seen}");
     // 沒有期限的，就沒有「到期之後」。/ Without an end there is no "after it".
     s.change(&s.alice, Change::Edit { tunnel: s.nas, person: s.carol.id, level: None, accounts: None, expires_at: Some(None) }).await.unwrap();
-    assert_eq!(list(&s.alice).await["carol"], json!([null, null]));
+    assert_eq!(list(&s.alice).await["carol"], json!([null, null, []]));
 }
 
 #[tokio::test]
@@ -1293,9 +1303,13 @@ async fn a_group_preview_says_who_ends_up_with_more() {
     assert_eq!((who("gain"), who("lose"), who("changed")), (vec!["erin"], vec!["carol"], vec!["bob", "dave"]));
     let (nothing, pi) = (json!({ "permission_type": null, "every_account": false, "accounts": [] }), json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"] }));
     let all = json!({ "permission_type": "admin", "every_account": true, "accounts": [] });
-    // bob 自己的到期之後才照群組的；dave 馬上變成「管理」。/ bob goes by the group only once their own ends; dave is ADMIN at once.
-    let on_nas = |before: &Value, from: Value| json!([{ "id": s.nas, "name": "nas", "more": true, "before": before, "after": all, "from": from }]);
-    assert_eq!((&r.json["changed"][0]["tunnels"], &r.json["changed"][1]["tunnels"]), (&on_nas(&nothing, json!("2099-01-01T00:00:00Z")), &on_nas(&pi, Value::Null)));
+    // bob 自己的到期之後才照群組的；dave 馬上變成「管理」。每一刻都說，第一個是現在。
+    // bob goes by the group only once their own ends; dave is ADMIN at once. Every moment is told, and the first is now.
+    let step = |from: Value, before: &Value, after: &Value, more: bool| json!({ "from": from, "before": before, "after": after, "more": more });
+    let on_nas = |before: &Value, from: Value, steps: Value| json!([{ "id": s.nas, "name": "nas", "more": true, "before": before, "after": all, "from": from, "steps": steps }]);
+    let end = json!("2099-01-01T00:00:00Z");
+    let (bobs, daves) = (json!([step(Value::Null, &pi, &pi, false), step(end.clone(), &nothing, &all, true)]), json!([step(Value::Null, &pi, &all, true)]));
+    assert_eq!((&r.json["changed"][0]["tunnels"], &r.json["changed"][1]["tunnels"]), (&on_nas(&nothing, end, bobs), &on_nas(&pi, Value::Null, daves)));
 
     // 存了之後就是預告的那樣。/ Once saved, it is what the preview said.
     let r = s.send(&admin.token, None, (Method::PATCH, path, members)).await;
@@ -1305,6 +1319,32 @@ async fn a_group_preview_says_who_ends_up_with_more() {
         now.push(s.row(person).await.map(|(_, level, _)| level));
     }
     assert_eq!(now, [Some("view".into()), None, Some("admin".into()), Some("admin".into())]);
+}
+
+/// 預告裡的每一刻，跟先問再做的清單一樣，只說給管得了那條通道的人：自己的群組分享在一條要到以後才又管得了的通道上，只說這一次改了什麼。
+/// A preview tells every moment to those who manage the tunnel only, as the list of asking first does: for a group of one's own on a tunnel one manages again only later, it tells just what this change does.
+#[tokio::test]
+async fn a_group_preview_tells_every_moment_only_to_those_who_manage_the_tunnel() {
+    let Some(s) = Scene::start().await else { return };
+    let (leads, readers) = (s.group("leads", &[&s.bob]).await, s.group("readers", &[&s.carol]).await);
+    for change in [s.share_with_group(leads, Admin, &[]), s.share_with_group(readers, View, &[])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let night = s.own_group(&s.bob, "night", &[&s.carol]).await;
+    s.change(&s.bob, Change::GroupShare { tunnel: s.nas, group: night, by: s.bob.id, level: View, accounts: [s.pi].into(), expires_at: None }).await.unwrap();
+    let preview = async || {
+        let r = s.lab.app.post(&format!("/api/user/groups/{night}/preview"), Some(&s.bob.token), json!({ "delete": true })).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        assert_eq!(r.json["changed"][0]["username"], "carol", "{}", r.text);
+        r.json["changed"][0]["tunnels"][0].clone()
+    };
+    let (pi, none) = (json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"] }), json!({ "permission_type": "view", "every_account": false, "accounts": [] }));
+    let now = json!([{ "from": null, "before": pi, "after": none, "more": false }]);
+    assert_eq!(preview().await, json!({ "id": s.nas, "name": "nas", "more": false, "before": pi, "after": none, "from": null, "steps": now }), "bob is ADMIN through leads");
+
+    // bob 自己有了一份「檢視」，到期之前就管不到這條通道了，群組也暫停到那時候。/ With a VIEW share of their own bob doesn't manage the tunnel until it ends, and the group is paused until then.
+    s.change(&s.alice, Change::Share { tunnel: s.nas, person: s.bob.id, by: s.alice.id, level: View, accounts: [].into(), expires_at: Some("2099-01-01 00:00:00.000000".into()) }).await.unwrap();
+    assert_eq!(preview().await, json!({ "id": s.nas, "name": "nas", "more": false, "before": pi, "after": none, "from": "2099-01-01T00:00:00Z", "steps": null }), "what carol has at every other moment isn't for bob to know");
 }
 
 /// 「誰能用哪條通道」和「誰在哪個群組」都寫在這些資料表裡。/ Who may use which tunnel, and who is in which group, is written in these tables.

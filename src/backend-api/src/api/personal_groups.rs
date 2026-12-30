@@ -297,7 +297,7 @@ async fn preview(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
     mine(&state, &me, id).await?;
     let current = db::features::members_of(&state.db, id).await?;
     let change = super::access::previewed(id, parse_members(&state, &me, &body, &current).await?, &body)?;
-    Ok(Json(access_change::preview(&state, change).await?))
+    Ok(Json(access_change::preview(&state, change, Some(me.id)).await?))
 }
 
 /// 增減成員（不會蓋掉同時的修改）。body `{add?, remove?}`：加人照個人群組的規則（還在用的帳號、不能是自己、上限、[`cannot_add`]），拿掉永遠可以；本來就不在

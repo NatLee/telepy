@@ -12,6 +12,7 @@
 //! - `page.rs`：設定頁，和它說的結果 / the settings page and the result it tells
 //! - `tokens.rs`：對方建的通道 token，要留下哪些 / the tunnel tokens they made, and which of them are kept
 //! - `change.rs`：先問會改到誰、要問人的問一次、照看過的做 / asking whom a change reaches, asking the person once, doing what was seen
+//! - `moments.rs`：伺服器說的每一個之後的時刻，讀成同一種東西 / every later moment the server tells of, read into one thing
 //! - `requests.rs`：`requests`，誰申請了什麼、為什麼 / what is asked for, by whom and why
 //! - `answer.rs`：`approve`、`decline`，核准或婉拒一個申請 / approving or declining a request
 //! - `group.rs`：`group`，我建立的群組：讀、指名、列出、建一個 / the groups I made: reading, naming, listing them, making one
@@ -28,6 +29,7 @@ mod group;
 mod list;
 mod members;
 mod menu;
+mod moments;
 mod page;
 mod requests;
 mod rm;

@@ -455,7 +455,7 @@ async fn preview_share_group(State(state): State<AppState>, AuthUser(me): AuthUs
     admin(&me)?;
     share_group_or_404(&state, id).await?;
     let change = previewed(id, parse_members(&state, &body).await?, &body)?;
-    Ok(Json(access_change::preview(&state, change).await?))
+    Ok(Json(access_change::preview(&state, change, None).await?))
 }
 
 /// 要預告的改動：換成這些成員，或刪掉。/ The change to preview: these members instead, or the group deleted.

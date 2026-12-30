@@ -24,6 +24,7 @@ use super::apply::Change;
 use super::held::Held;
 use super::lines::Line;
 use super::marks::{marks, short};
+use super::steps::{one, steps, Reader, Step};
 use super::timeline::Timeline;
 use super::world::World;
 use super::{Ask, Verdict};
@@ -126,17 +127,22 @@ impl Shown {
         })
     }
 
-    /// 這一份的識別碼。請求自己說的不算在內：要留下哪幾把 token，和核可到什麼時候（從動手那一刻算起，再問一次就不同了）。
-    /// 別的「到什麼時候」都算：看到的是「到 18:40」，變了就是另一份。
+    /// 這一份的識別碼。請求自己說的不算在內：要留下哪幾把 token，和核可到什麼時候（從動手那一刻算起，再問一次就不同了），寫在哪一格都一樣。
+    /// 別的時間都算：看到的是「到 18:40」，變了就是另一份。
     /// This list's mark. What the request itself says is no part of it: which tokens to keep, and until when an approval lasts (it
-    /// counts from the moment it is made, so it is another one each time). Any other "until" is: someone was shown "until 18:40",
-    /// and with another time it is another list.
+    /// counts from the moment it is made, so it is another one each time), wherever that is written. Any other time is: someone was shown
+    /// "until 18:40", and with another time it is another list.
     fn mark(&self) -> String {
         let mut changes = self.changes.clone();
-        for change in changes.iter_mut().filter_map(Value::as_object_mut) {
-            if change.get("until").and_then(Value::as_str).is_some_and(|until| self.from_now.iter().any(|end| end == until)) {
-                change.remove("until");
+        let whenever = |at: Option<&mut Value>| {
+            if let Some(at) = at.filter(|at| at.as_str().is_some_and(|at| self.from_now.iter().any(|end| end == at))) {
+                *at = json!("counted from now");
             }
+        };
+        for change in &mut changes {
+            whenever(change.get_mut("until"));
+            whenever(change.pointer_mut("/later/from"));
+            change.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten().for_each(|step| whenever(step.get_mut("from")));
         }
         let tokens: Vec<&Value> = self.tokens.iter().map(|(token, _)| token).collect();
         short(&json!([changes, tokens]))
@@ -173,15 +179,9 @@ pub(super) struct Entry {
     pub who: Who,
     /// 改動說的就是他們；不是的話，是跟著變的。/ The change is about them; if not, they are reached along with it.
     pub named: bool,
-    /// 往後有任何一刻變多。/ More at any moment from now on.
-    pub more: bool,
-    pub before: Option<Held>,
-    pub after: Option<Held>,
-    /// 變多（或不同）是之後才有的事。/ It becomes more (or different) only later.
-    pub later: Option<Later>,
-    /// 多出來的到什麼時候為止；None = 一直都有，或沒有變多。/ Until when there is more; None = for good, or there is no more.
-    pub until: Option<String>,
-    /// 改之前和改完之後，從現在起的每一刻。/ What it was to be, and what it comes to, from now on.
+    /// 從現在起的每一刻各有什麼，第一個是現在。/ What is held at every moment from now on; the first is now.
+    pub steps: Vec<Step<Option<Held>>>,
+    /// 改之前和改完之後，從現在起能做什麼。/ What they could do and what they can, from now on.
     pub was: Timeline,
     pub will: Timeline,
 }
@@ -194,10 +194,13 @@ pub(super) enum Who {
     Group { group: i64, share: i64 },
 }
 
-pub(super) struct Later {
-    pub from: String,
-    pub before: Option<Held>,
-    pub after: Option<Held>,
+impl Who {
+    pub fn person(self) -> Option<i64> {
+        match self {
+            Who::Person(id) => Some(id),
+            Who::Group { .. } => None,
+        }
+    }
 }
 
 /// 會改到的每一個人（照 `lines` 的順序），再來是每一筆給得不一樣了的群組分享。
@@ -211,20 +214,21 @@ pub(super) fn list(before: &World, after: &World, lines: &[Line], changes: &[Cha
         in_reach(before, by, share.tunnel, share.group).then_some((share.tunnel, Who::Group { group: share.group, share: *id }, was, will))
     });
     let now = before.now.as_str();
-    // 每個時刻只推算一次。/ Each moment is worked out once.
+    // 之後的每個時刻只推算一次。/ Each later moment is worked out once.
     let mut then: BTreeMap<String, (World, World)> = BTreeMap::new();
     let entry = |(tunnel, who, was, will): (i64, Who, &Timeline, &Timeline)| {
         let held = |w: &World| match who {
             Who::Person(person) => Held::by(w, tunnel, person),
             Who::Group { share, .. } => Held::promised(w, share),
         };
-        let from = will.more_from(was, now).or_else(|| will.differs_from(was, now)).filter(|at| *at > now);
-        let later = from.map(|from| {
-            let (was, will) = then.entry(from.to_string()).or_insert_with(|| (before.at(from), after.at(from)));
-            Later { from: from.to_string(), before: held(was), after: held(will) }
+        let steps = steps(was, will, now, |at| {
+            if at == now {
+                return (held(before), held(after));
+            }
+            let (was, will) = then.entry(at.to_string()).or_insert_with(|| (before.at(at), after.at(at)));
+            (held(was), held(will))
         });
-        let until = will.more_until(was).map(str::to_string);
-        Entry { tunnel, who, named: named(before, after, changes, who), more: will.more_than(was), before: held(before), after: held(after), later, until, was: was.clone(), will: will.clone() }
+        Entry { tunnel, who, named: named(before, after, changes, who), steps, was: was.clone(), will: will.clone() }
     };
     people.chain(groups).map(entry).collect()
 }
@@ -257,14 +261,21 @@ pub(super) fn entries(before: &World, after: &World, lines: &[Line], changes: &[
         let g = after.groups.get(&id).or(before.groups.get(&id))?;
         Some(json!({ "id": id, "name": g.label, "members": g.members.len(), "personal": g.maker.is_some(), "owner": g.maker.map(|by| after.name(by)) }))
     };
+    let mut reader = Reader::new(before, by.person.as_ref().map(|(me, _)| *me));
     let said = |e: Entry| {
+        let every_moment = reader.hears_all(e.tunnel, e.who.person());
         let (person, group) = match e.who {
             Who::Person(id) => (Some(person(id)), None),
             Who::Group { group: id, .. } => (None, group(id)),
         };
-        let later = e.later.map(|l| json!({ "from": db_to_iso_utc_z(&l.from), "before": l.before, "after": l.after }));
-        let until = e.until.as_deref().map(db_to_iso_utc_z);
-        json!({ "tunnel": tunnel(e.tunnel), "person": person, "group": group, "named": e.named, "more": e.more, "before": e.before, "after": e.after, "later": later, "until": until })
+        // 3.2 以前的 `telepy` 只認得兩刻：現在，和（不是現在的話）代表全部的那一刻。/ A `telepy` up to 3.2 knows two moments: now and, when it is another, the one that stands for all.
+        let now = e.steps.first();
+        let later = one(&e.steps).filter(|s| s.from.is_some()).map(|s| json!({ "from": s.from, "before": s.before, "after": s.after }));
+        json!({
+            "tunnel": tunnel(e.tunnel), "person": person, "group": group, "named": e.named,
+            "more": e.steps.iter().any(|s| s.more), "before": now.map(|s| &s.before), "after": now.map(|s| &s.after),
+            "later": later, "until": e.will.more_until(&e.was).map(db_to_iso_utc_z), "steps": every_moment.then_some(&e.steps),
+        })
     };
     list(before, after, lines, changes, by).into_iter().map(said).collect()
 }
@@ -299,14 +310,7 @@ mod tests {
 
     /// 一筆寫成一句，好讀也好比。/ One entry as one sentence, to read and to compare.
     fn brief(e: &Value) -> String {
-        let held = |v: &Value| {
-            let Some(level) = v["permission_type"].as_str() else { return "nothing".to_string() };
-            let accounts = v["accounts"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-            let accounts = if v["every_account"] == true { "every account" } else if accounts.is_empty() { "no account" } else { &accounts };
-            let end = v["expires_at"].as_str().map(|at| format!(" until {}", &at[..10])).unwrap_or_default();
-            let through = v["group"].as_str().map(|g| format!(" ({g})")).unwrap_or_default();
-            format!("{level}, {accounts}{end}{through}")
-        };
+        let held = held_in_short;
         let who = e["person"]["username"].as_str().map_or_else(|| format!("the group {}", e["group"]["name"].as_str().unwrap()), Into::into);
         let named = if e["named"] == true { "" } else { ", not named" };
         let more = if e["more"] == true { ", more" } else { "" };
@@ -364,6 +368,54 @@ mod tests {
         assert_eq!(brief(&said(&w, &forever)[0]), format!("bob, more: {own_until_noon} → edit, root; from {noon} view, pi (ops) → edit, root"));
     }
 
+    /// 從現在起的每一刻，不管是本來會變的還是改完會變的，都在清單上：網頁和指令列照著列，不必自己推算。
+    /// Every moment from now on is on the list, whether it is what they would have had that changes there or what they will have: the web and the command line
+    /// write them out and work out nothing.
+    #[test]
+    fn every_moment_is_on_the_list_whichever_side_changes_there() {
+        let steps = |e: &Value| {
+            let one = |s: &Value| {
+                let from = s["from"].as_str().map_or("now", |at| &at[11..16]);
+                format!("{from} {} → {}{}", held_in_short(&s["before"]), held_in_short(&s["after"]), if s["more"] == true { ", more" } else { "" })
+            };
+            e["steps"].as_array().unwrap_or_else(|| panic!("{e}")).iter().map(one).collect::<Vec<_>>()
+        };
+        let edit = |level| Change::Edit { tunnel: NAS, person: BOB, level: Some(level), accounts: None, expires_at: None };
+        let grant = Change::Grant { request: 12, tunnel: NAS, person: BOB, by: ALICE, level: Some(Edit), accounts: [SU].into(), until: EVENING.into() };
+        let two = nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ROOT, Edit, &[PI], Some(NOON)).with_group(LEADS, None, "leads", &[BOB]).with_share(44, LEADS, ROOT, View, &[SU], Some(EVENING));
+        let cases: Vec<(&str, World, Change, &[&str])> = vec![
+            ("nothing later", nas().with_row(BOB, own(View, &[PI])), edit(Edit), &["now view, pi → edit, pi, more"]),
+            // 現在變少，傍晚起變多：只說一段的話，兩句裡總有一句沒說。/ Less now and more from the evening on: with one stretch told, one of the two is always left out.
+            ("a lasting edit in place of a temporary admin", nas().with_row(BOB, raised(own(View, &[PI]), Admin, EVENING)), edit(Edit), &["now admin, every account → edit, pi", "18:40 view, pi → edit, pi, more"]),
+            ("approved until the evening on a share that ends at noon", nas().with_row(BOB, until(own(View, &[PI]), NOON)), grant, &["now view, pi until 2026-12-24 → edit, pi root until 2026-12-24, more", "12:00 nothing → nothing"]),
+            (
+                "one of two groups goes",
+                two,
+                Change::EndGroupShare { share: OPS_SHARE },
+                &["now edit, pi root until 2026-12-24 (ops) → view, root until 2026-12-24 (leads)", "12:00 view, root until 2026-12-24 (leads) → view, root until 2026-12-24 (leads)", "18:40 nothing → nothing"],
+            ),
+        ];
+        for (what, w, change, want) in cases {
+            assert_eq!(steps(&said_to(&Actor::web(ROOT, "root"), &w.stored(), &change)[0]), want, "{what}");
+        }
+    }
+
+    /// 之後會怎樣只說給管得了那條通道的人，和說的就是自己的時候；別人的只說這一次改了什麼。
+    /// What comes later is told to those who manage the tunnel, and of oneself; of anybody else only what this change does.
+    #[test]
+    fn what_comes_later_is_for_those_who_manage_the_tunnel_and_about_oneself() {
+        let w = nas().with_row(HEIDI, own(View, &[])).with_group(DAY, Some(HEIDI), "day-shift", &[FRANK]).with_share(DAY_SHARE, DAY, HEIDI, View, &[PI], None).with_row(BOB, own(View, &[])).stored();
+        let delete = Change::DeleteGroup { group: DAY };
+        for (what, by, change, told) in [
+            ("a group of one's own on a tunnel one only sees", (HEIDI, "heidi"), &delete, false),
+            ("the owner", (ROOT, "root"), &delete, true),
+            ("somebody who leaves", (BOB, "bob"), &end(BOB), true),
+        ] {
+            let steps = &said_to(&Actor::web(by.0, by.1), &w, change)[0]["steps"];
+            assert_eq!(steps.as_array().map(Vec::len), told.then_some(1), "{what}: {steps}");
+        }
+    }
+
     #[test]
     fn what_is_given_for_a_while_says_until_when() {
         // carol 暫時是「管理」：carol 的群組也只算到那時候。/ carol manages the tunnel for a while: carol's group counts only that long too.
@@ -380,9 +432,18 @@ mod tests {
         // 核可的時間從動手那一刻算起：晚一分鐘做，還是看過的那一份。別的期限變了，就是另一份，不管是請求寫的還是別人的。
         // An approval lasts from the moment it is made: a minute later it is still the list that was seen. Any other end that is
         // different makes another list, whether the request wrote it or it is somebody else's.
-        let mark = |w: &World, change: &Change| Shown { changes: said(w, change), from_now: from_now(std::slice::from_ref(change)), ..Shown::default() }.mark();
+        // 通道的擁有者問：之後的每一刻也在那一份裡。/ The tunnel's owner asks: every moment after that is in the list as well.
+        let mark = |w: &World, change: &Change| Shown { changes: said_to(&Actor::web(ROOT, "root"), w, change), from_now: from_now(std::slice::from_ref(change)), ..Shown::default() }.mark();
         assert_eq!(mark(&w, &approve(EVENING)), mark(&w, &approve("2026-12-24 18:41:00.000000")));
+        // 核可的一結束，什麼時候輪到群組：那一刻也是從動手算起的。/ When it is a group's turn once an approval is over: that moment counts from when it is made too.
+        let beside_ops = nas().with_row(CAROL, own(View, &[PI])).with_night(View, &[PI], &[ERIN]).with_ops(View, &[SU], &[ERIN]).stored();
+        assert_eq!(mark(&beside_ops, &approve(EVENING)), mark(&beside_ops, &approve("2026-12-24 18:41:00.000000")));
         assert_ne!(mark(&w, &share(Some(NEXT_WEEK))), mark(&w, &share(Some(EVENING))));
+        // 只有之後的某一刻不一樣（那個帳號晚一小時才沒有）：現在、最後都看不出來，可是列出來的不同了。
+        // Different at a later moment only (the account is theirs for an hour more): neither now nor the end shows it, but what is listed is another thing.
+        let raise = Change::Grant { request: 12, tunnel: NAS, person: BOB, by: ALICE, level: Some(Edit), accounts: [].into(), until: EVENING.into() };
+        let root_until = |at: &str| nas().with_row(BOB, and_for_a_while(own(View, &[PI]), SU, at)).stored();
+        assert_ne!(mark(&root_until(NOON), &raise), mark(&root_until("2026-12-24 13:00:00.000000"), &raise));
         let carol_manages = |until: &str| nas().with_row(CAROL, raised(own(View, &[PI]), Admin, until)).with_night(View, &[PI], &[ERIN]).stored();
         assert_ne!(mark(&carol_manages(EVENING), &edit_group(NIGHT_SHARE, Edit)), mark(&carol_manages(NEXT_WEEK), &edit_group(NIGHT_SHARE, Edit)), "erin has it as long as carol manages the tunnel");
     }
@@ -407,14 +468,14 @@ mod tests {
         let by_night = json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": "night-shift", "group_id": NIGHT, "personal": true, "owner": "carol" });
         assert_eq!(
             said(&w, &end(CAROL))[1],
-            json!({ "tunnel": nas, "person": { "id": ERIN, "username": "erin", "email": "erin@example.com" }, "group": null, "named": false, "more": false, "before": by_night, "after": null, "later": null, "until": null })
+            json!({ "tunnel": nas, "person": { "id": ERIN, "username": "erin", "email": "erin@example.com" }, "group": null, "named": false, "more": false, "before": by_night, "after": null, "later": null, "until": null, "steps": [{ "from": null, "before": by_night, "after": null, "more": false }] })
         );
         let its_own = |level: &str| json!({ "permission_type": level, "every_account": false, "accounts": ["pi"], "expires_at": null, "group": null, "group_id": null, "personal": false, "owner": null });
         assert_eq!(
             said(&w, &edit_group(DAY_SHARE, Edit))[0],
             json!({
                 "tunnel": nas, "person": null, "group": { "id": DAY, "name": "day-shift", "members": 1, "personal": true, "owner": "heidi" },
-                "named": true, "more": true, "before": its_own("view"), "after": its_own("edit"), "later": null, "until": null,
+                "named": true, "more": true, "before": its_own("view"), "after": its_own("edit"), "later": null, "until": null, "steps": [{ "from": null, "before": its_own("view"), "after": its_own("edit"), "more": true }],
             })
         );
     }

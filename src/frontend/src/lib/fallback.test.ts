@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessText, afterEndText, heldByRow, heldUntil, momentText, ownShareBody, parseFallback, unshareQuery, type Held } from "./fallback.ts";
+import { accessText, givenNow, heldByRow, heldUntil, momentText, ownShareBody, parseFallback, unshareQuery, type Held } from "./fallback.ts";
 import { en, type TranslationKey } from "../locales/en.ts";
 import { ja } from "../locales/ja.ts";
 import { zhTW } from "../locales/zh-TW.ts";
@@ -29,29 +29,19 @@ test("what a group would give is read from the server's answer; anything unreada
 });
 
 test("the server hears \"back to the group\" only when the dialog said the group gives more", () => {
-    const gives = (more: boolean) => parseFallback({ group: "ops", permission_type: "view", more });
-    const cases: [number[], ReturnType<typeof gives>, string][] = [
-        [[], null, ""],
-        [[3, 5], null, "?keep_machine_tokens=3,5"],
-        [[], gives(false), ""],
-        [[], gives(true), "?back_to_group=true"],
-        [[3], gives(false), "?keep_machine_tokens=3"],
-        [[3], gives(true), "?keep_machine_tokens=3&back_to_group=true"],
+    const cases: [number[], boolean, string][] = [
+        [[], false, ""],
+        [[3, 5], false, "?keep_machine_tokens=3,5"],
+        [[], true, "?back_to_group=true"],
+        [[3], true, "?keep_machine_tokens=3&back_to_group=true"],
     ];
-    for (const [keep, fallback, query] of cases) assert.equal(unshareQuery(keep, fallback), query);
+    for (const [keep, gives, query] of cases) assert.equal(unshareQuery(keep, gives), query);
 });
 
-test("what comes after an end: which group, what it gives, and from when if not at once", () => {
-    const gives = (from: string | null) => parseFallback({ group: "ops", permission_type: "view", accounts: ["pi"], from })!;
-    const later = new Date(2099, 11, 31, 18, 30).toISOString();
-    assert.deepEqual(
-        [en, zhTW, ja].map((all) => afterEndText(gives(null), later, words(all), "en")),
-        ["Then through ops: View, account pi", "之後照群組 ops：檢視，帳號 pi", "その後はグループ ops：閲覧、アカウント pi"],
-    );
-    const text = afterEndText(gives(later), null, words(en), "en");
-    assert.ok(text.startsWith("Then through ops: View, account pi") && text.includes(`From ${momentText(later, "en")}`), text);
-    // 期限那裡已經寫著的那一刻，不再說一次。/ The moment the end already shows isn't said twice.
-    assert.equal(afterEndText(gives(later), later, words(en), "en"), "Then through ops: View, account pi");
+test("a group that gives only later doesn't give now: the tunnel is out of sight until then", () => {
+    const ops = { group: "ops", permission_type: "view", accounts: ["pi"] };
+    assert.equal(givenNow({ ...ops, from: null })?.group, "ops");
+    for (const not of [{ ...ops, from: "2099-12-31T15:59:00Z" }, null, {}]) assert.equal(givenNow(not), null, JSON.stringify(not));
 });
 
 test("a row is so until its end, or until the first of the groups behind it ends", () => {
@@ -76,10 +66,17 @@ test("a row of the shared list holds its permission and accounts, and ADMIN hold
     assert.deepEqual(heldByRow({}), { permission: "view", everyAccount: false, accounts: [] });
 });
 
-test("a moment to come names its year only when it is not this year's", () => {
-    const [now, at] = [new Date(2026, 11, 25, 9, 0).getTime(), (year: number) => new Date(year, 11, 31, 18, 30).toISOString()];
-    assert.match(momentText(at(2026), "en", now), /^Dec 31, 0?6:30/);
-    assert.match(momentText(at(2027), "en", now), /2027/);
+test("a moment to come says today and tomorrow by name, and its year only when it could be taken for another", () => {
+    const now = new Date(2026, 11, 30, 15, 0).getTime();
+    const cases: [string, Date, string, string, string][] = [
+        ["today", new Date(2026, 11, 30, 17, 24), "today 5:24 PM", "今天 下午5:24", "今日 17:24"],
+        ["tomorrow", new Date(2026, 11, 31, 9, 0), "tomorrow 9:00 AM", "明天 上午9:00", "明日 9:00"],
+        ["the year is over by then, and everybody knows which January", new Date(2027, 0, 31, 17, 0), "Jan 31, 5:00 PM", "1月31日 下午5:00", "1月31日 17:00"],
+        ["nearly a year from now", new Date(2027, 11, 29, 9, 0), "Dec 29, 2027, 9:00 AM", "2027年12月29日 上午9:00", "2027年12月29日 9:00"],
+        ["gone by", new Date(2026, 11, 29, 9, 0), "Dec 29, 2026, 9:00 AM", "2026年12月29日 上午9:00", "2026年12月29日 9:00"],
+    ];
+    // 時間和上午、下午中間是哪一種空白，看 ICU 的版本。/ Which kind of space stands before AM / PM depends on the ICU version.
+    for (const [what, at, ...want] of cases) assert.deepEqual(["en", "zh-TW", "ja"].map((l) => momentText(at.toISOString(), l, now).replace(/\s/g, " ")), want, what);
     assert.equal(momentText("soon", "en", now), "soon", "not a time: as it is");
 });
 

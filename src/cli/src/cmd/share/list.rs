@@ -54,6 +54,8 @@ struct Entry {
     via: Option<String>,
     members: Option<u64>,
     note: Vec<String>,
+    /// 給人看的，之後還會變的話：從現在起的每一刻，和那時候有什麼（給腳本的寫在備註）。/ For people, where it changes later: every moment from now on, and what there is then (a script finds it in the note).
+    ahead: Vec<(String, String)>,
 }
 
 pub(super) fn shared_users(tunnel: &str) -> String {
@@ -112,6 +114,7 @@ fn shown(api: &Api, a: &ShareLs, asked: &Asked, lists: Lists) -> Result<i32> {
         let list = by_tunnel(&all, to);
         if !list.is_empty() {
             print_list(ts!("TUNNEL"), &list, to);
+            print_ahead(&list);
         }
     } else if let (Some(t), Some(l)) = (asked.one, all.first()) {
         of_one(asked.tunnels, t, entries(l, a.members, to), l, to);
@@ -171,12 +174,14 @@ fn of_one(tunnels: &[Value], t: &Value, list: Vec<Entry>, l: &Shared, to: Reader
         }
         return;
     }
-    print_list(ts!("WHO"), &list.into_iter().map(|e| (e, manages(t))).collect::<Vec<_>>(), to);
+    let list: Vec<(Entry, bool)> = list.into_iter().map(|e| (e, manages(t))).collect();
+    print_list(ts!("WHO"), &list, to);
     let people = ui::count(l.users.len(), noun::PERSON);
     ui::footer(&match l.groups.as_ref().map_or(0, Vec::len) {
         0 => people,
         groups => tr!("{people}, {}", ui::count(groups, noun::GROUP)),
     });
+    print_ahead(&list);
 }
 
 /// 我管的每一條：一條一列。給人看時，沒分享的只說還有幾條。/ Every tunnel I manage, a row each. For people, the ones shared with nobody are only counted.
@@ -242,6 +247,23 @@ fn print_list(first: &str, list: &[(Entry, bool)], to: Reader) {
     let room = ui::columns(color::Stream::Out).saturating_sub(1);
     for (e, _) in list.iter().filter(|(e, _)| !e.note.is_empty()) {
         ui::wrap(&format!("{}: {}", e.first.trim(), e.note.join(ts!("; "))), room).iter().for_each(|line| ui::footer(line));
+    }
+}
+
+/// 之後還會變的，在最下面一個人一組（`--who` 時是一條通道），一刻一列。/ What changes later, at the very end: a group for each person (with `--who`, for each tunnel), a row for every moment.
+fn print_ahead(list: &[(Entry, bool)]) {
+    let clean = |text: &str| crate::clean::line(text).into_owned();
+    let of = |e: &Entry| {
+        let mut group = ui::Group::new(&tr!("{name}: what changes later", name = clean(e.first.trim())));
+        for (when, what) in &e.ahead {
+            group.row(&clean(when), what.as_str());
+        }
+        group
+    };
+    let groups: Vec<ui::Group> = list.iter().filter(|(e, _)| !e.ahead.is_empty()).map(|(e, _)| of(e)).collect();
+    if !groups.is_empty() {
+        out!("\n");
+        ui::print(&groups);
     }
 }
 
@@ -382,6 +404,33 @@ impl Shared {
         self.twin(id).filter(|_| to.human).map_or_else(|| name.clone(), |number| format!("{name} ({number})"))
     }
 
+    /// 之後的一次改變：那時候有什麼，和換成照另一個群組的話是哪個。/ A later change: what there is then, and which group it is when it is another one's by then.
+    fn then(&self, turn: &moments::Turn) -> (String, Option<String>) {
+        let what = turn.held.as_ref().map_or_else(|| ts!("no access").to_string(), Access::in_short);
+        (what, turn.through.map(|(name, id)| format!("group:{name}{}", self.twin(id).map(|number| format!(" ({number})")).unwrap_or_default())))
+    }
+
+    /// 寫成備註的一句：從什麼時候起。/ As a sentence for the note: since when.
+    fn as_a_sentence(&self, turn: &moments::Turn, to: Reader) -> String {
+        let when = to.at(turn.from);
+        match self.then(turn) {
+            (what, Some(group)) => tr!("from {when} on, through {group}: {what}"),
+            (what, None) => tr!("from {when} on: {what}"),
+        }
+    }
+
+    /// 給人看的：現在，和之後的每一刻。/ For people: now, and every moment later on.
+    fn moment_by_moment(&self, now: Access, turns: &[moments::Turn], to: Reader) -> Vec<(String, String)> {
+        let row = |turn: &moments::Turn| {
+            let said = match self.then(turn) {
+                (what, Some(group)) => tr!("{what} (through {group})"),
+                (what, None) => what,
+            };
+            (to.at(turn.from), said)
+        };
+        std::iter::once((ts!("now").to_string(), now.bare().in_short())).chain(turns.iter().map(row)).collect()
+    }
+
     /// 給程式讀的：伺服器自己的欄位。/ For programs: the server's own fields.
     fn json(&self) -> Value {
         let t = &self.tunnel;
@@ -402,7 +451,7 @@ impl Entry {
 
     /// 群組的那一份沒讀到：給了什麼不知道。/ The groups' list wasn't read: what is given isn't known.
     fn unknown() -> Entry {
-        Entry { first: String::new(), off: None, permission: None, access: None, via: None, members: None, note: Vec::new() }
+        Entry { first: String::new(), off: None, permission: None, access: None, via: None, members: None, note: Vec::new(), ahead: Vec::new() }
     }
 }
 
@@ -461,22 +510,16 @@ fn person(u: &Value, shared: &Shared, to: Reader) -> Option<Entry> {
     if !to.human && has.permission != Permission::Admin && !soon.is_empty() {
         note.push(access::names(&soon, |at| to.at(at)));
     }
-    if let Some((until, after)) = has.goes_back() {
-        note.push(tr!("back to {} at {}", level(after.permission), to.at(until)));
-    }
-    // 那之後照群組的。/ What a group gives after that.
-    let then = u.at("after_end");
-    if let Some(after) = Access::of(then) {
-        let number = shared.twin(then.at("group_id")).map(|number| format!(" ({number})")).unwrap_or_default();
-        let (after, group) = (level(after.permission), format!("{}{number}", s(then, "group")));
-        note.push(match has.gap(then.at("from").as_str()) {
-            Some(from) => tr!("out until {}, then {after} through group:{group}", to.at(from)),
-            None => tr!("then {} through group:{}", after, group),
-        });
-    }
+    // 權限那一格說的只有現在的：提高的到什麼時候，寫在這裡。/ The cell of the permission says only what it is now: until when a raised one lasts is told here.
+    let cells = Access { raised: None, ..has.clone() };
+    let untold = moments::untold(u, &cells);
+    // 給人看的，有要說的就把每一刻都列出來，那幾格說過的也在裡面：一條時間順著看，不必自己拼。
+    // For people, where there is something to tell every moment is listed, those the cells say as well: one line of time to read along, nothing to piece together.
+    let ahead = if to.human && !untold.is_empty() { shared.moment_by_moment(cells, &moments::turns(u), to) } else { Vec::new() };
+    note.extend(untold.iter().filter(|_| !to.human).map(|turn| shared.as_a_sentence(turn, to)));
     let read = u.at("allowed_target_usernames").is_array();
     let via = via.at("name").as_str().map(|name| shared.called(name, via.at("group_id"), to));
-    Some(Entry { first: s(u, "username").to_string(), off, permission: Some(level(has.permission)), access: read.then_some(has), via, members: None, note })
+    Some(Entry { first: s(u, "username").to_string(), off, permission: Some(level(has.permission)), access: read.then_some(has), via, members: None, note, ahead })
 }
 
 /// 給腳本的，名字那一格只有名字：不管用的原因寫在備註。/ A script's name cell has the bare name: why it isn't in force is said in the note.
@@ -493,7 +536,7 @@ fn group(g: &Value, shared: &Shared, to: Reader) -> Option<Entry> {
     note.extend(shared.twin(g.at("group_id")).filter(|_| !to.human));
     note.extend(some("direct").map(|n| tr!("{n} with settings of their own")));
     note.extend(some("elsewhere").map(|n| tr!("{n} through another group")));
-    Some(Entry { first: shared.called(s(g, "name"), g.at("group_id"), to), off, permission: Some(level(has.permission)), access: Some(has), via: None, members: g.at("members").as_u64(), note })
+    Some(Entry { first: shared.called(s(g, "name"), g.at("group_id"), to), off, permission: Some(level(has.permission)), access: Some(has), via: None, members: g.at("members").as_u64(), note, ahead: Vec::new() })
 }
 
 /// 一列的每一格；`mine` = 這條通道的分享是我管的。/ A row's cells; `mine` = its sharing is mine to manage.
@@ -602,6 +645,9 @@ mod tests {
     use crate::lang::{Lang, Speaking};
 
     const SCRIPT: Reader = Reader { human: false, columns: 80, now: 0, unknown: "?" };
+    /// 都在很久以後：今天的時刻只寫幾點，寫法會跟著日子變。/ Both far off: a moment of today is written as the time alone, so what is written would change with the day.
+    const NOON: &str = "2126-12-25T04:00:00Z";
+    const NIGHT: &str = "2126-12-25T12:00:00Z";
 
     fn people() -> Reader {
         Reader { human: true, columns: 80, now: table::parse_iso("2026-12-25T08:00:00Z").unwrap(), unknown: "?" }
@@ -632,7 +678,7 @@ mod tests {
             users: vec![
                 person(7, "alice", "view", pi.clone(), json!({})),
                 person(8, "carol", "edit", json!([]), json!({ "expires_at": "2026-12-31T15:59:00Z", "is_active": false, "after_end": admin })),
-                person(9, "dave", "admin", json!([{ "id": 1, "username": "pi", "until": null }, { "id": 2, "username": "root", "until": "never-mind" }]), json!({ "permission_until": "at-noon", "base_permission": "view" })),
+                person(9, "dave", "admin", json!([{ "id": 1, "username": "pi", "until": null }, { "id": 2, "username": "root", "until": NIGHT }]), json!({ "permission_until": NOON, "base_permission": "view" })),
                 person(10, "erin", "admin", json!([]), json!({ "via_group": ops })),
             ],
             groups: Some(vec![group(31, "ops", "admin", 5, json!({ "through": 2, "direct": 2, "elsewhere": 1 })), group(34, "night-shift", "view", 1, json!({ "kind": "personal", "owner": "heidi", "active": false, "through": 0, "allowed_target_usernames": pi }))]),
@@ -678,8 +724,8 @@ mod tests {
     fn a_script_gets_a_line_for_each_person_and_group() {
         let mine = [
             "alice | view | pi | never | - | - | -",
-            "carol | edit | - | 2026-12-31T15:59:00Z | - | - | account disabled; then admin through group:ops",
-            "dave | admin | * | never | - | - | back to view at at-noon",
+            "carol | edit | - | 2026-12-31T15:59:00Z | - | - | account disabled; from 2026-12-31T15:59:00Z on, through group:ops: admin, every account",
+            "dave | admin | * | never | - | - | from 2126-12-25T04:00:00Z on: view, pi, root; from 2126-12-25T12:00:00Z on: view, pi",
             "group:ops | admin | * | never | - | 5 | 2 with settings of their own; 1 through another group",
             "group:night-shift | view | pi | never | - | 1 | paused",
         ];
@@ -692,19 +738,27 @@ mod tests {
         assert_eq!(table(&little(), false, SCRIPT), ["alice | view | ? | ? | - | - | -", "erin | admin | ? | ? | group:ops | - | -"]);
     }
 
-    /// 給人看的，三種語言：狀態跟在名字後面，備註在表格下面（每一列後面是它的備註）。/ For people, in the three languages: the state follows the name, the notes go below the table (here after each row).
+    /// 給人看的一列印出來的全部：每一格、表格下面的備註、之後的每一刻。/ All that is printed of a row for people: its cells, the note below the table, and every moment later on.
+    fn printed(e: &Entry, mine: bool, to: Reader) -> String {
+        let ahead: String = e.ahead.iter().map(|(when, what)| format!(" / {when}: {what}")).collect();
+        format!("{} || {}{ahead}", cells(e, mine, to).join(" | "), e.note.join(ts!("; ")))
+    }
+
+    /// 給人看的，三種語言：狀態跟在名字後面，備註和之後的每一刻在表格下面（這裡接在每一列後面）。/ For people, in the three languages: the state follows the name, the notes and every moment later on go below the table (here after each row).
     #[test]
     fn people_read_words() {
         let rows = |lang, mine, to: Reader| -> Vec<String> {
             let _said = Speaking::now(lang);
-            entries(&nas(), true, to).iter().map(|e| format!("{} || {}", cells(e, mine, to).join(" | "), e.note.join(ts!("; ")))).collect()
+            entries(&nas(), true, to).iter().map(|e| printed(e, mine, to)).collect()
         };
         let said = rows(Lang::En, true, people());
+        let at = |iso: &str| access::short_moment(iso, access::MINUTES);
+        let dave = format!("dave | admin | every account | you remove it |  |  |  ||  / now: admin, every account / {}: view, pi, root / {}: view, pi", at(NOON), at(NIGHT));
         assert_eq!(
             [&said[0], &said[2], &said[3], &said[4], &said[5]],
             [
                 "alice | view | pi | you remove it |  |  |  || ",
-                "dave | admin | every account | you remove it |  |  |  || back to view at at-noon",
+                dave.as_str(),
                 "group:ops | admin | every account | you remove it |  | 5 |  || 2 with settings of their own; 1 through another group",
                 "  erin | admin | every account | you remove it |  |  |  || ",
                 "group:night-shift (paused) | view | pi | you remove it |  | 1 |  || ",
@@ -712,20 +766,22 @@ mod tests {
         );
         // 期限寫多少看視窗多寬：哪一天、幾點、還有多久。/ How much of an end is written goes by the window: the day, the time, how far off it is.
         let day = |columns| rows(Lang::En, true, Reader { columns, ..people() })[1].split(" | ").nth(3).unwrap().to_string();
-        assert!(said[1].starts_with("carol (disabled) | edit | can't sign in | ") && said[1].ends_with(" |  |  |  || then admin through group:ops"), "{}", said[1]);
+        assert!(said[1].starts_with("carol (disabled) | edit | can't sign in | ") && said[1].ends_with(&format!(" |  |  |  ||  / now: edit, can't sign in / {}: admin, every account (through group:ops)", at("2026-12-31T15:59:00Z"))), "{}", said[1]);
         let (narrow, usual, wide) = (day(60), day(80), day(100));
         assert!(narrow.len() == 10 && usual.starts_with(&format!("{narrow} ")) && usual.len() == 16 && wide == format!("{usual} (in 6 days)"), "{narrow} / {usual} / {wide}");
         // 不是我管的，不說「你移除」。/ On a tunnel I don't manage it isn't "you" who removes it.
         assert_eq!(rows(Lang::En, false, people())[0], "alice | view | pi | no end |  |  |  || ");
         assert_eq!(rows(Lang::ZhTw, true, people())[0], "alice | 檢視 | pi | 直到你移除 |  |  |  || ");
         assert_eq!(rows(Lang::Ja, true, people())[3], "group:ops | 管理 | すべてのアカウント | 取り消すまで |  | 5 |  || 2 人は個別の設定あり、1 人は別のグループ経由");
-        // 暫時的帳號：給人看的寫在那一格裡，給腳本的那一格只有名字，到什麼時候寫在備註。
-        // A temporary account: people read its end in that cell; a script's cell has the bare names, and the note says until when.
+        assert!(rows(Lang::ZhTw, true, people())[2].ends_with(&format!(" ||  / 現在: 管理，每一個帳號 / {}: 檢視，pi、root / {}: 檢視，pi", at(NOON), at(NIGHT))), "{}", rows(Lang::ZhTw, true, people())[2]);
+        assert!(rows(Lang::Ja, true, people())[1].ends_with(&format!(" / {}: 管理、すべてのアカウント（group:ops 経由）", at("2026-12-31T15:59:00Z"))), "{}", rows(Lang::Ja, true, people())[1]);
+        // 暫時的帳號：給人看的寫在那一格裡，給腳本的那一格只有名字，到什麼時候寫在備註。那之後的樣子兩種都看得出來了，不再說一次。
+        // A temporary account: people read its end in that cell; a script's cell has the bare names, and the note says until when. What comes after it shows from either, and isn't told once more.
         let mut lent = nas();
         lent.users[2]["permission_type"] = json!("view");
         let dave = |to| cells(&entries(&lent, false, to)[2], true, to);
-        assert_eq!(dave(people())[2], "pi, root (until never-mind)");
-        assert_eq!(dave(SCRIPT), ["dave", "view", "pi,root", "never", "-", "-", "root (until never-mind); back to view at at-noon"]);
+        assert_eq!(dave(people())[2], format!("pi, root (until {})", at(NIGHT)));
+        assert_eq!(dave(SCRIPT), ["dave", "view", "pi,root", "never", "-", "-", "root (until 2126-12-25T12:00:00Z)"]);
         // 少了權限，每一列都讀不到的欄位空著（整欄都空，表格就不印那一欄）；只有這一條沒回答的寫 `?`。
         // For lack of the permission, what no row can have is left empty (a column that is empty all through isn't printed); where just this one had no answer it is `?`.
         for (unknown, cell) in [("", " |  |  | "), ("?", " | ? | ? | ")] {
@@ -775,10 +831,11 @@ mod tests {
         two.twins = twins(two.groups.as_deref().unwrap());
         assert_eq!(two.twins, [11, 14]);
         // 經由它的人，和自己的結束之後照它的人，也說得出是哪一個；`--who` 只留下那個人時也是。/ So can which one somebody has it through, or will have it through once their own is over; also when `--who` leaves only that person.
-        let bob = |who: &str, to| by_tunnel(&only_of(who, vec![two.clone()]), to).iter().map(|(e, mine)| format!("{} || {}", cells(e, *mine, to).join(" | "), e.note.join("; "))).collect::<Vec<_>>();
+        let bob = |who: &str, to| by_tunnel(&only_of(who, vec![two.clone()]), to).iter().map(|(e, mine)| printed(e, *mine, to)).collect::<Vec<_>>();
         assert_eq!(bob("erin", people()), ["nas | admin | every account | you remove it | group:ops (group-id:11) |  |  || "]);
         assert_eq!(bob("erin", SCRIPT), ["nas | admin | * | never | group:ops | - | group-id:11 || group-id:11"]);
-        assert!(bob("carol", people())[0].ends_with(" || account disabled; then admin through group:ops (group-id:11)"), "{:?}", bob("carol", people()));
+        let ends = access::short_moment("2026-12-31T15:59:00Z", access::MINUTES);
+        assert!(bob("carol", people())[0].ends_with(&format!(" || account disabled / now: edit, can't sign in / {ends}: admin, every account (through group:ops (group-id:11))")), "{:?}", bob("carol", people()));
         let first = |to| entries(&two, false, to)[3..].iter().map(|e| cells(e, true, to)).map(|c| (c[0].clone(), c[6].clone())).collect::<Vec<_>>();
         assert_eq!(first(people()), [("group:ops (group-id:11)".to_string(), String::new()), ("group:ops (group-id:14) (paused)".into(), String::new())]);
         assert_eq!(first(SCRIPT), [("group:ops".to_string(), "group-id:11; 2 with settings of their own; 1 through another group".to_string()), ("group:ops".into(), "paused; group-id:14".into())]);
@@ -802,8 +859,7 @@ mod tests {
     #[test]
     fn a_raise_that_outlives_the_share_goes_back_to_nothing() {
         let _said = Speaking::now(Lang::En);
-        let (noon, night) = ("2126-12-25T04:00:00Z", "2126-12-25T12:00:00Z");
-        for (ends, raised, note) in [(night, noon, "back to view at 2126-12-25T04:00:00Z"), (noon, night, "-"), (noon, noon, "-")] {
+        for (ends, raised, note) in [(NIGHT, NOON, "from 2126-12-25T04:00:00Z on: view, pi, root"), (NOON, NIGHT, "-"), (NOON, NOON, "-")] {
             let mut l = nas();
             l.users[2]["expires_at"] = json!(ends);
             l.users[2]["permission_until"] = json!(raised);
@@ -811,8 +867,8 @@ mod tests {
         }
     }
 
-    /// 一列到什麼時候就不是那樣了，和那之後：自己的到期；經由好幾個群組的，先到期的那一個；中間斷過的，說到什麼時候才又進得來。
-    /// Until when a row is so, and what comes then: its own end; with several groups behind it, the first of them to end; and where there is a gap, until when they are out.
+    /// 一列到什麼時候就不是那樣了，和那之後的每一次改變：自己的到期；經由好幾個群組的，先到期的那一個，再來是最後一個；中間斷過的，說什麼時候才又進得來。
+    /// Until when a row is so, and every change that comes then: its own end; with several groups behind it, the first of them to end and then the last; and where there is a gap, when they are in again.
     #[test]
     fn a_row_says_until_when_it_is_so_and_what_comes_then() {
         let _said = Speaking::now(Lang::En);
@@ -821,16 +877,35 @@ mod tests {
         let (own, ops) = (Value::Null, json!({ "group_share_id": 31, "group_id": 11, "name": "ops" }));
         for (what, via, ends, after, until, note) in [
             ("nothing after its end", &own, Some(first), Value::Null, first, "-"),
-            ("the group's at once", &own, Some(first), leads(None), first, "then view through group:leads"),
-            ("the group's only later", &own, Some(first), leads(Some(second)), first, "out until 2126-12-31T15:59:00Z, then view through group:leads"),
-            ("the first of several groups ends", &ops, None, leads(Some(first)), first, "then view through group:leads"),
-            ("and the last of them later", &ops, Some(second), leads(Some(first)), first, "then view through group:leads"),
+            ("the group's at once", &own, Some(first), leads(None), first, "from 2126-12-25T04:00:00Z on, through group:leads: view, can't sign in"),
+            ("the group's only later", &own, Some(first), leads(Some(second)), first, "from 2126-12-31T15:59:00Z on, through group:leads: view, can't sign in"),
+            ("the first of several groups ends", &ops, None, leads(Some(first)), first, "from 2126-12-25T04:00:00Z on, through group:leads: view, can't sign in"),
+            ("and the last of them later", &ops, Some(second), leads(Some(first)), first, "from 2126-12-25T04:00:00Z on, through group:leads: view, can't sign in; from 2126-12-31T15:59:00Z on: no access"),
             ("the last of them ends", &ops, Some(second), Value::Null, second, "-"),
         ] {
             let row = json!({ "id": 7, "username": "alice", "is_active": true, "permission_type": "edit", "allowed_target_usernames": [], "expires_at": ends, "via_group": via, "after_end": after });
             let cells = cells(&entries(&Shared { users: vec![row], groups: Some(vec![]), ..nas() }, true, SCRIPT)[0], true, SCRIPT);
             assert_eq!((cells[3].as_str(), cells[6].as_str()), (until, note), "{what}");
         }
+        // 伺服器列得出每一次的話，一次一句，不是只有最近的那一次。/ From a server that lists them, one sentence for each and not just the nearest.
+        let (pi, third) = (json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"], "group": null, "group_id": null }), "2127-01-31T15:59:00Z");
+        let row = json!({
+            "id": 7, "username": "alice", "is_active": true, "permission_type": "admin", "permission_until": first, "base_permission": "view", "allowed_target_usernames": [{ "id": 1, "username": "pi", "until": null }], "expires_at": second,
+            "via_group": null, "after_end": leads(None), "ahead": [{ "from": first, "held": pi }, { "from": second, "held": leads(None) }, { "from": third, "held": null }],
+        });
+        let of = |row: Value, to| entries(&Shared { users: vec![row], groups: Some(vec![]), ..nas() }, true, to).remove(0);
+        assert_eq!(cells(&of(row.clone(), SCRIPT), true, SCRIPT)[6], "from 2126-12-25T04:00:00Z on: view, pi; from 2126-12-31T15:59:00Z on, through group:leads: view, can't sign in; from 2127-01-31T15:59:00Z on: no access");
+        // 給人看的，有要說的就從現在起每一刻都在，那幾格已經說了的也在；沒有就什麼都不多說。
+        // For people, where there is something to tell every moment is there from now on, those the cells say as well; else nothing more is said.
+        let at = |iso: &str| access::short_moment(iso, access::MINUTES);
+        let raised = |ends: &str, ahead: Value| {
+            let mut row = row.clone();
+            (row["expires_at"], row["after_end"], row["ahead"]) = (json!(ends), Value::Null, ahead);
+            printed(&of(row, people()), true, people())
+        };
+        let own = format!(" ||  / now: admin, every account / {}: view, pi / {}: no access", at(first), at(second));
+        assert!(raised(second, json!([{ "from": first, "held": pi }, { "from": second, "held": null }])).ends_with(&own), "{}", raised(second, json!([])));
+        assert!(raised(first, json!([{ "from": first, "held": null }])).ends_with(" || "));
     }
 
     /// 有一份沒讀到：那條通道還在，說得出來的照說（人、權限、經由哪個群組），其他的是「不知道」，不是「沒有」；是哪幾條說得出來。
