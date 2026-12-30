@@ -377,7 +377,7 @@ async fn what_is_sent_and_answered_is_what_the_document_says() {
     looks("/api/auth/tokens", "post", "403", &r.json);
     // 要確認是本人的時候少了碼：`code` 一律是哪一種錯誤，不會變成一串文字。
     // A confirmation without its code: `code` always names the error, it never turns into a list of texts.
-    db::mfa::passkey_create(&app.state.db, me, "laptop", "an-id", "{}").await.unwrap();
+    db::mfa::passkey_create(&mut *app.state.db.write.acquire().await.unwrap(), me, "laptop", "an-id", "{}").await.unwrap();
     let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": "never", "reauth": {"method": "totp"}})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
     looks("/api/auth/tokens", "post", "400", &r.json);

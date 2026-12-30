@@ -635,7 +635,7 @@ async fn mfa_set_up(lab: &Lab, user: &LabUser) {
     assert!(r.status.is_success(), "{}", r.text);
     let db = &lab.app.state.db;
     for (i, name) in ["MacBook Touch ID", "YubiKey 5C"].iter().enumerate() {
-        telepy_server::db::mfa::passkey_create(db, user.id, name, &format!("sample-credential-{i}"), "{}").await.unwrap();
+        telepy_server::db::mfa::passkey_create(&mut *db.write.acquire().await.unwrap(), user.id, name, &format!("sample-credential-{i}"), "{}").await.unwrap();
     }
     let ago = |what: &str| format!("strftime('%Y-%m-%d %H:%M:%f000', 'now', '{what}')");
     sqlx::query(&format!("UPDATE telepy_user_mfa SET totp_enabled_at = {} WHERE user_id = ?", ago("-7 days"))).bind(user.id).execute(&db.write).await.unwrap();

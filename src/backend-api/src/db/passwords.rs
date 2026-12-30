@@ -219,14 +219,7 @@ async fn set_pending_on(conn: &mut SqliteConnection, user_id: i64, pending: Pend
 }
 
 /// 清掉一項待辦（另一項留著；兩項都沒了就刪列）。回傳是否真的改了。/ Clear one item; the row goes when both are clear.
-pub async fn clear_pending(db: &Db, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
-    let mut tx = db.begin_write().await?;
-    let changed = clear_pending_on(&mut tx, user_id, password, factor).await?;
-    tx.commit().await?;
-    Ok(changed)
-}
-
-async fn clear_pending_on(conn: &mut SqliteConnection, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
+pub(crate) async fn clear_pending_on(conn: &mut SqliteConnection, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
     let mut changed: u64 = 0;
     if password {
         changed = changed.saturating_add(sqlx::query(&format!("UPDATE {PENDING} SET must_change_password = 0 WHERE user_id = ? AND must_change_password = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected());

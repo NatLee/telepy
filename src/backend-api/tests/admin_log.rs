@@ -314,9 +314,23 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
     let other = said(&app, &nat, Method::POST, "/api/site/health/ack", json!({"check_id": known["check_id"], "fingerprint": known["fingerprint"], "note": "looked at"})).await.0;
     assert!(other.status.is_success());
+    // 第二因素：ann 有驗證器和一把 passkey，kim 的驗證器設定到一半。/ Second factors: ann has the app and a passkey, kim's app is half set up.
+    let (ann, kim) = (app.login("ann", "pw").await, app.login("kim", "pw").await);
+    let anns = set_up_totp(&app, &ann).await;
+    said(&app, &ann, Method::POST, "/api/auth/mfa/totp/enable", json!({"code": code_now(&anns)})).await;
+    let passkey = db::mfa::passkey_create(&mut *app.state.db.write.acquire().await.unwrap(), user_id(&app, "ann").await, "laptop", "an-id", "{}").await.unwrap().id;
+    let kims = set_up_totp(&app, &kim).await;
+    // 送出的那一刻才算碼：`Code` 是開啟驗證器要的那一組，`Proof` 是「再確認一次是本人」。/ The code is worked out when the request goes: `Code` is what turning the app on
+    // takes, `Proof` is confirming once more that it's them.
+    enum With<'a> {
+        Nothing,
+        Code(&'a str),
+        Proof(&'a str),
+    }
+    use With::{Code, Nothing, Proof};
     sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&app.state.db.write).await.unwrap();
     let mut wrong = Vec::new();
-    for (method, path, body) in [
+    let site = [
         (Method::POST, "/api/access/groups".to_string(), json!({"name": "Dev", "members": [bob]})),
         (Method::PATCH, role.clone(), json!({"name": "Ops 2", "description": "on call", "members": [bob]})),
         (Method::POST, format!("{role}/members"), json!({"add": [bob]})),
@@ -333,11 +347,37 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         (Method::POST, "/api/site/health/ack".to_string(), known),
         (Method::DELETE, "/api/site/health/ack/secret_key".to_string(), json!({})),
         (Method::DELETE, provider, json!({})),
-    ] {
-        let before = everything(&app).await;
-        let r = app.request(method.clone(), &path, Some(&nat), Some(body)).await;
-        let changed = different(&before, &everything(&app).await);
-        if !r.status.is_server_error() || !changed.is_empty() {
+    ];
+    let factors = [
+        (&kim, Method::POST, "/api/auth/mfa/totp/enable".to_string(), Code(&kims)),
+        (&ann, Method::POST, "/api/auth/mfa/recovery-codes".to_string(), Proof(&anns)),
+        (&ann, Method::PATCH, format!("/api/auth/passkeys/{passkey}"), Nothing),
+        (&ann, Method::DELETE, format!("/api/auth/passkeys/{passkey}"), Proof(&anns)),
+        (&ann, Method::DELETE, "/api/auth/mfa/totp".to_string(), Proof(&anns)),
+        (&nat, Method::DELETE, format!("/api/user/users/{}/mfa", user_id(&app, "ann").await), Nothing),
+    ];
+    let site = site.into_iter().map(|(method, path, body)| (&nat, method, path, body, Nothing));
+    let factors = factors.into_iter().map(|(token, method, path, with)| (token, method, path, json!({"name": "desk"}), with));
+    // 證明是本人會記下用掉的那一格時間，跟這個改動成不成無關：比之前先清掉。/ Proving it's them notes the time step that was used, whether or not the change is made: cleared before comparing.
+    let all = async || {
+        sqlx::query("UPDATE telepy_user_mfa SET totp_last_step = NULL").execute(&app.state.db.write).await.unwrap();
+        everything(&app).await
+    };
+    for (token, method, path, mut body, with) in site.chain(factors) {
+        let before = all().await;
+        match with {
+            Nothing => {}
+            Code(secret) => body["code"] = json!(code_now(secret)),
+            Proof(secret) => body["reauth"] = json!({"method": "totp", "code": code_now(secret)}),
+        }
+        let proven = matches!(with, Proof(_));
+        let r = app.request(method.clone(), &path, Some(token), Some(body)).await;
+        // 證明過是本人，用掉的那一組碼就是用掉了，改動沒成也一樣：不能拿同一組再試一次。
+        // Once it was proven to be them, the code that was used is used, also when the change wasn't made: the same one can't be tried again.
+        let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_user_mfa WHERE totp_last_step IS NOT NULL").fetch_one(&app.state.db.read).await.unwrap();
+        let changed = different(&before, &all().await);
+        // 失敗要是因為那一行寫不進去，不是別的。/ It has to fail because the line can't be written, and for no other reason.
+        if r.status != StatusCode::INTERNAL_SERVER_ERROR || !r.text.contains("no room") || !changed.is_empty() || used != i64::from(proven) {
             wrong.push(format!("{method} {path}: {} {}, changed: {changed:#?}", r.status, r.text));
         }
     }
