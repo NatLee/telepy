@@ -230,58 +230,17 @@ jobs:
       - name: Windows 11 installed, the first part, a restart with IPv6 off, the second part
         run: |
           mkdir -p win
+          # 這台 runner 是哪一種：卡住的開機到目前為止都在同一種上（.claude/rules/windows-lab.md）。/ Which kind of runner this is: the boots that got stuck were all on one kind so far.
+          echo "this runner: $(uname -r),$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
           docker run -d --name windows -e VERSION=11e -e RAM_SIZE=8G -e CPU_CORES=4 -e DISK_SIZE=40G \
             --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN --stop-timeout 120 \
             -v "$PWD/win:/storage" -v "$PWD/oem:/oem" -v "$PWD/shared:/shared" dockurr/windows
-          seen=0
-          after=0
-          # 最多 80 分鐘（量到的是 35）。/ 80 minutes at most (35 measured).
-          for i in $(seq 1 480); do
-            sleep 10
-            if [ -f shared/progress.log ]; then n=$(wc -l < shared/progress.log); if [ "$n" -gt "$seen" ]; then tail -n +$((seen + 1)) shared/progress.log; seen=$n; fi; fi
-            if [ -f shared/result ]; then break; fi
-            if [ ! -f shared/progress.log ] && [ "$i" -gt 240 ]; then echo "nothing heard from Windows after 40 minutes"; break; fi
-            # 第二段量到的是 4 分鐘。/ Part two took 4 minutes when measured.
-            if [ -f shared/part1 ]; then after=$((after + 1)); fi
-            if [ "$after" -gt 120 ]; then echo "no end 20 minutes after Windows was told to restart"; break; fi
-            if [ $((i % 30)) = 0 ]; then echo "--- $((i / 6)) min"; docker logs --tail 2 windows 2>&1 | cut -c1-200 || true; fi
-            if ! docker inspect -f '{{.State.Running}}' windows 2>/dev/null | grep -q true; then echo "the container ended"; break; fi
-          done
-          docker logs windows > shared/docker.log 2>&1 || true
-          # 沒做完的話，先留一張它螢幕上的畫面（QEMU 的 monitor），再關機。/ Not at its end: what is on its screen is kept first (QEMU's monitor), then it is shut down.
-          if [ ! -f shared/result ]; then docker exec windows sh -c "echo 'screendump /shared/screen.ppm' | nc -q 1 -w 3 -U /run/shm/monitor.sock || echo 'screendump /shared/screen.ppm' | nc -q 1 -w 3 localhost 7100" > /dev/null 2>&1 || true; fi
-          docker stop -t 120 windows || true
+          # 等它、看它說什麼；沉默的時候先分清楚是哪一種（scripts/windows-lab/clean/watch.sh，每一種情況在 watch.test.sh 裡）。
+          # Waited for and listened to; a silence is told apart before anything is done about it (scripts/windows-lab/clean/watch.sh, every case of it in watch.test.sh).
+          bash scripts/windows-lab/clean/watch.sh
       - name: What it found
         if: always()
-        run: |
-          # 沒有檔案的話迴圈就不跑，不會把 * 當成檔名去讀。/ With no file a loop does not run: a * is never read as a file's name.
-          shopt -s nullglob
-          if [ ! -f shared/result ]; then
-            # Windows 沒把話送出來：直接讀它的磁碟，看它自己記到哪裡。/ Windows did not get its word out: its disk is read for how far its own notes go.
-            loop=$(sudo losetup -fP --show win/data.img 2>/dev/null || true)
-            if [ -n "$loop" ]; then
-              sudo mkdir -p /mnt/w
-              for part in "${loop}p3" "${loop}p4" "${loop}p2"; do
-                sudo mount -t ntfs3 -o ro "$part" /mnt/w 2>/dev/null || sudo ntfs-3g -o ro "$part" /mnt/w 2>/dev/null || continue
-                if [ -d /mnt/w/OEM ]; then
-                  mkdir -p shared/disk
-                  sudo cp -r /mnt/w/OEM/out/. shared/disk/ 2>/dev/null || true
-                  sudo cp /mnt/w/OEM/task.log shared/disk/task.txt 2>/dev/null || true
-                  sudo chmod -R a+rX shared/disk
-                  sudo umount /mnt/w
-                  break
-                fi
-                sudo umount /mnt/w
-              done
-              sudo losetup -d "$loop" || true
-            fi
-            if [ -d shared/disk ]; then for f in shared/disk/*; do echo "=================== $f (read from the disk)"; cat "$f"; echo; done; else echo "its disk could not be read either"; fi
-          fi
-          for f in shared/*.log; do case $f in */docker.log|*/progress.log) ;; *) echo "=================== $f"; cat "$f"; echo ;; esac; done
-          if [ ! -f shared/result ]; then echo "::error::Windows never got to the end"; tail -30 shared/docker.log | cut -c1-300; exit 1; fi
-          result=$(tr -d '\r' < shared/result)
-          if [ "$result" != "ok" ]; then echo "::error::$result"; exit 1; fi
-          echo "all as it should be"
+        run: bash scripts/windows-lab/clean/found.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

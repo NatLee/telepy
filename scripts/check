@@ -380,6 +380,10 @@ trap 'exit 130' INT TERM
 if has_area notes; then
     step run "notes" . node scripts/check-notes.mjs
     step run "scripts/check parses" . bash -n scripts/check
+    # The Windows lab's wait for its VM (scripts/windows-lab/clean/watch.sh): every kind of silence, played without a VM.
+    if [ "$ALL" = 1 ] || changed '^scripts/windows-lab/clean/'; then
+        step run "lab: a silent Windows is told apart" . bash scripts/windows-lab/clean/watch.test.sh
+    fi
 fi
 
 if has_area deploy; then
