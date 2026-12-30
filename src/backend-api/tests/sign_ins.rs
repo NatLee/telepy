@@ -262,3 +262,23 @@ async fn server_health_runs_the_doctor_checks_for_admins() {
     assert_eq!(total as usize, checks.len());
     assert!(r.json["ran_at"].as_str().unwrap().ends_with('Z'));
 }
+
+/// 驗證通過之後、開 session 之前帳號被停用了：這個人拿到 401，紀錄裡就是一次被擋下的登入，不是成功，「上次登入」也沒有動。
+/// The account was disabled after its sign-in was checked and before the session was made: the person gets a 401, so the history has a sign-in that
+/// was refused, not one that succeeded, and "last sign-in" is as it was.
+#[tokio::test]
+async fn a_sign_in_refused_at_the_last_step_is_not_told_as_one() {
+    let app = common::spawn().await;
+    app.create_user("nat", "pw").await;
+    app.create_user("bob", "pw").await;
+    let db = &app.state.db;
+    // 這一份是驗證那一刻讀到的（還啟用著）；之後被停用。/ This is the account as it was read when it was checked (still on); it is disabled after that.
+    let bob = telepy_server::db::users::by_username(db, "bob").await.unwrap().unwrap();
+    sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(bob.id).execute(&db.write).await.unwrap();
+    let meta = telepy_server::client_ip::ClientMeta { ip: Some("203.0.113.9".into()), user_agent: Some(CHROME_MAC.into()) };
+    let refused = telepy_server::api::mfa::complete_login(&app.state, &bob, "password", &meta).await.unwrap_err();
+    assert_eq!((refused.status, refused.body["signed_out"].as_str()), (StatusCode::UNAUTHORIZED, Some("disabled")));
+    let told: Vec<(bool, Option<String>)> = sqlx::query_as("SELECT ok, reason FROM telepy_sign_in_event WHERE user_id = ? ORDER BY id").bind(bob.id).fetch_all(&db.read).await.unwrap();
+    let last: Option<String> = sqlx::query_scalar("SELECT last_login FROM auth_user WHERE id = ?").bind(bob.id).fetch_one(&db.read).await.unwrap();
+    assert_eq!((told, last), (vec![(false, Some("inactive".to_string()))], None));
+}
