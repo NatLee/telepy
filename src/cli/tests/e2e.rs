@@ -755,11 +755,16 @@ async fn a_device_that_takes_keys_from_elsewhere_lets_ssh_in() {
     assert_eq!(telepy(h, &["login", &base, "--token", &secret]).await.code, 0);
     let r = lab.app.post(&format!("/api/reverse/server/{}/device-keys/sync", dev.tunnel_id), Some(&carol.token), json!({})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    let key = carol.key.path.to_str().unwrap().to_string();
-    let o = telepy(h, &["ssh", "box@pi", "-i", &key, "--via", "ssh", "--ssh-opt", "-o BatchMode=yes", "--", "echo", "let-in"]).await;
+    // 這台電腦自己的金鑰：`keys check` 看的就是它。/ This computer's own key, the one `keys check` goes by.
+    let key_file = h.join(".ssh").join("id_ed25519");
+    std::fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+    std::fs::copy(&carol.key.path, &key_file).unwrap();
+    std::fs::write(key_file.with_extension("pub"), format!("{}\n", carol.key.public)).unwrap();
+    let o = telepy(h, &["ssh", "box@pi", "-i", key_file.to_str().unwrap(), "--via", "ssh", "--ssh-opt", "-o BatchMode=yes", "--", "echo", "let-in"]).await;
     assert!(o.code == 0 && o.stdout.contains("let-in") && o.stderr.contains("isn't in pi's authorized_keys on box"), "{}\n{}", o.stdout, o.stderr);
+    // `keys check` 不連線：說的還是檔案裡沒有。/ `keys check` doesn't connect: it still says that the file hasn't got it.
     let o = telepy(h, &["keys", "check", "box@pi"]).await;
-    assert_ne!(o.code, 0, "what `keys check` can see hasn't changed: {}\n{}", o.stdout, o.stderr);
+    assert!(o.code == 1 && o.stdout.contains("knows your key") && o.stdout.contains("your key isn't in authorized_keys"), "{} {}\n{}", o.code, o.stdout, o.stderr);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

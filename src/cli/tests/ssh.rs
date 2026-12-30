@@ -618,9 +618,9 @@ fn nothing_turns_while_a_question_is_open() {
 }
 
 /// 金鑰不在裝置那個帳號的檔案裡：說一聲，照樣讓 ssh 試，因為裝置也可能從別的地方認得它（一個指令、只有 root 讀得到的檔）。問要不要放上去；說過
-/// 不用就不再問這台，沒有終端機的也不問。`telepy keys check` 不連線，所以每次都問，說的也不是「照樣試」。
+/// 不用，同一題就不再問，沒有終端機的也不問。`telepy keys check` 不連線，所以每次都問，說的也不是「照樣試」。
 /// The key isn't in that account's file on the device: it is said, and ssh gets its try all the same, since the device may know the key from
-/// elsewhere (a command, a file only root can read). Putting it there is offered; after a no this device isn't asked about again, and without a
+/// elsewhere (a command, a file only root can read). Putting it there is offered; after a no the same thing isn't asked again, and without a
 /// terminal nothing is asked. `telepy keys check` doesn't connect, so it asks each time, and not about trying anyway.
 #[test]
 fn a_key_that_is_not_on_the_device_is_tried_all_the_same() {
@@ -631,7 +631,7 @@ fn a_key_that_is_not_on_the_device_is_tried_all_the_same() {
     });
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     let warns = "isn't in pi's authorized_keys on box";
-    let or_try = "(n = try anyway; won't ask again for this device)";
+    let or_try = "(n = try anyway; won't ask this again)";
     for (what, run, typed, asks, code) in [
         ("asked, and no", CONNECT, Some("n\r"), or_try, 0),
         ("no once is enough", CONNECT, None, "", 0),
