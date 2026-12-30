@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::queue::Queue;
 use crate::util::{plural, quoted};
 
 /// 公司目錄說的（推來的請求、經由它的登入）一次做一件，從看現在是什麼樣子到最後一個寫入（`scim::api::changing`、`api::oidc::sign_in`）。
@@ -19,27 +20,18 @@ use crate::util::{plural, quoted};
 #[derive(Debug, Default)]
 pub struct Turns {
     one: tokio::sync::Mutex<()>,
-    waiting: std::sync::atomic::AtomicUsize,
+    queue: Queue,
 }
 
 impl Turns {
     /// 等到輪到自己；拿著回傳的東西直到做完。/ Waits for its turn, which lasts for as long as what this returns is held.
     pub async fn take(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        struct Waiting<'a>(&'a std::sync::atomic::AtomicUsize);
-        impl Drop for Waiting<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _waiting = Waiting(&self.waiting);
-        self.one.lock().await
+        self.queue.wait_for(self.one.lock()).await
     }
 
-    /// 現在有幾個在排隊。測試靠它知道「另一個真的在等了」，不是睡一下再猜。/ How many are waiting now. Tests learn from it that
-    /// the other one really waits, where a sleep would only guess.
+    /// 現在有幾個在排隊（[`Queue`]）。/ How many are waiting now ([`Queue`]).
     pub fn waiting(&self) -> usize {
-        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+        self.queue.waiting()
     }
 }
 

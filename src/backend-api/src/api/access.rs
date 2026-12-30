@@ -434,9 +434,9 @@ async fn update_share_group(State(state): State<AppState>, Acting(me, actor, ask
             Ask::new(actor.clone(), Vec::new())
         }
     };
-    // 名稱、說明、成員和日誌的每一行是一個寫入：規矩不讓改成員的話，這個請求就什麼都沒動到。
-    // The name, the description, the members and every line of the log are one write: when the rules say no to the members, nothing of the request was done.
-    access_change::run_with(&state, ask, async |change, _| set_group(change, &actor, id, name.as_deref(), description.as_deref()).await).await?;
+    // 成員、名稱、說明和日誌的每一行是一個寫入：規矩不讓改成員、或名稱被拿走了，這個請求就什麼都沒動到。
+    // The members, the name, the description and every line of the log are one write: when the rules say no to the members, or the name is gone, nothing of the request was done.
+    access_change::run_then(&state, ask, async |change| set_group(change, &actor, id, name.as_deref(), description.as_deref()).await).await?;
     Ok(Json(policy_json(&state).await?))
 }
 

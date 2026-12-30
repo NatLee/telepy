@@ -6,7 +6,6 @@
 use crate::common;
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
@@ -101,8 +100,11 @@ async fn a_change_is_finished_and_told_when_the_browser_is_gone() {
     // 有別的變更正在做：這一個排在後面等。/ Another change is under way, so this one waits its turn.
     let turn = app.state.access.hold().await;
     let path = format!("/api/user/users/{bob}");
-    let asked = tokio::time::timeout(Duration::from_millis(300), app.post(&path, Some(&nat), json!({"is_active": false}))).await;
-    assert!(asked.is_err(), "it was still waiting when the browser went away");
+    tokio::select! {
+        r = app.post(&path, Some(&nat), json!({"is_active": false})) => panic!("it is not its turn yet: {}", r.text),
+        // 瀏覽器這時候走了。/ The browser goes away now.
+        () = wait::until("it to wait for its turn", wait::LIMIT, || app.state.access.waiting() == 1) => {}
+    }
     drop(turn);
     let told = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'user_disabled'").fetch_optional(&app.state.db.read).await.unwrap();
     assert_eq!(wait::some("the line about it", wait::LIMIT, told).await, "nat disabled bob: 1 browser signed out");
@@ -322,20 +324,25 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
     let other = said(&app, &nat, Method::POST, "/api/site/health/ack", json!({"check_id": known["check_id"], "fingerprint": known["fingerprint"], "note": "looked at"})).await.0;
     assert!(other.status.is_success());
-    // 兩個用著的帳號、一個停用的、三個等核准的。/ Two accounts in use, a disabled one, and three that wait for approval.
-    let (ann, kim) = (app.login("ann", "pw").await, app.login("kim", "pw").await);
+    // 三個用著的帳號、一個停用的、三個等核准的。/ Three accounts in use, a disabled one, and three that wait for approval.
+    let (ann, kim, lea) = (app.login("ann", "pw").await, app.login("kim", "pw").await, app.login("lea", "pw").await);
     app.create_user("eve", "pw").await;
     let account = async |name: &str| format!("/api/user/users/{}", user_id(&app, name).await);
-    let (anns, kims, eves) = (account("ann").await, account("kim").await, account("eve").await);
+    let (anns, kims, leas, eves) = (account("ann").await, account("kim").await, account("lea").await, account("eve").await);
     said(&app, &nat, Method::POST, &eves, json!({"is_active": false})).await;
     let waiting = async |username: &str| {
         let new = db::users::NewUser { username, password_hash: "!", email: "", first_name: "", last_name: "" };
         db::registrations::create_account(&app.state.db, new, "password", None, "", None).await.unwrap().id
     };
     let (sue, max, zoe) = (waiting("sue").await, waiting("max").await, waiting("zoe").await);
-    // 第二因素：ann 有驗證器和一把 passkey，kim 的驗證器設定到一半。/ Second factors: ann has the app and a passkey, kim's app is half set up.
-    let secret_of_ann = set_up_totp(&app, &ann).await;
-    said(&app, &ann, Method::POST, "/api/auth/mfa/totp/enable", json!({"code": code_now(&secret_of_ann)})).await;
+    // 第二因素：ann 有驗證器和一把 passkey，lea 有驗證器，kim 的設定到一半。/ Second factors: ann has the app and a passkey, lea has the app, kim's is half set up.
+    let turned_on = async |who: &str| {
+        let secret = set_up_totp(&app, who).await;
+        said(&app, who, Method::POST, "/api/auth/mfa/totp/enable", json!({"code": code_now(&secret)})).await;
+        secret
+    };
+    let secret_of_ann = turned_on(&ann).await;
+    turned_on(&lea).await;
     let passkey = db::mfa::passkey_create(&mut *app.state.db.write.acquire().await.unwrap(), id(&anns), "laptop", "an-id", "{}").await.unwrap().id;
     let secret_of_kim = set_up_totp(&app, &kim).await;
 
@@ -367,7 +374,7 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         (&ann, Method::POST, "/api/auth/mfa/recovery-codes".to_string(), Proof(&secret_of_ann)),
         (&ann, Method::PATCH, format!("/api/auth/passkeys/{passkey}"), Nothing),
         (&ann, Method::DELETE, format!("/api/auth/passkeys/{passkey}"), Proof(&secret_of_ann)),
-        (&nat, Method::DELETE, format!("{anns}/mfa"), Nothing),
+        (&nat, Method::DELETE, format!("{leas}/mfa"), Nothing),
         (&ann, Method::DELETE, "/api/auth/mfa/totp".to_string(), Proof(&secret_of_ann)),
     ];
     let site = [
@@ -419,6 +426,9 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         }
         app.request(asked.method.clone(), &asked.path, Some(asked.by), Some(body)).await
     };
+    let kim_gets_in = async || app.get("/api/user/settings", Some(&kim)).await.status;
+    // 第一次讀的時候會建立 kim 的那一列設定，所以先讀一次。/ Kim's row of settings is made when it is read for the first time, so that is done first.
+    assert_eq!(kim_gets_in().await, StatusCode::OK);
     let mut wrong = Vec::new();
     forget_the_code().await;
     let mut was = everything(&app).await;
@@ -433,7 +443,7 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
             forget_the_code().await;
             let is = everything(&app).await;
             let changed = different(&was, &is);
-            let signed_in = app.get("/api/user/settings", Some(&kim)).await.status;
+            let signed_in = kim_gets_in().await;
             // 失敗要是因為那一行寫不進去，不是別的。/ It has to fail because the line can't be written, and for no other reason.
             let for_the_line = r.status == StatusCode::INTERNAL_SERVER_ERROR && r.text.contains("no room");
             if !for_the_line || !changed.is_empty() || signed_in != StatusCode::OK || used != i64::from(matches!(asked.with, Proof(_))) {
@@ -479,7 +489,7 @@ async fn the_same_change_twice_at_once_is_told_once() {
         // 兩個請求都看完了現在的樣子，才輪得到寫。/ Both requests have looked at how it is before either gets to write.
         let writer = app.state.db.write.acquire().await.unwrap();
         let release = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            wait::until("both to wait", wait::LIMIT, || app.state.db.waiting_to_write() + app.state.access.waiting() == 2).await;
             drop(writer);
         };
         let send = |token| app.request(method.clone(), &path, Some(token), Some(body.clone()));
@@ -494,6 +504,41 @@ async fn the_same_change_twice_at_once_is_told_once() {
     let (_, first) = said(&app, &nat, Method::POST, "/api/site/health/ack", known.clone()).await;
     let (_, again) = said(&app, &nat, Method::POST, "/api/site/health/ack", known).await;
     assert_eq!((first.len(), again), (1, vec![]));
+}
+
+/// 新帳號加入的角色和群組，日誌用的是它們在那一刻的名字：等著寫的時候有人改了名，就是新的那個，跟同一個交易裡群組自己那一行一樣。
+/// The roles and groups a new account joins are told by the name they have at that moment: renamed while it waited to be written, it is the new one, as in the group's own
+/// line of the same transaction.
+#[tokio::test]
+async fn what_an_account_joins_is_told_by_the_name_it_has_then() {
+    let app = common::spawn().await;
+    let nat = app.login("nat", "pw").await;
+    let made = async |area: &str| said(&app, &nat, Method::POST, area, json!({"name": "Old"})).await.0.json["created_id"].as_i64().unwrap();
+    let (role, group) = (made("/api/access/groups").await, made("/api/access/share-groups").await);
+    let sue = db::users::NewUser { username: "sue", password_hash: "!", email: "", first_name: "", last_name: "" };
+    let sue = db::registrations::create_account(&app.state.db, sue, "password", None, "", None).await.unwrap().id;
+    let rename = async |name: &str| {
+        for sql in ["UPDATE telepy_user_group SET name = ? WHERE id = ?", "UPDATE telepy_user_group SET display_name = ? WHERE id = ?"] {
+            let id = if sql.contains("display_name") { group } else { role };
+            sqlx::query(sql).bind(name).bind(id).execute(&app.state.db.write).await.unwrap();
+        }
+    };
+    for (path, mut body, name, joined) in [
+        (format!("/api/user/registrations/{sue}/approve"), json!({}), "New", "nat approved sue's sign-up; roles \"New\"; groups \"New\""),
+        ("/api/user/users".to_string(), json!({"username": "joe", "sign_in": "link"}), "Newer", "nat created joe (signs in with a setup link, valid for 3 days; roles \"Newer\"; groups \"Newer\")"),
+    ] {
+        (body["roles"], body["groups"]) = (json!([role]), json!([group]));
+        let turn = app.state.access.hold().await;
+        let meanwhile = async {
+            wait::until("the account to wait for its turn", wait::LIMIT, || app.state.access.waiting() == 1).await;
+            rename(name).await;
+            drop(turn);
+        };
+        let ((r, ()), lines) = lines_of(&app, async { tokio::join!(app.post(&path, Some(&nat), body), meanwhile) }).await;
+        assert!(r.status.is_success(), "{path}: {}", r.text);
+        let said: Vec<String> = lines.into_iter().map(|(_, text)| text).collect();
+        assert!(said.iter().any(|text| text == joined) && said.iter().any(|text| text.starts_with(&format!("nat changed the group \"{name}\": added "))), "{joined}: {said:#?}");
+    }
 }
 
 /// 兩步驟驗證：自己開的、關的，和管理員重設的。/ Two-step sign-in: what its owner turns on and off, and an administrator's reset.

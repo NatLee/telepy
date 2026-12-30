@@ -52,13 +52,14 @@ impl Scene {
         live.map(|k| (k["name"].as_str().unwrap().to_string(), k["created_by"]["username"].clone())).collect()
     }
 
-    /// nas 上每個人有什麼，照名單（`shared-users`）說的。/ What everyone has on nas, as the list (`shared-users`) says it.
+    /// nas 上每個人有什麼，照名單（`shared-users`）說的；經由哪個群組看編號，名字可能剛好在改。
+    /// What everyone has on nas, as the list (`shared-users`) says it; which group it comes through goes by the number, for its name may be what is being changed.
     async fn list(&self) -> BTreeMap<String, Value> {
         let r = self.lab.app.get(&format!("/tunnels/shared-users/{}", self.nas), Some(&self.alice.token)).await;
         let has = |u: &Value| {
             let every = u["permission_type"] == "admin";
             let accounts: Vec<&Value> = u["allowed_target_usernames"].as_array().unwrap().iter().filter(|_| !every).map(|a| &a["username"]).collect();
-            json!({ "permission_type": u["permission_type"], "every_account": every, "accounts": accounts, "expires_at": u["expires_at"], "group": u["via_group"]["name"], "group_id": u["via_group"]["group_id"] })
+            json!({ "permission_type": u["permission_type"], "every_account": every, "accounts": accounts, "expires_at": u["expires_at"], "group_id": u["via_group"]["group_id"] })
         };
         r.json["users"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().map(|u| (u["username"].as_str().unwrap().to_string(), has(u))).collect()
     }
@@ -79,12 +80,10 @@ impl Scene {
         let after = self.list().await;
         let has = |list: &BTreeMap<String, Value>, who: &String| list.get(who).cloned().unwrap_or_default();
         let people: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-        // 群組換了名字，誰能用什麼並沒有變。/ A group with a new name changes nothing for anybody.
-        let nameless = |v: &Value| v.as_object().map(|v| v.iter().filter(|(key, _)| *key != "group").map(|(key, v)| (key.clone(), v.clone())).collect::<serde_json::Map<_, _>>());
-        let differs = |(_, (was, is)): &(String, (Value, Value))| nameless(was) != nameless(is);
+        let differs = |(_, (was, is)): &(String, (Value, Value))| was != is;
         let changed: BTreeMap<String, (Value, Value)> = people.into_iter().map(|who| (who.clone(), (has(&before, who), has(&after, who)))).filter(differs).collect();
-        // 名單上沒有的兩樣（群組是誰的）不比。/ The two the list does not have (whose group it is) are left out.
-        let side = |v: &Value| v.as_object().map_or(Value::Null, |v| v.iter().filter(|(key, _)| !["personal", "owner"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect());
+        // 名單上沒有的（群組叫什麼、是誰的）不比。/ What the list doesn't have (what the group is called and whose it is) is left out.
+        let side = |v: &Value| v.as_object().map_or(Value::Null, |v| v.iter().filter(|(key, _)| !["group", "personal", "owner"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect());
         let people = told["changes"].as_array().unwrap().iter().filter_map(|c| Some((c["person"]["username"].as_str()?.to_string(), (side(&c["before"]), side(&c["after"])))));
         assert_eq!(people.filter(differs).collect::<BTreeMap<_, _>>(), changed, "{call:?}: {told}");
         told
@@ -244,7 +243,9 @@ async fn asking_first_writes_nothing_and_says_what_doing_it_does() {
         (&admin.token, (Method::POST, format!("{kept}/members"), json!({ "add": [frank.id], "remove": [dave.id] })), named(&[("dave", true), ("frank", true)])),
         (&admin.token, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id] })), named(&[("frank", true)])),
         (&admin.token, (Method::PATCH, kept.clone(), json!({ "description": "nights" })), vec![]),
-        (&admin.token, (Method::DELETE, kept, Value::Null), named(&[("bob", true), ("group:ops", true)])),
+        // 名稱和成員一起改：看到的跟做出來的是同一份。/ Its name and its members in one go: what was shown is what is done.
+        (&admin.token, (Method::PATCH, kept.clone(), json!({ "name": "days", "members": [s.bob.id, frank.id] })), named(&[("frank", true)])),
+        (&admin.token, (Method::DELETE, kept, Value::Null), named(&[("bob", true), ("frank", true), ("group:days", true)])),
     ] {
         assert_eq!(reached(&s.ask_then_do(token, call.clone()).await), who, "{call:?}");
     }

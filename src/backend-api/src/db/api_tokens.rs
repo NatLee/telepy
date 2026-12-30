@@ -260,3 +260,27 @@ pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
     n = n.saturating_add(sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
     Ok(n)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::api_tokens::NEVER;
+
+    /// 留下一把通道 token 就是接手它；撤銷了的、剛好到期的，沒有東西可以接。/ To keep a tunnel token is to take it over; of one that was revoked, or has just run out, there is nothing to take.
+    #[tokio::test]
+    async fn only_a_token_that_still_works_is_taken_over() {
+        let db = Db::open_memory().await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let mut conn = db.write.acquire().await.unwrap();
+        let mut left = Vec::new();
+        for (name, expires_at, revoked) in [("works", NEVER, false), ("revoked", NEVER, true), ("ran out", "2020-01-01 00:00:00.000000", false)] {
+            let new = NewToken { user_id: 1, name, prefix: name, token_hash: name, scope: "tunnels:read", tunnel_ids: None, expires_at, machine: Some((7, 1)), proxy_destinations: None };
+            let id = create(&mut conn, new).await.unwrap().id;
+            assert_eq!(revoked && revoke(&mut conn, id, None).await.unwrap(), revoked);
+            let taken = set_created_by(&mut conn, id, 2).await.unwrap();
+            let made_by: Option<i64> = sqlx::query_scalar(&format!("SELECT created_by FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *conn).await.unwrap();
+            left.push((name, taken, made_by));
+        }
+        assert_eq!(left, [("works", true, Some(2)), ("revoked", false, Some(1)), ("ran out", false, Some(1))]);
+    }
+}

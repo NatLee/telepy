@@ -446,8 +446,9 @@ async fn telepy_takes_back(refused: bool) {
         assert_eq!(told, usize::from(!refused), "refused: {refused}, {line}: {lines:?}");
     }
     if !refused {
-        let gone = ["tunnels_tunnelsharing", "tunnels_tunnelsharingallowedusername", "telepy_lan_schedule", "telepy_api_token"];
-        assert_eq!(gone.map(|table| (table, commits.told(table))), gone.map(|table| (table, vec![true])), "each in one commit with its line");
+        // 兩個到期是同一次收掉的，所以那一次有兩行。/ The two that ran out were ended in one go, so that commit has two lines.
+        let gone = [("tunnels_tunnelsharing", 2), ("tunnels_tunnelsharingallowedusername", 2), ("telepy_lan_schedule", 1), ("telepy_api_token", 1)];
+        assert_eq!(gone.map(|(table, _)| (table, commits.told(table))), gone.map(|(table, lines)| (table, vec![lines])), "each in one commit with its lines");
     }
 }
 

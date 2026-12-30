@@ -379,15 +379,12 @@ impl Features {
     }
 
     pub async fn policy(&self) -> sqlx::Result<Arc<Policy>> {
-        if let Some(policy) = self.cache.get() {
-            return Ok(policy);
-        }
-        let reading = self.cache.begin();
-        let grants = db::features::grants(&self.db).await?;
-        let members = db::features::memberships(&self.db).await?;
-        let policy = Arc::new(Policy::from_rows(&grants, &members));
-        self.cache.keep(reading, &policy);
-        Ok(policy)
+        let read = async || {
+            let grants = db::features::grants(&self.db).await?;
+            let members = db::features::memberships(&self.db).await?;
+            Ok(Policy::from_rows(&grants, &members))
+        };
+        self.cache.read(read).await
     }
 
     pub fn invalidate(&self) {

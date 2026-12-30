@@ -230,15 +230,14 @@ async fn a_replaced_secret_signs_what_comes_next() {
         sqlx::query("UPDATE telepy_webhook SET secret = ''").execute(&lab.app.state.db.write).await.unwrap();
         hooks.invalidate();
         let without = hooks.hooks().await[0].clone();
-        if replaced {
-            replace().await;
-        }
+        let put = if replaced { Some(replace().await) } else { None };
         for _ in 0..2 {
             hooks.send_to(without.clone(), signed_in());
         }
         let got = arrived().await;
         let is = lab.app.get(&path, Some(&alice.token)).await.json["secret"].as_str().unwrap().to_string();
         assert!(got.len() == 2 && got.iter().all(|one| one.signed_with(&is)), "replaced meanwhile: {replaced}, {got:?}");
+        assert!(put.is_none_or(|put| put == is), "the one that was put there meanwhile is still the one");
     }
 }
 
@@ -280,6 +279,7 @@ async fn a_webhook_changed_while_it_is_read_is_still_read_whole() {
     let (meanwhile, ()) = wait::within("both", LIMIT, async { tokio::join!(read(), change) }).await;
     assert!(meanwhile == old || meanwhile == new, "{meanwhile:?}");
     assert_eq!(read().await, new);
+    assert!(Arc::ptr_eq(&hooks.hooks().await, &hooks.hooks().await), "nothing changed since, so nothing is read again");
 }
 
 /// 能不能再加一個自己的 webhook，照寫進去那一刻的規則：等著寫的時候管理員調低了上限，或關掉了個人的 webhook，就不能加了。
@@ -299,7 +299,7 @@ async fn adding_a_webhook_goes_by_the_rules_when_it_is_written() {
         let mut writer = app.state.db.write.acquire().await.unwrap();
         sqlx::query(&rules("notify_max_webhooks = 5, notify_user_webhooks = 1")).execute(&mut *writer).await.unwrap();
         let change = async {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            wait::until("bob's to be written", LIMIT, || app.state.db.waiting_to_write() == 1).await;
             sqlx::query(&rules(meanwhile)).execute(&mut *writer).await.unwrap();
             drop(writer);
         };
@@ -511,7 +511,7 @@ async fn a_paused_site_webhook_is_in_the_log() {
     let lines: Vec<_> = lines.into_iter().filter(|(kind, _)| kind == "webhook").collect();
     assert_eq!(lines, common::line("webhook", &paused));
     // 每次送出的結果也寫在那張表上，沒有行；有行的只有暫停的那一次提交。/ The outcome of each delivery is written to that table too, with no line; the one commit that has a line is the pause.
-    assert_eq!(commits.told("telepy_webhook").into_iter().filter(|told| *told).count(), 1, "paused in one commit with its line");
+    assert_eq!(commits.told("telepy_webhook").into_iter().filter(|lines| *lines > 0).collect::<Vec<_>>(), [1], "paused in one commit with its line");
 
     // 另開一個：每個 webhook 一分鐘送得出去的次數有限，同一個不夠再失敗一輪。/ With a new one: each delivers only so often in a minute, and the same one couldn't fail as often again.
     let (night, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "name": "night", "url": hook.url, "events": ["account.sign_in_failed"]})).await;

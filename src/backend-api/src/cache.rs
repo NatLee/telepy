@@ -19,31 +19,28 @@ pub struct Cache<T> {
     kept: Mutex<Kept<T>>,
 }
 
-/// 開始讀的時候已經改過幾次；放進來時要拿著它（[`Cache::keep`]）。/ How many changes there had been when the reading began; needed to keep what was read ([`Cache::keep`]).
-pub struct Reading(u64);
-
 impl<T> Cache<T> {
     pub fn new(lasts: Duration) -> Self {
         Self { lasts, kept: Mutex::new(Kept { changes: 0, read: None }) }
     }
 
-    /// 放著的那一份；沒有、或放太久了就是 None。/ The one that is kept; None when there is none, or it has been kept for too long.
-    pub fn get(&self) -> Option<Arc<T>> {
-        let kept = self.kept.locked();
-        kept.read.as_ref().filter(|(at, _)| at.elapsed() < self.lasts).map(|(_, read)| read.clone())
-    }
-
-    /// 要開始讀了。/ The reading begins.
-    pub fn begin(&self) -> Reading {
-        Reading(self.kept.locked().changes)
-    }
-
-    /// 讀好了放著；讀的時候改過就不放，下一個自己再讀。/ Keeps what was read, unless it changed meanwhile: then the next one reads for itself.
-    pub fn keep(&self, reading: Reading, read: &Arc<T>) {
+    /// 放著的那一份；沒有、或放太久了就現在讀，讀好了放著。讀的時候改過的話，問的人還是拿到它，可是不放著：下一個自己再讀。
+    /// The one that is kept; when there is none, or it was kept for too long, it is read now and kept. When it changed while it was read, whoever asked still gets it, but it
+    /// isn't kept: the next one reads for itself.
+    pub async fn read<E>(&self, read: impl AsyncFnOnce() -> Result<T, E>) -> Result<Arc<T>, E> {
+        let changes = {
+            let kept = self.kept.locked();
+            if let Some((_, read)) = kept.read.as_ref().filter(|(at, _)| at.elapsed() < self.lasts) {
+                return Ok(read.clone());
+            }
+            kept.changes
+        };
+        let read = Arc::new(read().await?);
         let mut kept = self.kept.locked();
-        if kept.changes == reading.0 {
+        if kept.changes == changes {
             kept.read = Some((Instant::now(), read.clone()));
         }
+        Ok(read)
     }
 
     /// 改過了。/ It has changed.
@@ -57,26 +54,28 @@ impl<T> Cache<T> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn what_was_read_before_a_change_is_not_kept_after_it() {
+    #[tokio::test]
+    async fn what_was_read_before_a_change_is_not_kept_after_it() {
         let cache = Cache::new(Duration::from_secs(60));
-        let (was, is) = (Arc::new("as it was"), Arc::new("as it is"));
-        assert_eq!(cache.get(), None);
-        let (one, other) = (cache.begin(), cache.begin());
-        cache.keep(one, &was);
-        assert_eq!(cache.get(), Some(was.clone()));
+        let read = async |now: &'static str| *cache.read(async || Ok::<_, &str>(now)).await.unwrap();
+        assert_eq!((read("one").await, read("two").await), ("one", "one"), "it is kept, not read again");
         cache.clear();
-        assert_eq!(cache.get(), None, "it has changed");
-        cache.keep(other, &was);
-        assert_eq!(cache.get(), None, "this reading began before the change");
-        cache.keep(cache.begin(), &is);
-        assert_eq!(cache.get(), Some(is));
+        assert_eq!(cache.read(async || Err("no")).await, Err("no"));
+        assert_eq!(read("three").await, "three", "it has changed, and a failure is nothing to keep");
+        cache.clear();
+        // 讀到一半有人改了。/ Somebody changes it while it is being read.
+        let as_it_was = cache.read(async || {
+            cache.clear();
+            Ok::<_, &str>("as it was")
+        });
+        assert_eq!(*as_it_was.await.unwrap(), "as it was");
+        assert_eq!((read("as it is").await, read("later").await), ("as it is", "as it is"), "that reading began before the change");
     }
 
-    #[test]
-    fn what_was_kept_for_long_enough_is_read_again() {
+    #[tokio::test]
+    async fn what_was_kept_for_long_enough_is_read_again() {
         let cache = Cache::new(Duration::ZERO);
-        cache.keep(cache.begin(), &Arc::new("as it was"));
-        assert_eq!(cache.get(), None);
+        let read = async |now: &'static str| *cache.read(async || Ok::<_, ()>(now)).await.unwrap();
+        assert_eq!((read("one").await, read("two").await), ("one", "two"));
     }
 }

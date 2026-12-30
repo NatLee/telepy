@@ -407,21 +407,10 @@ impl Webhooks {
 
     /// 現在會送的 webhook，讀過的放著一陣子（[`Cache`]）。/ The webhooks that deliver now; once read they are kept for a while ([`Cache`]).
     pub async fn hooks(&self) -> Arc<Vec<Hook>> {
-        if let Some(hooks) = self.cache.get() {
-            return hooks;
-        }
-        let reading = self.cache.begin();
-        match self.read_hooks().await {
-            Ok(hooks) => {
-                let hooks = Arc::new(hooks);
-                self.cache.keep(reading, &hooks);
-                hooks
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "webhooks: cannot load");
-                Arc::new(Vec::new())
-            }
-        }
+        self.cache.read(async || self.read_hooks().await).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "webhooks: cannot load");
+            Arc::default()
+        })
     }
 
     /// 三張表在一個讀取交易裡讀：一個 webhook 的地址、它限定的通道和退出的人，說的是同一刻。/ The three tables are read in one read transaction: a webhook's address, the tunnels it is limited to and the opt-outs are of one moment.

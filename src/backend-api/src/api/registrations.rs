@@ -120,7 +120,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
         }
         let joined = joins.join_roles(change.conn(), id).await?;
         let who = if admin { "the administrator " } else { "" };
-        Ok(change.tell("registration", None, &format!("{actor} approved {who}{}'s sign-up{}", user.username, joins.describe(&joined))).await?)
+        Ok(change.tell("registration", None, &format!("{actor} approved {who}{}'s sign-up{joined}", user.username)).await?)
     })
     .await?;
     joins.follow_up(&state, &me).await;

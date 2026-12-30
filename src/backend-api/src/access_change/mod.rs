@@ -2,17 +2,17 @@
 //!
 //! [`run`] 一次做一個改動，從頭到尾一個寫入交易：先拿到寫入的鎖，再讀出相關的通道、收掉時間到了的、算出誰從什麼變成什麼（[`lines`]）、過規矩（[`judge`]），
 //! 然後跟日誌裡的每一行一起寫進去。判斷的就是寫進去那一刻的樣子，誰都插不進來；被擋下來就什麼都沒寫。提交之後，照同一份清單檢查連線、通知。
-//! 要跟它一起成立的（新的帳號）交給 [`run_with`]。新的改法加在 [`Change`]，規矩、紀錄和寫入就都認得它。寫那幾張表要有 [`AccessTx`]，只有這裡
-//! 給得出來，所以沒有別的路可以改。
+//! 要跟它一起成立的交給 [`run_with`]（在它之前：新的帳號）或 [`run_then`]（在它之後：群組的新名字）。新的改法加在 [`Change`]，規矩、紀錄和寫入就都認得它。
+//! 寫那幾張表要有 [`AccessTx`]，只有這裡給得出來，所以沒有別的路可以改。
 //!
 //! The one place that changes who may use which tunnel.
 //!
 //! [`run`] makes one change at a time, all of it one write transaction: take the write lock, then read the tunnels in question, end what has run
 //! out, work out who goes from what to what ([`lines`]), check the rules ([`judge`]), and write it with every line of the log. So it is judged by
 //! how things are the moment it is written, with nobody in between, and when it is refused nothing was written. After the commit connections are
-//! checked and people told, all from that same list. What has to hold together with it (a new account) goes to [`run_with`]. A new kind of change
-//! goes into [`Change`], and the rules, the log and the write know it from there. Writing those tables takes an [`AccessTx`], which only this
-//! module can give, so there is no other way round.
+//! checked and people told, all from that same list. What has to hold together with it goes to [`run_with`] (ahead of it: a new account) or to
+//! [`run_then`] (after it: a group's new name). A new kind of change goes into [`Change`], and the rules, the log and the write know it from there.
+//! Writing those tables takes an [`AccessTx`], which only this module can give, so there is no other way round.
 
 mod actor;
 mod answers;
@@ -60,6 +60,7 @@ use crate::db::access_world::{self, Scope, WriteError};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::gateway::event_log::LoggedChange;
+use crate::queue::Queue;
 use crate::state::AppState;
 use crate::util::parse_db_datetime;
 use asked::Shown;
@@ -72,6 +73,7 @@ use ending::Ending;
 #[derive(Default)]
 pub struct Gate {
     turn: Mutex<()>,
+    queue: Queue,
     /// 有人改過了：在等下一個期限的重新算。/ Something changed: whoever waits for the next end works it out again.
     changed: Notify,
 }
@@ -82,7 +84,12 @@ impl Gate {
     /// Takes the turn: no other change until it is let go. A change queues by itself; this is for whoever writes something else that stands on how things are now
     /// (a tunnel's default account is one of its login accounts). Taken before the write lock, in the order the changes themselves take them.
     pub async fn hold(&self) -> MutexGuard<'_, ()> {
-        self.turn.lock().await
+        self.queue.wait_for(self.turn.lock()).await
+    }
+
+    /// 現在有幾個在排隊（[`Queue`]）。/ How many are waiting now ([`Queue`]).
+    pub fn waiting(&self) -> usize {
+        self.queue.waiting()
     }
 }
 
@@ -156,7 +163,7 @@ pub struct Ended {
 /// nothing and answers [`Stopped::Told`], so the route stops there.
 pub async fn run(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     let state = state.clone();
-    let done = tokio::spawn(async move { make(&state, ask, async |_: &mut LoggedChange, _: &mut Vec<Change>| Ok(())).await }).await;
+    let done = tokio::spawn(async move { make(&state, ask, nothing_first, nothing_then).await }).await;
     let ((), done) = done.unwrap_or_else(|e| Err(ApiError::internal(format!("the change was cut short: {e}")).into()))?;
     Ok(done)
 }
@@ -167,14 +174,34 @@ pub async fn run(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
 /// account's id is known only then). When it says no, or the change is refused, nothing has happened; it isn't done when somebody only asks. Awaited in place, where [`run`]
 /// goes to its end by itself: for routes that always do (`app::ON_THE_RECORD`).
 pub async fn run_with<T>(state: &AppState, ask: Ask, first: impl AsyncFnOnce(&mut LoggedChange, &mut Vec<Change>) -> Result<T, Stopped>) -> Result<(T, Done), Stopped> {
-    make(state, ask, first).await
+    make(state, ask, first, nothing_then).await
 }
 
-async fn make<T>(state: &AppState, mut ask: Ask, first: impl AsyncFnOnce(&mut LoggedChange, &mut Vec<Change>) -> Result<T, Stopped>) -> Result<(T, Done), Stopped> {
+/// 同 [`run_with`]，可是 `then` 在改動之後才寫（群組的新名字）：判斷、紀錄和通知用的都是大家現在認得的樣子，跟先問的人看到的是同一份。`then` 拒絕的話，改動也沒有發生。
+/// Like [`run_with`], with `then` written after the change (a group's new name): what is judged, logged and told goes by what everybody knows now, which is what somebody who
+/// asked first was shown. When `then` says no, the change hasn't happened either.
+pub async fn run_then(state: &AppState, ask: Ask, then: impl AsyncFnOnce(&mut LoggedChange) -> Result<(), Stopped>) -> Result<Done, Stopped> {
+    Ok(make(state, ask, nothing_first, then).await?.1)
+}
+
+async fn nothing_first(_: &mut LoggedChange, _: &mut Vec<Change>) -> Result<(), Stopped> {
+    Ok(())
+}
+
+async fn nothing_then(_: &mut LoggedChange) -> Result<(), Stopped> {
+    Ok(())
+}
+
+async fn make<T>(
+    state: &AppState,
+    mut ask: Ask,
+    first: impl AsyncFnOnce(&mut LoggedChange, &mut Vec<Change>) -> Result<T, Stopped>,
+    then: impl AsyncFnOnce(&mut LoggedChange) -> Result<(), Stopped>,
+) -> Result<(T, Done), Stopped> {
     if ask.asked.only() {
         return Err(Stopped::Told(what_it_would_do(state, &ask).await?));
     }
-    let turn = state.access.turn.lock().await;
+    let turn = state.access.hold().await;
     let mut change = state.gateway.event_log().change().await?;
     let did = first(&mut change, &mut ask.changes).await?;
     let time = Actor::time();
@@ -195,6 +222,7 @@ async fn make<T>(state: &AppState, mut ask: Ask, first: impl AsyncFnOnce(&mut Lo
     let ending = verdict.go_ahead()?.ending;
     ending::keep(state, &mut change, &ask.actor, &ending).await?;
     let round = Round::write(&mut change, (before, &after), lines, &ask.actor, &ask.changes).await?;
+    then(&mut change).await?;
     change.commit().await?;
     over.follow_up(state, &BTreeSet::new()).await;
     round.follow_up(state, &ask.told).await;
@@ -252,14 +280,14 @@ pub async fn active_shares(state: &AppState, scope: &Scope) -> ApiResult<BTreeSe
 /// Deletes a whole tunnel, after the change being made, so one whose turn comes later finds it gone. Its shares go with it, with
 /// no line for each person. `tell` and `published`: see [`db::tunnels::delete_and`].
 pub async fn delete_tunnel<L, P>(state: &AppState, id: i64, tell: impl AsyncFnOnce(&mut SqliteConnection, &db::tunnels::Tunnel) -> sqlx::Result<L>, published: impl FnOnce() -> P) -> sqlx::Result<Option<(L, P)>> {
-    let _turn = state.access.turn.lock().await;
+    let _turn = state.access.hold().await;
     db::tunnels::delete_and(&state.db, id, tell, published).await
 }
 
 /// 時間到了的都收掉，把群組給的對齊。日誌寫不進去也照樣收掉：時間到了就是到了。
 /// Ends everything whose time has come and brings what the groups give in line. It ends even when the log can't take its line: its time is over.
 pub async fn settle_due(state: &AppState) -> ApiResult<Ended> {
-    let _turn = state.access.turn.lock().await;
+    let _turn = state.access.hold().await;
     let (everything, time) = (Scope { everything: true, ..Scope::default() }, Actor::time());
     let over = state.gateway.event_log().take_back(async |change| settle(change, &everything, &time).await).await.map_err(Stopped::from)?;
     over.follow_up(state, &BTreeSet::new()).await;

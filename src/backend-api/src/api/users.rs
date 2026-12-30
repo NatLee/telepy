@@ -394,35 +394,18 @@ pub fn resolve_members(list: Option<&Value>, known: &[(i64, &str)], noun: (&str,
 pub(crate) struct Memberships {
     roles: Vec<i64>,
     groups: Vec<i64>,
-    role_names: std::collections::HashMap<i64, String>,
-    group_names: std::collections::HashMap<i64, String>,
 }
 
 impl Memberships {
     /// `roles` / `groups`：id（網頁）或名稱（CLI），見 [`resolve_members`]。/ Ids (the web) or names (the CLI).
     pub(crate) async fn parse(state: &AppState, body: &Value) -> ApiResult<Self> {
-        let role_names: std::collections::HashMap<i64, String> = db::features::groups(&state.db).await?.into_iter().map(|g| (g.id, g.name.clone())).collect();
-        let group_names: std::collections::HashMap<i64, String> = db::features::share_groups(&state.db).await?.into_iter().map(|g| (g.id, g.label().to_string())).collect();
-        let pick = |key: &str, names: &std::collections::HashMap<i64, String>, noun| {
-            let known: Vec<(i64, &str)> = names.iter().map(|(id, n)| (*id, n.as_str())).collect();
+        let pick = |key: &str, there: Vec<db::features::Group>, noun| {
+            let known: Vec<(i64, &str)> = there.iter().map(|g| (g.id, g.label())).collect();
             resolve_members(body.get(key), &known, noun).map_err(|m| ApiError::field(key, m))
         };
-        let roles = pick("roles", &role_names, ("role", "roles"))?;
-        let groups = pick("groups", &group_names, ("group", "groups"))?;
-        Ok(Self { roles, groups, role_names, group_names })
-    }
-
-    /// 日誌那一行的尾巴，說的是加入了哪些角色（`roles`）和群組：`; roles "ops"; groups "sre"`。/ The tail of the log's line: which roles (`roles`) and groups were joined.
-    pub(crate) fn describe(&self, roles: &[i64]) -> String {
-        let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| listed_whole(&ids.iter().filter_map(|id| m.get(id).map(|n| quoted(n))).collect::<Vec<_>>());
-        let mut out = String::new();
-        if !roles.is_empty() {
-            out += &format!("; roles {}", names(roles, &self.role_names));
-        }
-        if !self.groups.is_empty() {
-            out += &format!("; groups {}", names(&self.groups, &self.group_names));
-        }
-        out
+        let roles = pick("roles", db::features::groups(&state.db).await?, ("role", "roles"))?;
+        let groups = pick("groups", db::features::share_groups(&state.db).await?, ("group", "groups"))?;
+        Ok(Self { roles, groups })
     }
 
     /// 加入這些群組對誰能用哪些通道的改動（角色不碰通道）。/ What joining the groups changes about who may use what (roles never touch tunnels).
@@ -430,15 +413,21 @@ impl Memberships {
         self.groups.iter().map(|group| Change::Members { group: *group, edit: MemberEdit::Delta { add: [person].into(), remove: BTreeSet::new() } }).collect()
     }
 
-    /// 放進角色，在呼叫端的寫入裡；回傳真的加入了哪些，角色可能剛好被別人刪掉了。/ Puts them in the roles, inside the caller's write; returns those they really joined, since somebody may just have deleted one.
-    pub(crate) async fn join_roles(&self, conn: &mut SqliteConnection, person: i64) -> sqlx::Result<Vec<i64>> {
-        let mut joined = Vec::new();
-        for role in &self.roles {
-            if db::features::role_delta_on(&mut *conn, *role, &[person], &[]).await?.is_some() {
-                joined.push(*role);
+    /// 放進角色，在呼叫端的寫入裡；回日誌那一行的尾巴，說加入了哪些角色和群組（[`joined`]）。名字是現在才讀的：請求送來之後可能有人改過，剛好被刪掉的角色也就不說。
+    /// Puts them in the roles, inside the caller's write; returns the tail of the log's line, which says what roles and groups were joined ([`joined`]). Their names are read only
+    /// now: somebody may have changed one since the request came, and a role that was just deleted isn't mentioned.
+    pub(crate) async fn join_roles(&self, conn: &mut SqliteConnection, person: i64) -> sqlx::Result<String> {
+        let (mut roles, mut groups) = (Vec::new(), Vec::new());
+        for id in &self.roles {
+            let role = db::features::role_on(&mut *conn, *id).await?;
+            if db::features::role_delta_on(&mut *conn, *id, &[person], &[]).await?.is_some() {
+                roles.extend(role.map(|role| quoted(role.label())));
             }
         }
-        Ok(joined)
+        for id in &self.groups {
+            groups.extend(db::features::share_group_on(&mut *conn, *id).await?.map(|group| quoted(group.label())));
+        }
+        Ok(joined(&roles, &groups))
     }
 
     /// 提交之後：角色變了，功能權限要重算。/ After the commit: with roles joined, feature permissions are worked out again.
@@ -447,6 +436,11 @@ impl Memberships {
             crate::features::written(state, &me.username, None).await;
         }
     }
+}
+
+/// `; roles "ops"; groups "sre"`，沒有的那一種就不提。/ `; roles "ops"; groups "sre"`; a kind there is none of isn't mentioned.
+fn joined(roles: &[String], groups: &[String]) -> String {
+    [("roles", roles), ("groups", groups)].into_iter().filter(|(_, names)| !names.is_empty()).map(|(what, names)| format!("; {what} {}", listed_whole(names))).collect()
 }
 
 /// 名字或地址已經有人用了，就是那個欄位的錯；別的是真的壞了。/ A name or an address somebody has is that field's error; anything else really went wrong.
@@ -585,7 +579,7 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
         };
         let joined = joins.join_roles(change.conn(), id).await?;
         let who = if is_superuser { "the administrator " } else { "" };
-        change.tell("user_created", None, &format!("{actor} created {who}{username} (signs in with {how}{})", joins.describe(&joined))).await?;
+        change.tell("user_created", None, &format!("{actor} created {who}{username} (signs in with {how}{joined})")).await?;
         changes.extend(joins.changes(id));
         Ok((id, link))
     })
@@ -712,14 +706,11 @@ mod tests {
     /// 一個新帳號一開始就在很多角色、很多群組裡：兩邊都說得到。/ A new account that starts in very many roles and groups: both are told.
     #[test]
     fn what_an_account_starts_in_fits_into_a_line() {
-        let ids: Vec<i64> = (1..=60).collect();
-        let names = |what: &str| ids.iter().map(|id| (*id, format!("{what}-{id:02}-{}", "x".repeat(60)))).collect::<std::collections::HashMap<_, _>>();
-        let all = Memberships { roles: ids.clone(), groups: ids.clone(), role_names: names("role"), group_names: names("group") };
-        let said = all.describe(&ids);
+        let names = |what: &str| (1..=60).map(|id| format!("\"{what}-{id:02}-{}\"", "x".repeat(60))).collect::<Vec<_>>();
+        let said = joined(&names("role"), &names("group"));
         assert!(said.starts_with("; roles \"role-01-") && said.contains(" more; groups \"group-01-") && said.ends_with(" more"), "{said}");
         assert!(said.chars().count() < 3500, "{}", said.chars().count());
-        let few = Memberships { groups: vec![], ..all };
-        assert_eq!(few.describe(&[1]), format!("; roles \"role-01-{}\"", "x".repeat(60)));
+        assert_eq!((joined(&["\"ops\"".into()], &[]), joined(&[], &[])), ("; roles \"ops\"".into(), String::new()));
     }
 
     #[test]
