@@ -67,6 +67,17 @@ pub fn swallows(nets: &[Net], server: &[Ipv4Addr]) -> Option<(Net, Ipv4Addr)> {
     nets.iter().find_map(|n| server.iter().find(|ip| n.contains(**ip)).map(|ip| (*n, *ip)))
 }
 
+/// 只能經 IPv6 連到的那一台 Telepy 主機（查得到 IPv6 的位址，一個 IPv4 的都沒有）。伺服器的例外路由只有 IPv4 的：把 IPv6 全部收進 VPN 拒絕掉的時候，
+/// VPN 自己到這台主機的連線也會被拒絕，而全部流量這時都在一條死掉的通道裡。只有本機位址的（`::1`）不算，查不到位址的也不算。
+/// The Telepy host that can be reached over IPv6 only (it has IPv6 addresses and not one IPv4). The exception routes for the server are IPv4 ones:
+/// with all of IPv6 taken into the VPN and refused, the VPN's own connection to that host is refused too, with everything routed into a tunnel that
+/// is dead by then. A host with only a local address (`::1`) doesn't count, nor one that has no address at all.
+pub fn only_over_v6(resolved: &[(String, Vec<std::net::IpAddr>)]) -> Option<&str> {
+    use std::net::IpAddr;
+    let leaves = |ip: &IpAddr| matches!(ip, IpAddr::V6(six) if !six.is_loopback());
+    resolved.iter().find(|(_, ips)| ips.iter().any(leaves) && !ips.iter().any(IpAddr::is_ipv4)).map(|(host, _)| host.as_str())
+}
+
 /// 裝置是不是 Mac（Telepy 記得的裝置資訊）：Apple 的 sshd 收到「用名稱轉送」會整條斷線，所以 Mac 上名稱不轉。
 /// Whether the device is a Mac (from the facts Telepy keeps): Apple's sshd drops the whole connection on a forward to a
 /// name, so names are not carried to a Mac.
@@ -170,6 +181,21 @@ pub enum V6 {
 /// nothing else has no way out over IPv6, whatever default route its table holds.
 pub fn v6_leaves(ip: Ipv6Addr) -> bool {
     !(ip.is_unspecified() || ip.is_loopback() || ip.segments()[0] & 0xffc0 == 0xfe80)
+}
+
+/// 網卡 IPv6 的 MTU 設好了沒有（Windows）。IPv6 整個關掉的 Windows 上，這張網卡沒有 IPv6 的那一半：系統說沒有那一列（`ERROR_NOT_FOUND`，1168），
+/// 沒有東西要設，不算失敗。其他的錯誤是真的，跟以前一樣讓網卡開不起來，並說出原因；不是什麼都當作沒事。
+/// Whether the device's IPv6 MTU is set (Windows). With IPv6 turned off for the whole computer the device has no IPv6 half: the system says
+/// there is no such row (`ERROR_NOT_FOUND`, 1168), there is nothing to set, and that is no failure. Any other error is real and keeps the device
+/// from coming up, as it always did, with its reason; not everything counts as fine.
+#[cfg(any(windows, test))]
+pub fn v6_mtu_set(set: std::io::Result<()>) -> std::io::Result<()> {
+    /// `windows_sys::Win32::Foundation::ERROR_NOT_FOUND`，寫在這裡，測試在每個系統上都跑。/ Written out here, so that the test runs on every system.
+    const NO_SUCH_ROW: i32 = 1168;
+    match set {
+        Err(e) if e.raw_os_error() == Some(NO_SUCH_ROW) => Ok(()),
+        other => other,
+    }
 }
 
 /// `routed` = 兩條路由都加上了；`source` = 之後連 IPv6 網際網路會用的位址。/ `routed` = both routes are in; `source` = the address the IPv6 internet would be reached from afterwards.

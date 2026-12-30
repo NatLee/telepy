@@ -220,8 +220,10 @@ def one(telepy, case, everything, block=True):
         kind = next((k for k in (REFUSED, ABSENT, AROUND) if k in said), "")
         # 那一行說的，要跟 Windows 說的一樣。/ What the line says has to be what Windows says.
         if not block:
-            # 沒有要它收 IPv6：全部流量時它說「留在你自己的網路」，指定網段時什麼都不說。/ Not asked to take IPv6 in: with everything it says "stays on your own network", with a named network nothing.
-            wrong += [] if (KEPT in said if everything else not said) else [f"says {said!r} where IPv6 was left alone"]
+            # 沒有要它收 IPv6：指定網段時什麼都不說；全部流量時說「留在你自己的網路」，這台電腦根本沒有 IPv6 可以出去的話，說的是沒有。
+            # Not asked to take IPv6 in: nothing with a named network; with everything "stays on your own network", or, on a computer with no way out over IPv6 at all, that there is none.
+            kept = ABSENT if src.startswith("none") else KEPT
+            wrong += [] if (kept in said if everything else not said) else [f"says {said!r} where IPv6 was left alone and this computer would leave from {src}"]
         elif kind == REFUSED:
             wrong += [] if now["via"] == ADAPTER else [f"says refused, but the way to {OUTSIDE} goes by {now['via'] or 'nothing'}"]
             wrong += [] if sorted(now["halves"]) == [f"8000::/1 {ADAPTER}", f"::/1 {ADAPTER}"] else [f"says refused, but the two halves of IPv6 go by {now['halves']}"]
@@ -304,6 +306,9 @@ def main():
                 run(case, "older, IPv6 taken in", old, True, must_fail=True)
             if case == "off":
                 run(case, "a named network", telepy, False)
+            # `--keep-ipv6` 在有路出去的電腦上：說的要是「留在你自己的網路」，不是「沒有路」。/ `--keep-ipv6` on a computer with a way out: it has to say "stays on your own network", not that there is none.
+            if case == "way-out" and everything:
+                run(case, "IPv6 left alone", telepy, False)
             run(case, "IPv6 taken in", telepy, True)
         finally:
             if index is not None:

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# scripts/vpn-lab/v6.sh <a Linux telepy> — `telepy vpn` 把 IPv6 收進來拒絕掉，五種電腦各跑一次（各一個容器）。
+# scripts/vpn-lab/v6.sh <a Linux telepy> — `telepy vpn` 把 IPv6 收進來拒絕掉，六種情況各跑一次（各一個容器）。
 # 跑的是有 root 權限的那一半（`telepy _vpn … --block-v6`，不必有伺服器與裝置），問的是核心自己：往 IPv6 網際網路的路走哪張網卡。
 # 規則在 .claude/rules/cli-vpn-all.md（「The `IPv6` line tells what happened」）。要 Docker；執行檔要是容器那種 CPU 的 Linux 版：
 #   docker run --rm -v "$PWD":/w -w /w/src/cli -e CARGO_TARGET_DIR=/w/target-linux rust:slim cargo build --locked --bin telepy
 #
-# `telepy vpn` taking IPv6 in and refusing it, on five kinds of computer (a container each). What runs is the half with
+# `telepy vpn` taking IPv6 in and refusing it, in six cases (a container each). What runs is the half with
 # root rights (`telepy _vpn … --block-v6`: no server, no device), and the kernel itself is asked which device the way to
 # the IPv6 internet goes by. The rules: .claude/rules/cli-vpn-all.md ("The `IPv6` line tells what happened"). Needs
 # Docker, and a Linux telepy for the containers' CPU (the command above builds one). SHOW=1 prints what each case said.
@@ -63,5 +63,7 @@ case_ "a way out, and the routes can't be added: not started" $ON -- 'way_out &&
     "so the VPN was not started" "--keep-ipv6" "Operation not permitted" "way: dev d0" "exit 1" "devices left: 0" '!VPN up'
 case_ "the same computer with --keep-ipv6 (nothing asked of IPv6): up, and says so" $ON -- 'way_out && no_routes && run' -- \
     "VPN up" "stays on your own network (--keep-ipv6)" "way: dev d0" "exit 0" "devices left: 0" '!refused while it runs'
+case_ "--keep-ipv6 with IPv6 turned off: up, and says there is no IPv6 to leave by" --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 -- 'run' -- \
+    "VPN up" "no way out over IPv6" "way: no route" "exit 0" "devices left: 0" '!stays on your own network'
 echo "$failed wrong"
 [ "$failed" -eq 0 ]

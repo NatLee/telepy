@@ -98,3 +98,17 @@ test("WSL kernels are recognised like the backend recognises them", () => {
     const rs = readFileSync(new URL("../../../backend-api/src/desktop/rdp_probe.rs", import.meta.url), "utf8");
     for (const needle of ['contains("microsoft-standard-wsl")', 'ends_with("-microsoft")', 'contains("-microsoft ")']) assert.ok(rs.includes(needle), needle);
 });
+
+// 工具列有兩顆「中斷連線」：窄的時候在第一行，寬的時候在最後。兩顆要在同一個寬度換手，不然中間那一段兩顆一起出現（59rem 對 56rem 時就是），
+// 或一顆都沒有。
+// The toolbar has two Disconnect buttons: in the first row when narrow, at the end when wide. Both have to change at the same width, or the widths in
+// between show two of them (as 59rem against 56rem did), or none.
+test("the remote desktop's toolbar shows one Disconnect at every width", () => {
+    const source = readFileSync(new URL("../components/desktop/DesktopToolbar.tsx", import.meta.url), "utf8");
+    const buttons = [...source.matchAll(/endButton\("([^"]*)"\)/g)].map((m) => m[1]);
+    const hiddenFrom = buttons.flatMap((c) => [...c.matchAll(/@min-\[([\d.]+rem)\]:hidden/g)].map((m) => m[1]));
+    const hiddenBelow = buttons.flatMap((c) => [...c.matchAll(/@max-\[([\d.]+rem)\]:hidden/g)].map((m) => m[1]));
+    assert.equal(buttons.length, 2, buttons.join(" | "));
+    assert.equal(buttons.filter((c) => /:hidden/.test(c)).length, 2, "each one is hidden somewhere");
+    assert.deepEqual([hiddenFrom, hiddenBelow], [[hiddenFrom[0]], [hiddenFrom[0]]], `the narrow one goes at ${hiddenFrom}, the wide one comes at ${hiddenBelow}`);
+});
