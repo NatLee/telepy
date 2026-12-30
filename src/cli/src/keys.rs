@@ -301,14 +301,18 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
             tr!("{t} asks you to confirm it's you in the Telepy web app first (step-up); until then the gateway refuses ssh."),
             tr!("  Confirm at {}, then run this again within 15 minutes.", step_up_url(c.server, c.tunnel_id)),
         ]),
-        "offline" => e(Tone::Bad, vec![
-            tr!("{t} is offline right now, so there is nothing to connect to ({}).", format!("{telepy} status {}", shell_word(t))),
-            match c.ran {
-                Ran::Connect { .. } => ts!("  Run with --no-check to try anyway."),
-                Ran::Check | Ran::Add(_) => ts!("  Run this again when it is back online."),
-            }
-            .into(),
-        ]),
+        "offline" => {
+            let mut lines = vec![tr!("{t} is offline right now, so there is nothing to connect to ({}).", format!("{telepy} status {}", shell_word(t)))];
+            // 要放上去的金鑰，等裝置回來 Telepy 自己會放：沒有要再打的。/ A key that is to go there is put there by Telepy once the device is back: nothing to type again.
+            let next = match c.ran {
+                Ran::Connect { .. } => Some(ts!("  Run with --no-check to try anyway.")),
+                Ran::Check if check.at("device").at("state") == "pending" => None,
+                Ran::Add(_) if on_the_list(check) => None,
+                Ran::Check | Ran::Add(_) => Some(ts!("  Run this again when it is back online.")),
+            };
+            lines.extend(next.map(Into::into));
+            e(if matches!(c.ran, Ran::Add(_)) && next.is_none() { Tone::Warn } else { Tone::Bad }, lines)
+        }
         // 要連線的只是提醒：[`certain`]。/ Only a warning to what connects: [`certain`].
         "not_on_device" => e(if matches!(c.ran, Ran::Connect { .. }) { Tone::Warn } else { Tone::Bad }, vec![
             tr!("Your key {} isn't in {a}'s authorized_keys on {t}, and it isn't on {t}'s key list for {a}.", key_label(dev_key)),
@@ -326,7 +330,7 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
         ]),
         "pending" => e(Tone::Warn, vec![
             tr!("Your key {} is on {t}'s key list but not installed for {a} yet.", key_label(dev_key)),
-            ts!("  Telepy keeps trying in the background.").into(),
+            if check.at("tunnel").at("online") == false { ts!("  Telepy installs it once the device is back.") } else { ts!("  Telepy keeps trying in the background.") }.into(),
         ]),
         "sync_error" => e(Tone::Warn, vec![
             tr!("Telepy couldn't install your key {} for {a} on {t}: {}", key_label(dev_key), check.at("device").at("error").as_str().unwrap_or(ts!("unknown error"))),
@@ -334,6 +338,13 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
         ]),
         _ => None,
     }
+}
+
+/// 答案說的那一把在裝置的清單上：裝好了，或等著裝。檔案裡有、清單上沒有的不算：可能是手動加的，也可能是正要拿掉的，Telepy 說的是同一句。純函式。
+/// Whether the key the answer speaks of is on the device's list: installed, or about to be. One that is in the file and not on the list isn't: it may have been
+/// added by hand or be about to be taken off, and Telepy says the same of both. Pure.
+pub fn on_the_list(check: &Value) -> bool {
+    matches!(check.at("device").at("state").as_str(), Some("installed" | "pending"))
 }
 
 /// 檢查的答案能不能確定 ssh 會失敗（這時就不交給 OpenSSH，免得多一句看不懂的錯誤）。擋在 Telepy 這一關的才算。裝置收不收由裝置決定：金鑰不在檔案裡，
@@ -560,6 +571,35 @@ mod tests {
         assert_eq!(explain("something_new", &dev, &offered, &ctx(home)), None);
     }
 
+    /// 裝置離線：要連線的，說怎麼照樣試；看哪裡擋著的，回來再看一次；要把金鑰放上去的，沒有要再做的，Telepy 自己會接著放。在清單上等著的，也說是等裝置回來。
+    /// With the device offline: what connects is told how to try anyway, what checks to look again later, and what puts a key there has nothing left to do, since
+    /// Telepy goes on by itself. A key that waits on the list is said to wait for the device.
+    #[test]
+    fn an_offline_device_is_waited_for_by_telepy_not_by_the_person() {
+        let home = Path::new("/home/al");
+        let (try_anyway, again) = ("  Run with --no-check to try anyway.", "  Run this again when it is back online.");
+        let add = Ran::Add(Path::new("phone.pub"));
+        // (指令, 金鑰在裝置那裡的狀況, 「離線」的第二行, 是不是壞消息) / (the command, how the key stands on the device, the second line about being offline, whether that is bad news)
+        for (ran, state, next, tone) in [
+            (Ran::Connect { own_key: false }, "installed", Some(try_anyway), Tone::Bad),
+            (Ran::Connect { own_key: false }, "pending", Some(try_anyway), Tone::Bad),
+            (Ran::Check, "installed", Some(again), Tone::Bad),
+            (Ran::Check, "pending", None, Tone::Bad),
+            (add, "installed", None, Tone::Warn),
+            (add, "pending", None, Tone::Warn),
+            // 在檔案裡、不在清單上：Telepy 不會去管它（也可能正要拿掉）。/ In the file and not on the list: Telepy won't see to it (or is about to take it off).
+            (add, "added_by_hand", Some(again), Tone::Bad),
+        ] {
+            let answer = json!({ "tunnel": { "online": false }, "device": { "state": state, "key": { "name": "phone", "fingerprint": ED_FP } } });
+            let said = explain("offline", &answer, &Offered::default(), &Ctx { ran, ..ctx(home) }).unwrap();
+            assert_eq!((said.tone, said.lines.get(1).map(String::as_str), said.lines.len()), (tone, next, 1 + usize::from(next.is_some())), "{ran:?} {state}: {:?}", said.lines);
+        }
+        for (online, last) in [(false, "  Telepy installs it once the device is back."), (true, "  Telepy keeps trying in the background.")] {
+            let said = explain("pending", &json!({ "tunnel": { "online": online }, "device": { "key": { "name": "phone", "fingerprint": ED_FP } } }), &Offered::default(), &ctx(home)).unwrap();
+            assert_eq!(said.lines.last().map(String::as_str), Some(last), "{online}");
+        }
+    }
+
     /// 建議再打的那一行，是打了這個指令的人打得下去、也說同一把金鑰的：`keys check` 看的是這台電腦會送的，剛加的那一把（手機的）不在
     /// 裡面；`--no-check` 只有要連線的指令有。
     /// The line it says to type is one the person who ran this very command can type, about the same key: `keys check` is about the
@@ -570,18 +610,17 @@ mod tests {
         let home = Path::new("/home/al");
         let dev = json!({"device": {"key": {"name": "phone", "fingerprint": ED_FP}}});
         let locked = Offered { keys: vec![], unreadable: vec![home.join(".ssh/id_rsa")] };
-        let (check, back) = ("Fix: telepy keys check box@pi --yes", "  Run this again when it is back online.");
+        let check = "Fix: telepy keys check box@pi --yes";
         let add = format!("Fix: telepy keys add {} --device box@pi", if cfg!(windows) { "\"my phone.pub\"" } else { "'my phone.pub'" });
-        // (指令, 裝置離線, 金鑰不在裝置上, 有一把讀不到公鑰) / (the command, the device offline, the key not on it, a key whose public half can't be read)
+        // (指令, 金鑰不在裝置上, 有一把讀不到公鑰) / (the command, the key not on the device, a key whose public half can't be read)
         let cases = [
-            (Ran::Connect { own_key: false }, "  Run with --no-check to try anyway.", check, "if that one is registered, run with --no-check."),
-            (Ran::Check, back, check, "if that one is registered, try: telepy ssh box@pi --no-check"),
-            (Ran::Add(Path::new("phone.pub")), back, "Fix: telepy keys add phone.pub --device box@pi", "if that one is registered, try: telepy ssh box@pi --no-check"),
-            (Ran::Add(Path::new("my phone.pub")), back, &add, "if that one is registered, try: telepy ssh box@pi --no-check"),
+            (Ran::Connect { own_key: false }, check, "if that one is registered, run with --no-check."),
+            (Ran::Check, check, "if that one is registered, try: telepy ssh box@pi --no-check"),
+            (Ran::Add(Path::new("phone.pub")), "Fix: telepy keys add phone.pub --device box@pi", "if that one is registered, try: telepy ssh box@pi --no-check"),
+            (Ran::Add(Path::new("my phone.pub")), &add, "if that one is registered, try: telepy ssh box@pi --no-check"),
         ];
-        for (ran, offline, fix, unread) in cases {
+        for (ran, fix, unread) in cases {
             let said = |problem: &str| explain(problem, &dev, &locked, &Ctx { ran, ..ctx(home) }).unwrap().lines;
-            assert_eq!(said("offline")[1], offline, "{ran:?}");
             for missing in ["not_on_device", "not_listed"] {
                 assert!(said(missing).last().unwrap().contains(fix), "{ran:?}: {:?}", said(missing));
             }

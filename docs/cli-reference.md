@@ -62,7 +62,7 @@ Whatever the last column says, finding a tunnel in your list, whether you name i
 | `telepy api tokens` | Your tokens with their call summary | — |
 | `telepy api activity` | Calls made with your tokens and CLI sign-ins (see [The call log](cli-tokens.md#the-call-log)) | — |
 | `telepy keys` | Your SSH keys in Telepy and which of them this computer has; `--json` | — |
-| `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` | — |
+| `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` (the device may be offline) | — |
 | `telepy keys check <target>` | Hop by hop, whether `telepy ssh` gets in; `--yes` puts your key on the device's list for that account, `--json` | `tunnels:read` (`--yes`: `ssh:exec`) |
 | `telepy join` | Add the computer it runs on; asks first (`--yes` skips it), uses sudo where it has to; `--name`, `--via auto\|ssh\|web`, `--no-sudo`. Only adds: a tunnel this account already has here is left alone | `tunnels:join` |
 | `telepy join --print` | Make a one-time command that adds a device and print it alone on standard output; `--name`, `--via auto\|ssh\|web`, `--no-sudo`, `--docker`, `--compose`, `--windows` or `--openwrt`, `--wait`, `--json` | `tunnels:join` |

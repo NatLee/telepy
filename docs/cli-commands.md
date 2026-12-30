@@ -343,6 +343,8 @@ telepy keys check box@pi --yes             # …and put your key on box's list f
 ✗ pi@box           your key isn't in authorized_keys
 ```
 
+The device may be offline: `telepy keys add --device` and `telepy keys check --yes` put the key on its list all the same, and Telepy installs it once the device is back. There is nothing to run again.
+
 **Why the browser for adding a key**: a key keeps working after the sign-in that added it is gone, so a token or a CLI sign-in may read your keys and place one you already added, but never add a new one. That stays one click in the web, next to the fingerprint telepy printed. Placing a key needs the `ssh:exec` scope, which the browser sign-in has: whoever can run commands as that account could add the key there themselves anyway.
 
 Without a terminal telepy only explains. It stops before OpenSSH when Telepy itself would turn ssh away: a key it doesn't know, a confirmation it waits for, a device that is offline. What the device thinks of your key is up to the device, so when telepy doesn't find the key there it says so and lets ssh try. `--no-check` or `TELEPY_NO_KEY_CHECK=1` skips the check, for example for a hardware token Telepy can't see.
