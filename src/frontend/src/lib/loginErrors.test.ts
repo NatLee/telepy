@@ -17,8 +17,8 @@ test("whatever Google's answer is refused with has a sentence of its own", () =>
 
 test("whatever single sign-on is refused with has a sentence of its own", () => {
     const rs = server("api/oidc.rs");
-    // 活動紀錄的名稱也長這樣。/ The names of activity records look the same.
-    const records = all(rs, /\.event\("([a-z_]+)"/g);
+    // 活動紀錄的名稱也長這樣（`event`，或寫在改動裡的 `tell`）。/ The names of activity records look the same (`event`, or `tell` inside a change).
+    const records = all(rs, /\.(?:event|tell)\("([a-z_]+)"/g);
     const codes = all(rs, /"(sso_[a-z_]+)"/g).filter((c) => !records.includes(c));
     assert.ok(codes.includes("sso_other_account") && codes.includes("sso_denied"), codes.join());
     for (const code of codes) assert.ok(code === "sso_failed" || ssoErrorKey(code) !== "sso.err.failed", code);

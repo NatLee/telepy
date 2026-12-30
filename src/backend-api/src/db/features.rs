@@ -112,6 +112,11 @@ pub async fn group(db: &Db, id: i64) -> sqlx::Result<Option<Group>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(id).fetch_optional(&db.read).await
 }
 
+/// [`group`]，在改它的那個寫入裡：讀到的到提交為止都不會變。/ [`group`] inside the write that changes it: what is read holds until the commit.
+pub async fn role_on(c: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Group>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(id).fetch_optional(c).await
+}
+
 /// 所有管理員維護的群組。/ Every admin-kept group.
 pub async fn share_groups(db: &Db) -> sqlx::Result<Vec<Group>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} WHERE {ADMIN_KEPT} ORDER BY display_name COLLATE NOCASE, id")).fetch_all(&db.read).await
@@ -136,10 +141,15 @@ pub async fn sso_targets(db: &Db) -> sqlx::Result<Vec<Group>> {
 
 /// 名稱是否已被別的角色用了（不分大小寫）。/ Whether another role has this name (case-insensitive).
 pub async fn name_taken(db: &Db, name: &str, except: Option<i64>) -> sqlx::Result<bool> {
+    name_taken_on(&mut *db.read.acquire().await?, name, except).await
+}
+
+/// [`name_taken`]，在要用這個名字的那個寫入裡：同一刻沒有別人能拿走它。/ [`name_taken`] inside the write that wants the name: nobody else can take it in the same moment.
+pub async fn name_taken_on(c: &mut SqliteConnection, name: &str, except: Option<i64>) -> sqlx::Result<bool> {
     let row: Option<(i64,)> = sqlx::query_as(&format!("SELECT id FROM {GROUP} WHERE lower(name) = lower(?) AND id != ? AND {ROLE} LIMIT 1"))
         .bind(name)
         .bind(except.unwrap_or(0))
-        .fetch_optional(&db.read)
+        .fetch_optional(c)
         .await?;
     Ok(row.is_some())
 }
@@ -178,8 +188,13 @@ pub(crate) async fn create_group_on(c: &mut SqliteConnection, name: &str, descri
 /// 改角色的名稱和說明（None = 照舊），只動角色的列。角色已經不在 = `false`，什麼都沒改到。
 /// Changes a role's name and description (None = as it was), only ever a role's row. `false` = the role is gone, and nothing was changed.
 pub async fn update_group(db: &Db, id: i64, name: Option<&str>, description: Option<&str>) -> sqlx::Result<bool> {
+    update_group_on(&mut *db.write.acquire().await?, id, name, description).await
+}
+
+/// [`update_group`] 在呼叫端的寫入裡。/ [`update_group`] inside the caller's write.
+pub async fn update_group_on(c: &mut SqliteConnection, id: i64, name: Option<&str>, description: Option<&str>) -> sqlx::Result<bool> {
     let sql = format!("UPDATE {GROUP} SET name = COALESCE(?, name), description = COALESCE(?, description) WHERE id = ? AND {ROLE}");
-    Ok(sqlx::query(&sql).bind(name).bind(description).bind(id).execute(&db.write).await?.rows_affected() > 0)
+    Ok(sqlx::query(&sql).bind(name).bind(description).bind(id).execute(c).await?.rows_affected() > 0)
 }
 
 /// `name` 欄整張表 UNIQUE：群組（管理員維護的、個人的）放一個不會撞到的佔位（角色名稱最多 64 字，這個帶 32 個
@@ -325,13 +340,18 @@ async fn is_role(c: &mut SqliteConnection, id: i64) -> sqlx::Result<bool> {
 /// 換掉角色的成員名單。/ Replaces a role's member list.
 pub async fn set_role_members(db: &Db, role: i64, users: &[i64]) -> sqlx::Result<RoleMoves> {
     let mut tx = db.begin_write().await?;
-    if !is_role(&mut tx, role).await? {
+    let moved = set_role_members_on(&mut tx, role, users).await?;
+    tx.commit().await?;
+    Ok(moved)
+}
+
+/// [`set_role_members`] 在呼叫端的寫入裡。/ [`set_role_members`] inside the caller's write.
+pub async fn set_role_members_on(c: &mut SqliteConnection, role: i64, users: &[i64]) -> sqlx::Result<RoleMoves> {
+    if !is_role(c, role).await? {
         return Ok(None);
     }
-    let before: Vec<i64> = sqlx::query_scalar(&format!("SELECT user_id FROM {MEMBER} WHERE group_id = ? ORDER BY user_id")).bind(role).fetch_all(&mut *tx).await?;
-    let moved = role_delta(&mut tx, role, users, &before).await?;
-    tx.commit().await?;
-    Ok(Some(moved))
+    let before: Vec<i64> = sqlx::query_scalar(&format!("SELECT user_id FROM {MEMBER} WHERE group_id = ? ORDER BY user_id")).bind(role).fetch_all(&mut *c).await?;
+    Ok(Some(role_delta(c, role, users, &before).await?))
 }
 
 /// 一個交易裡套用角色成員的增減（已在 / 不在的忽略）；兩個管理員同時改不會互相覆蓋。
@@ -379,12 +399,18 @@ async fn join_role(c: &mut SqliteConnection, role: i64, user: i64) -> sqlx::Resu
 /// 刪一個角色，連同成員和指向它的允許 / 拒絕。/ Deletes a role with its members and the allow / deny rows pointing at it.
 pub async fn delete_role(db: &Db, id: i64) -> sqlx::Result<bool> {
     let mut tx = db.begin_write().await?;
-    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND {OF_A_ROLE}")).bind(id).execute(&mut *tx).await?;
-    let gone = sqlx::query(&format!("DELETE FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
-    if gone {
-        sqlx::query(&format!("DELETE FROM {GRANT} WHERE subject_kind = 'group' AND subject_id = ?")).bind(id).execute(&mut *tx).await?;
-    }
+    let gone = delete_role_on(&mut tx, id).await?;
     tx.commit().await?;
+    Ok(gone)
+}
+
+/// [`delete_role`] 在呼叫端的寫入裡。/ [`delete_role`] inside the caller's write.
+pub async fn delete_role_on(c: &mut SqliteConnection, id: i64) -> sqlx::Result<bool> {
+    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND {OF_A_ROLE}")).bind(id).execute(&mut *c).await?;
+    let gone = sqlx::query(&format!("DELETE FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(id).execute(&mut *c).await?.rows_affected() > 0;
+    if gone {
+        sqlx::query(&format!("DELETE FROM {GRANT} WHERE subject_kind = 'group' AND subject_id = ?")).bind(id).execute(&mut *c).await?;
+    }
     Ok(gone)
 }
 
@@ -402,13 +428,18 @@ pub async fn grants(db: &Db) -> sqlx::Result<Vec<GrantRow>> {
 /// `allowed` = None 刪掉那一列（回到「沿用」）。回傳有沒有改到什麼。
 /// `allowed` = None removes the row (back to "inherit"). Whether it changed anything.
 pub async fn set_grant(db: &Db, subject_kind: &str, subject_id: i64, feature: &str, allowed: Option<bool>) -> sqlx::Result<bool> {
+    set_grant_on(&mut *db.write.acquire().await?, subject_kind, subject_id, feature, allowed).await
+}
+
+/// [`set_grant`] 在呼叫端的寫入裡。/ [`set_grant`] inside the caller's write.
+pub async fn set_grant_on(c: &mut SqliteConnection, subject_kind: &str, subject_id: i64, feature: &str, allowed: Option<bool>) -> sqlx::Result<bool> {
     let done = match allowed {
         None => {
             sqlx::query(&format!("DELETE FROM {GRANT} WHERE subject_kind = ? AND subject_id = ? AND feature = ?"))
                 .bind(subject_kind)
                 .bind(subject_id)
                 .bind(feature)
-                .execute(&db.write)
+                .execute(c)
                 .await?
         }
         Some(a) => {
@@ -421,7 +452,7 @@ pub async fn set_grant(db: &Db, subject_kind: &str, subject_id: i64, feature: &s
             .bind(feature)
             .bind(a)
             .bind(crate::util::now_db())
-            .execute(&db.write)
+            .execute(c)
             .await?
         }
     };

@@ -884,7 +884,7 @@ fn intent_response(state: &AppState, headers: &HeaderMap, p: &Provider, purpose:
 ))]
 async fn link_start(State(state): State<AppState>, asking: super::first_proof::Asking, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Response> {
     let me = &asking.user;
-    let p = db::oidc::by_id(&state.db, id).await?.filter(|p| p.enabled).ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    let p = db::oidc::by_id(&state.db, id).await?.filter(|p| p.enabled).ok_or_else(no_such_provider)?;
     if db::oidc::sub_for(&state.db, p.id, me.id).await?.is_some() {
         return Err(sso_error(StatusCode::CONFLICT, "already_linked", "This sign-in is already linked to your account."));
     }
@@ -915,7 +915,7 @@ async fn confirm_start(State(state): State<AppState>, AuthUser(me): AuthUser, cu
     (status = 404, description = "Not linked", body = super::schemas::ErrorBody)
 ))]
 async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(no_such_provider)?;
     if db::oidc::sub_for(&state.db, p.id, me.id).await?.is_none() {
         return Err(ApiError::not_found("This sign-in is not linked to your account."));
     }
@@ -1262,12 +1262,16 @@ fn changes(was: (&Provider, &[Rule]), is: (&Provider, &[Rule]), secret: Option<&
     .collect()
 }
 
-async fn save_secret(state: &AppState, id: i64, secret: &Option<String>) -> ApiResult<()> {
+async fn save_secret(state: &AppState, conn: &mut sqlx::SqliteConnection, id: i64, secret: &Option<String>) -> sqlx::Result<()> {
     match secret.as_deref() {
         None => Ok(()),
-        Some("") => Ok(db::oidc::set_secret(&state.db, id, "").await?),
-        Some(s) => Ok(db::oidc::set_secret(&state.db, id, &state.vault.seal(&secret_aad(id), s.as_bytes())).await?),
+        Some("") => db::oidc::set_secret(conn, id, "").await,
+        Some(s) => db::oidc::set_secret(conn, id, &state.vault.seal(&secret_aad(id), s.as_bytes())).await,
     }
+}
+
+fn no_such_provider() -> ApiError {
+    ApiError::not_found("No such sign-in provider.")
 }
 
 #[utoipa::path(get, path = "/api/site/oidc", tag = "Site Settings", security(("bearer" = [])), responses(
@@ -1286,14 +1290,19 @@ async fn admin_list(State(state): State<AppState>, AuthUser(me): AuthUser, heade
 ))]
 async fn admin_create(State(state): State<AppState>, AuthUser(me): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
+    // 提供者、它的密鑰、它的規則和那一行：一起成立，或都沒有。規則能指向哪些角色和群組，也在裡面問：同一刻被刪掉的指不到。
+    // The provider, its secret, its rules and the line: all of it, or none. Which roles and groups a rule may point at is asked inside as well: one deleted in
+    // the same moment can't be pointed at.
+    let mut change = state.gateway.event_log().change().await?;
     let known = group_names(&state).await?;
     let form = parse_form(&body_object(&body), None, &known)?;
-    let id = db::oidc::create(&state.db, &form.row()).await.map_err(slug_taken)?;
-    save_secret(&state, id, &form.secret).await?;
+    let id = db::oidc::create(change.conn(), &form.row()).await.map_err(slug_taken)?;
+    save_secret(&state, change.conn(), id, &form.secret).await?;
     if let Some(rules) = &form.rules {
-        db::oidc::set_rules(&state.db, id, rules).await?;
+        db::oidc::set_rules(change.conn(), id, rules).await?;
     }
-    state.gateway.event("sso_provider", None, None, None, format!("{} added the sign-in provider {} ({})", me.username, quoted(&form.name), origin_only(&form.issuer))).await;
+    change.tell("sso_provider", None, &format!("{} added the sign-in provider {} ({})", me.username, quoted(&form.name), origin_only(&form.issuer))).await?;
+    change.commit().await?;
     let mut v = admin_json(&state, &headers).await?;
     v.put("created_id", json!(id));
     Ok(Json(v))
@@ -1308,37 +1317,43 @@ async fn admin_create(State(state): State<AppState>, AuthUser(me): AuthUser, hea
 ))]
 async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
-    let old = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
-    let known = group_names(&state).await?;
+    db::oidc::by_id(&state.db, id).await?.ok_or_else(no_such_provider)?;
     let body = body_object(&body);
+    // 從這裡起是一個寫入，別人的要等它：改之前和改之後都在裡面讀，所以那一行說的是這次存檔真的改了什麼，沒送來的欄位照的是這一刻的值；規則能指向誰、
+    // 關掉之後誰進不來，問的也是這一刻（兩個人同時各關一個，後面那個看得到前面那個關了）。
+    // One write from here on, and everybody else's waits for it: before and after are both read inside, so the line tells what this save really changed and a field
+    // that was not sent keeps the value of this moment; what a rule may point at, and who is left without a way in, are asked of this moment too (of two who each
+    // switch one off at once, the second sees what the first did).
+    let mut change = state.gateway.event_log().change().await?;
+    let old = db::oidc::by_id_on(change.conn(), id).await?.ok_or_else(no_such_provider)?;
+    let (known, targets) = (group_names(&state).await?, targets_in_words(&state).await?);
     let form = parse_form(&body, Some(&old), &known)?;
     // 關掉提供者：只靠它登入的人會進不來。可以（例如提供者出事時），但要明說 `confirm_lock_out: true`。
     // Switching a provider off locks out people who sign in only through it. Allowed (say the provider is
     // compromised), but only with an explicit `confirm_lock_out: true`.
-    let mut stranded = Vec::new();
-    if old.enabled && !form.enabled {
-        stranded = crate::ways_in::stranded_by_provider(&state, id).await?;
-        if !stranded.is_empty() && body.get("confirm_lock_out") != Some(&Value::Bool(true)) {
-            return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on, or until they get a reset link or a temporary password.", old.name, people(&stranded))));
-        }
+    let stranded = if old.enabled && !form.enabled { crate::ways_in::stranded_by_provider(&state, id).await? } else { Vec::new() };
+    if !stranded.is_empty() && body.get("confirm_lock_out") != Some(&Value::Bool(true)) {
+        return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on, or until they get a reset link or a temporary password.", old.name, people(&stranded))));
     }
-    let (old_rules, targets) = (db::oidc::rules(&state.db, id).await?, targets_in_words(&state).await?);
+    let old_rules = db::oidc::rules_on(change.conn(), id).await?;
     let secret = match form.secret.as_deref() {
         Some("") if !old.client_secret.is_empty() => Some("client secret removed"),
         Some(new) if !new.is_empty() && open_secret(&state, &old).as_deref() != Some(new) => Some("a new client secret"),
         _ => None,
     };
-    db::oidc::update(&state.db, id, &form.row()).await.map_err(slug_taken)?;
-    save_secret(&state, id, &form.secret).await?;
+    db::oidc::update(change.conn(), id, &form.row()).await.map_err(slug_taken)?;
+    save_secret(&state, change.conn(), id, &form.secret).await?;
     if let Some(rules) = &form.rules {
-        db::oidc::set_rules(&state.db, id, rules).await?;
+        db::oidc::set_rules(change.conn(), id, rules).await?;
     }
-    let new = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
-    let changed = changes((&old, &old_rules), (&new, form.rules.as_deref().unwrap_or(&old_rules)), secret, &targets);
+    let new = db::oidc::by_id_on(change.conn(), id).await?.ok_or_else(no_such_provider)?;
+    let new_rules = db::oidc::rules_on(change.conn(), id).await?;
+    let changed = changes((&old, &old_rules), (&new, &new_rules), secret, &targets);
     if let Some((did, what)) = switched((old.enabled != new.enabled).then_some(new.enabled), &changed) {
         let left = if stranded.is_empty() { String::new() } else { format!("; left without a way to sign in: {}", crate::util::listed(&stranded, NAMES_SHOWN)) };
-        state.gateway.event("sso_provider", None, None, None, format!("{} {did} the sign-in provider {}{what}{left}", me.username, quoted(&new.name))).await;
+        change.tell("sso_provider", None, &format!("{} {did} the sign-in provider {}{what}{left}", me.username, quoted(&new.name))).await?;
     }
+    change.commit().await?;
     Ok(Json(admin_json(&state, &headers).await?))
 }
 
@@ -1363,7 +1378,9 @@ fn what_went(d: &db::oidc::Deleted) -> String {
 ))]
 async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
-    let old = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    db::oidc::by_id(&state.db, id).await?.ok_or_else(no_such_provider)?;
+    let mut change = state.gateway.event_log().change().await?;
+    let old = db::oidc::by_id_on(change.conn(), id).await?.ok_or_else(no_such_provider)?;
     // 刪掉提供者會一起刪掉連結：只靠它登入的人得先有別的方式，或先停用他們的帳號。重設連結和臨時密碼在它關掉之後才給得了
     // （開著的時候密碼歸它管）。
     // Deleting a provider deletes its links: people who sign in only through it need another way first, or their accounts
@@ -1372,9 +1389,9 @@ async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if !stranded.is_empty() {
         return Err(would_lock_out(&stranded, format!("Deleting {} would leave {} with no way to sign in. Give them another way first (while it is turned off: a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
     }
-    if let Some(with_it) = db::oidc::delete(&state.db, id).await? {
-        state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {}{}", me.username, quoted(&old.name), what_went(&with_it))).await;
-    }
+    let with_it = db::oidc::delete_on(change.conn(), id).await?.ok_or_else(no_such_provider)?;
+    change.tell("sso_provider", None, &format!("{} removed the sign-in provider {}{}", me.username, quoted(&old.name), what_went(&with_it))).await?;
+    change.commit().await?;
     Ok(Json(admin_json(&state, &headers).await?))
 }
 
@@ -1419,7 +1436,7 @@ async fn admin_discover(State(state): State<AppState>, AuthUser(me): AuthUser, A
 ))]
 async fn admin_test(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Response> {
     admin_only(&me)?;
-    let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(no_such_provider)?;
     Ok(intent_response(&state, &headers, &p, Purpose::Test { user_id: me.id }))
 }
 
@@ -1441,13 +1458,17 @@ pub async fn buttons(state: &AppState) -> Vec<Value> {
 ))]
 async fn scim_token_create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
-    let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    db::oidc::by_id(&state.db, id).await?.ok_or_else(no_such_provider)?;
     super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
     let token = format!("tps_{}", proto::random_token(30));
     let prefix: String = token.chars().take(10).collect();
-    db::oidc::set_scim_token(&state.db, p.id, &flow::hash(&token), &prefix).await?;
-    let replaced = if p.scim_token.is_empty() { "" } else { " (the earlier one stopped working)" };
-    state.gateway.event("scim_token", None, None, None, format!("{} made a SCIM token for {}{replaced}", me.username, quoted(&p.name))).await;
+    // 有沒有換掉舊的那一把，由寫入自己回答；提供者叫什麼也是那一刻的。/ Whether an earlier one was replaced is what the write itself answers, and what the provider is called is of that moment too.
+    let mut change = state.gateway.event_log().change().await?;
+    let p = db::oidc::by_id_on(change.conn(), id).await?.ok_or_else(no_such_provider)?;
+    let replaced = db::oidc::set_scim_token(change.conn(), p.id, &flow::hash(&token), &prefix).await?.ok_or_else(no_such_provider)?;
+    let replaced = if replaced { " (the earlier one stopped working)" } else { "" };
+    change.tell("scim_token", None, &format!("{} made a SCIM token for {}{replaced}", me.username, quoted(&p.name))).await?;
+    change.commit().await?;
     Ok(Json(json!({ "token": token, "prefix": prefix, "base_url": format!("{}/api/scim/v2", base(&state, &headers)) })))
 }
 
@@ -1458,11 +1479,13 @@ async fn scim_token_create(State(state): State<AppState>, AuthUser(me): AuthUser
 ))]
 async fn scim_token_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
-    let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
-    if !p.scim_token.is_empty() {
-        db::oidc::set_scim_token(&state.db, p.id, "", "").await?;
-        state.gateway.event("scim_token", None, None, None, format!("{} removed the SCIM token of {}", me.username, quoted(&p.name))).await;
+    db::oidc::by_id(&state.db, id).await?.ok_or_else(no_such_provider)?;
+    let mut change = state.gateway.event_log().change().await?;
+    let p = db::oidc::by_id_on(change.conn(), id).await?.ok_or_else(no_such_provider)?;
+    if db::oidc::set_scim_token(change.conn(), p.id, "", "").await?.ok_or_else(no_such_provider)? {
+        change.tell("scim_token", None, &format!("{} removed the SCIM token of {}", me.username, quoted(&p.name))).await?;
     }
+    change.commit().await?;
     Ok(Json(admin_json(&state, &headers).await?))
 }
 

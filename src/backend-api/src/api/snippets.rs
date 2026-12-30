@@ -24,6 +24,7 @@ use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, snippets::{Fields, Snippet}, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
+use crate::gateway::event_log::LoggedChange;
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
 use crate::util::{db_to_iso_utc_z, from_to, opt_db_to_iso_utc_z, quoted};
@@ -217,13 +218,14 @@ fn not_found() -> ApiError {
     ApiError::not_found("Snippet not found")
 }
 
-/// 全站的指令出現在每個人的終端機裡，所以它的變動在稽核日誌有一行。自己的、一條通道的不在這裡說。
-/// A site-wide command shows up in everybody's terminal, so a change to it has a line in the audit log. One's own, and a
+/// 全站的指令出現在每個人的終端機裡，所以它的變動在稽核日誌有一行，寫在改它的那個寫入裡。自己的、一條通道的不在這裡說。
+/// A site-wide command shows up in everybody's terminal, so a change to it has a line in the audit log, in the write that changes it. One's own, and a
 /// tunnel's, are not told here.
-async fn note(state: &AppState, s: &Snippet, said: String) {
-    if s.scope == Scope::Site.as_str() {
-        state.gateway.event("snippet", None, None, None, said).await;
+async fn note(change: &mut LoggedChange, s: &Snippet, said: String) -> sqlx::Result<()> {
+    if s.scope != Scope::Site.as_str() {
+        return Ok(());
     }
+    change.tell("snippet", None, &said).await
 }
 
 /// 改了哪幾樣；都沒有變 = `None`。指令、說明和變數只說改過，不寫內容：裡面可能有密碼。
@@ -324,11 +326,14 @@ async fn create(State(state): State<AppState>, Doer(me, by): Doer, AppJson(body)
         }
     };
     let p = parse_fields(&body, None)?;
-    if db::snippets::count(&state.db, scope.as_str(), user_id.or(tunnel_id)).await? >= MAX_PER_SCOPE {
+    // 數的和加的是一個寫入：同一刻的兩個不會一起超過上限。/ Counting and adding are one write: two in the same moment never pass the limit together.
+    let mut change = state.gateway.event_log().change().await?;
+    if db::snippets::count(change.conn(), scope.as_str(), user_id.or(tunnel_id)).await? >= MAX_PER_SCOPE {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": format!("There can be at most {MAX_PER_SCOPE} snippets here."), "code": "limit" })));
     }
-    let row = db::snippets::create(&state.db, scope.as_str(), user_id, tunnel_id, &p.fields(), me.id).await?;
-    note(&state, &row, format!("{by} added the site-wide command {}", quoted(&row.name))).await;
+    let row = db::snippets::create(change.conn(), scope.as_str(), user_id, tunnel_id, &p.fields(), me.id).await?;
+    note(&mut change, &row, format!("{by} added the site-wide command {}", quoted(&row.name))).await?;
+    change.commit().await?;
     Ok((StatusCode::CREATED, Json(snippet_json(&row, true))))
 }
 
@@ -351,27 +356,36 @@ async fn editable(state: &AppState, me: &User, id: i64) -> ApiResult<Snippet> {
 /// 修改片段（只帶要改的欄位；範圍不能改）。/ Change a snippet (send only what changes; the scope can't change).
 #[utoipa::path(patch, path = "/api/snippets/{id}", tag = "Toolbox", security(("bearer" = [])), params(("id" = i64, Path, description = "Snippet id")), request_body = super::schemas::SnippetInput, responses((status = 200, body = super::schemas::Snippet), (status = 400, body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let was = editable(&state, &me, id).await?;
+    let seen = editable(&state, &me, id).await?;
     if let Some(s) = body.get("scope").and_then(Value::as_str) {
-        if s != was.scope {
+        if s != seen.scope {
             return Err(ApiError::field("scope", "A snippet can't move to another scope; add a copy there instead."));
         }
     }
+    // 改之前的樣子在寫入裡讀：沒送來的欄位照的是這一刻的值，那一行說的是這次存檔真的改了什麼。
+    // What it was is read inside the write: a field that was not sent keeps the value it has at this moment, and the line tells what this save really changed.
+    let mut change = state.gateway.event_log().change().await?;
+    let was = db::snippets::get_on(change.conn(), id).await?.ok_or_else(not_found)?;
     let p = parse_fields(&body, Some(&was))?;
-    let row = db::snippets::update(&state.db, id, &p.fields()).await?.ok_or_else(not_found)?;
+    let row = db::snippets::update(change.conn(), id, &p.fields()).await?.ok_or_else(not_found)?;
     if let Some(changed) = changes(&was, &row) {
-        note(&state, &row, format!("{by} changed the site-wide command {}: {changed}", quoted(&row.name))).await;
+        note(&mut change, &row, format!("{by} changed the site-wide command {}: {changed}", quoted(&row.name))).await?;
     }
+    change.commit().await?;
     Ok(Json(snippet_json(&row, true)))
 }
 
 /// 刪除片段。/ Delete a snippet.
 #[utoipa::path(delete, path = "/api/snippets/{id}", tag = "Toolbox", security(("bearer" = [])), params(("id" = i64, Path, description = "Snippet id")), responses((status = 204), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    let row = editable(&state, &me, id).await?;
-    if db::snippets::delete(&state.db, id).await? {
-        note(&state, &row, format!("{by} deleted the site-wide command {}", quoted(&row.name))).await;
+    editable(&state, &me, id).await?;
+    let mut change = state.gateway.event_log().change().await?;
+    // 它這一刻叫什麼；已經不在了 = 別人刪的，那一行是那個人的。/ What it is called at this moment; gone already = somebody else deleted it, and the line is theirs.
+    if let Some(row) = db::snippets::get_on(change.conn(), id).await? {
+        db::snippets::delete(change.conn(), id).await?;
+        note(&mut change, &row, format!("{by} deleted the site-wide command {}", quoted(&row.name))).await?;
     }
+    change.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
