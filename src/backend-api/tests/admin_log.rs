@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use common::log::{code_now, proof, said, set_up_totp, steps, tunnel, user_id};
+use common::log::{code_now, different, everything, proof, said, set_up_totp, steps, tunnel, user_id};
 use common::{line, lines_of, wait, TestApp};
 use telepy_server::auth::sessions;
 use telepy_server::client_ip::ClientMeta;
@@ -268,6 +268,123 @@ async fn one_thing_deleted_twice_at_once_is_told_once() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// 整個網站的東西，每一條改它的路由都先有一樣可以改的。/ What belongs to the whole site, with one thing there already for each route that changes it.
+struct Site {
+    bob: i64,
+    role: String,
+    provider: String,
+    command: String,
+    /// 一個現在的警告，確認它要送的內容。/ A warning there is now, and what acknowledging it sends.
+    known: Value,
+}
+
+/// 一個健康頁上一定有警告的伺服器（SECRET_KEY 沒設），不管跑測試的環境設了什麼；guacd / kasm 指到關著的埠，免得等 DNS。
+/// A server whose health page has a warning for sure (no SECRET_KEY), whatever the environment of the test run sets; guacd / kasm point at closed ports so
+/// nothing waits on DNS.
+async fn with_a_warning() -> TestApp {
+    common::spawn_with(|c| {
+        c.secret_key_is_default = true;
+        c.guacd_addr = "127.0.0.1:1".into();
+        c.kasm_api = "http://127.0.0.1:1".into();
+    })
+    .await
+}
+
+async fn site(app: &TestApp, nat: &str) -> Site {
+    let made = async |path: &str, body: Value| said(app, nat, Method::POST, path, body).await.0.json;
+    let role = format!("/api/access/groups/{}", made("/api/access/groups", json!({"name": "Ops"})).await["created_id"]);
+    let provider = format!("/api/site/oidc/{}", made("/api/site/oidc", json!({"name": "Corp", "issuer": "https://idp.example", "client_id": "telepy"})).await["created_id"]);
+    let command = format!("/api/snippets/{}", made("/api/snippets", json!({"scope": "site", "name": "Disk", "command": "df -h"})).await["id"]);
+    let health = app.get("/api/site/health", Some(nat)).await.json;
+    let warning = health["checks"].as_array().unwrap().iter().find(|c| c["id"] == "secret_key").unwrap();
+    let known = json!({"check_id": "secret_key", "fingerprint": warning["fingerprint"], "note": "a test box"});
+    Site { bob: user_id(app, "bob").await, role, provider, command, known }
+}
+
+/// 那一行寫不進去，改動也就沒有發生：不會角色改了、提供者換了，日誌卻沒有。看的是整個資料庫。通道的那些在 `tests/tunnel_log.rs`。
+/// When the line can't be written the change doesn't happen either: never a role changed or a provider replaced without its line. What is looked at is the
+/// whole database. A tunnel's: `tests/tunnel_log.rs`.
+#[tokio::test]
+async fn a_change_whose_line_cannot_be_written_is_not_made() {
+    let app = with_a_warning().await;
+    let (nat, _) = app.admin_and_user("nat", "bob").await;
+    let Site { bob, role, provider, command, known } = site(&app, &nat).await;
+    said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
+    let other = said(&app, &nat, Method::POST, "/api/site/health/ack", json!({"check_id": known["check_id"], "fingerprint": known["fingerprint"], "note": "looked at"})).await.0;
+    assert!(other.status.is_success());
+    sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&app.state.db.write).await.unwrap();
+    let mut wrong = Vec::new();
+    for (method, path, body) in [
+        (Method::POST, "/api/access/groups".to_string(), json!({"name": "Dev", "members": [bob]})),
+        (Method::PATCH, role.clone(), json!({"name": "Ops 2", "description": "on call", "members": [bob]})),
+        (Method::POST, format!("{role}/members"), json!({"add": [bob]})),
+        (Method::PUT, "/api/access/grants".to_string(), json!({"subject": "user", "id": bob, "feature": "files", "value": "deny"})),
+        (Method::DELETE, role, json!({})),
+        (Method::POST, "/api/site/oidc".to_string(), json!({"name": "Other", "issuer": "https://other.example", "client_id": "telepy", "client_secret": "s3cret"})),
+        (Method::PATCH, provider.clone(), json!({"name": "Corp SSO", "client_secret": "s3cret", "group_rules": [{"idp_group": "admins", "target": "admin"}]})),
+        (Method::POST, format!("{provider}/scim-token"), json!({})),
+        (Method::DELETE, format!("{provider}/scim-token"), json!({})),
+        (Method::PUT, "/api/notifications/defaults".to_string(), json!({"defaults": [{"event": "tunnel.ip_changed", "channel": "toast", "value": "off"}], "locks": [{"event": "tunnel.host_key_changed", "locked": true}]})),
+        (Method::POST, "/api/snippets".to_string(), json!({"scope": "site", "name": "Restart", "command": "reboot"})),
+        (Method::PATCH, command.clone(), json!({"name": "Disks"})),
+        (Method::DELETE, command, json!({})),
+        (Method::POST, "/api/site/health/ack".to_string(), known),
+        (Method::DELETE, "/api/site/health/ack/secret_key".to_string(), json!({})),
+        (Method::DELETE, provider, json!({})),
+    ] {
+        let before = everything(&app).await;
+        let r = app.request(method.clone(), &path, Some(&nat), Some(body)).await;
+        let changed = different(&before, &everything(&app).await);
+        if !r.status.is_server_error() || !changed.is_empty() {
+            wrong.push(format!("{method} {path}: {} {}, changed: {changed:#?}", r.status, r.text));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 兩位管理員同一刻存一樣的改動：先寫的那個改了，後寫的那個什麼都沒改到，所以只有一行。比的是輪到它寫的那一刻，不是它開始看的時候。
+/// Two administrators save the same change in the same moment: the first to write changes it, the second changes nothing, so there is one line. What is
+/// compared is how it was when its turn to write came, not when it began to look.
+#[tokio::test]
+async fn the_same_change_twice_at_once_is_told_once() {
+    let app = with_a_warning().await;
+    let (nat, ann) = app.admin_and_user("nat", "ann").await;
+    db::users::set_superuser(&app.state.db, user_id(&app, "ann").await, true).await.unwrap();
+    app.login("bob", "pw").await;
+    let Site { bob, role, provider, command, known } = site(&app, &nat).await;
+    said(&app, &nat, Method::POST, &format!("{provider}/scim-token"), json!({})).await;
+    let mut wrong = Vec::new();
+    for (method, path, body, kind, want) in [
+        (Method::PATCH, role.clone(), json!({"name": "Ops 2", "members": [bob]}), "user_group", "changed the role \"Ops\": renamed it to \"Ops 2\"; added bob"),
+        (Method::POST, format!("{role}/members"), json!({"remove": [bob]}), "user_group", "changed the role \"Ops 2\": removed bob"),
+        (Method::PUT, "/api/access/grants".to_string(), json!({"subject": "user", "id": bob, "feature": "files", "value": "deny"}), "feature_grant", "denied File manager for bob"),
+        (Method::PATCH, provider.clone(), json!({"name": "Corp SSO", "group_rules": [{"idp_group": "admins", "target": "admin"}]}), "sso_provider",
+            "changed the sign-in provider \"Corp SSO\": name \"Corp\" → \"Corp SSO\"; group rules: added \"admins\" → administrator"),
+        (Method::DELETE, format!("{provider}/scim-token"), json!({}), "scim_token", "removed the SCIM token of \"Corp SSO\""),
+        (Method::PUT, "/api/notifications/defaults".to_string(), json!({"defaults": [{"event": "tunnel.ip_changed", "channel": "toast", "value": "off"}]}), "notify_default",
+            "changed site notification defaults: tunnel.ip_changed toast off"),
+        (Method::PATCH, command, json!({"name": "Disks"}), "snippet", "changed the site-wide command \"Disks\": name \"Disk\" → \"Disks\""),
+    ] {
+        // 兩個請求都看完了現在的樣子，才輪得到寫。/ Both requests have looked at how it is before either gets to write.
+        let writer = app.state.db.write.acquire().await.unwrap();
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(writer);
+        };
+        let send = |token| app.request(method.clone(), &path, Some(token), Some(body.clone()));
+        let (((by_nat, by_ann), ()), lines) = lines_of(&app, async { tokio::join!(async { tokio::join!(send(&nat), send(&ann)) }, release) }).await;
+        let fine = by_nat.status.is_success() && by_ann.status.is_success();
+        if !fine || !matches!(&lines[..], [(k, said)] if k == kind && [format!("nat {want}"), format!("ann {want}")].contains(said)) {
+            wrong.push(format!("{method} {path}: {} {}, {lines:#?}", by_nat.status, by_ann.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // 同一個人對同一個警告說兩次同樣的話：一行。/ The same person saying the same about the same warning twice: one line.
+    let (_, first) = said(&app, &nat, Method::POST, "/api/site/health/ack", known.clone()).await;
+    let (_, again) = said(&app, &nat, Method::POST, "/api/site/health/ack", known).await;
+    assert_eq!((first.len(), again), (1, vec![]));
 }
 
 /// 兩步驟驗證：自己開的、關的，和管理員重設的。/ Two-step sign-in: what its owner turns on and off, and an administrator's reset.

@@ -1,0 +1,13 @@
+# Windows 的執行檔把 C 執行期一起連進去。不這樣做的話，telepy.exe 與 telepy-carrier.exe 要 VCRUNTIME140.dll 才跑得起來，而剛裝好的
+# Windows 沒有它（Windows 11 與 Server 2025 都實際跑過：什麼都不印就結束）。裝了 Visual Studio 的電腦上看不出來，GitHub 的 Windows
+# runner 都是那種電腦。守著它的是 .github/workflows 裡編完之後的那一步，與 Windows lab 的 `clean` job。
+#
+# Windows executables carry the C runtime inside. Otherwise telepy.exe and telepy-carrier.exe need VCRUNTIME140.dll to start, which a
+# freshly installed Windows does not have (run for real on Windows 11 and Server 2025: they end without a word). It does not show on a
+# computer with Visual Studio, and every GitHub Windows runner is one. What watches over it: the step after the build in
+# .github/workflows, and the Windows lab's `clean` job.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

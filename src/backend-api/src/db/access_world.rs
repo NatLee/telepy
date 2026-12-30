@@ -890,7 +890,7 @@ mod tests {
             // 角色管的是功能，跟通道無關。/ Roles are about features, not tunnels.
             ("db/features.rs", "role_delta"),
             ("db/features.rs", "join_role"),
-            ("db/features.rs", "delete_role"),
+            ("db/features.rs", "delete_role_on"),
             // 通道 token 的身分，不是人。/ Tunnel tokens' identities, not people.
             ("db/machines.rs", "retire"),
             ("db/machines.rs", "cleanup"),

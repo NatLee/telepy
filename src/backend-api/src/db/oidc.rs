@@ -1,6 +1,8 @@
 //! OIDC 身分提供者與帳號連結（`telepy_oidc_provider`、`social_account` 裡 provider = `oidc:<id>` 的列）。
 //! OIDC providers and account links (`telepy_oidc_provider`, `social_account` rows with provider `oidc:<id>`).
 
+use sqlx::SqliteConnection;
+
 use super::Db;
 use crate::util::now_db;
 
@@ -88,11 +90,16 @@ pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<Provider>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&db.read).await
 }
 
+/// [`by_id`]，在改它的那個寫入裡：讀到的到提交為止都不會變。/ [`by_id`] inside the write that changes it: what is read holds until the commit.
+pub async fn by_id_on(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Provider>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(conn).await
+}
+
 pub async fn by_slug(db: &Db, slug: &str) -> sqlx::Result<Option<Provider>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE slug = ?")).bind(slug).fetch_optional(&db.read).await
 }
 
-pub async fn create(db: &Db, p: &NewProvider<'_>) -> sqlx::Result<i64> {
+pub async fn create(conn: &mut SqliteConnection, p: &NewProvider<'_>) -> sqlx::Result<i64> {
     let now = now_db();
     Ok(sqlx::query(&format!("INSERT INTO {T} (slug, name, issuer, client_id, scopes, username_from, allowed_domains, create_users, link_by_email, enabled, created_at, updated_at, groups_claim, required_groups, end_session, scim_groups_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
         .bind(p.slug)
@@ -111,13 +118,13 @@ pub async fn create(db: &Db, p: &NewProvider<'_>) -> sqlx::Result<i64> {
         .bind(p.required_groups)
         .bind(p.end_session)
         .bind(p.scim_groups_as)
-        .execute(&db.write)
+        .execute(conn)
         .await?
         .last_insert_rowid())
 }
 
 /// 整列換掉（secret 另外存）。/ Replace the row (the secret is stored separately).
-pub async fn update(db: &Db, id: i64, p: &NewProvider<'_>) -> sqlx::Result<()> {
+pub async fn update(conn: &mut SqliteConnection, id: i64, p: &NewProvider<'_>) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {T} SET slug = ?, name = ?, issuer = ?, client_id = ?, scopes = ?, username_from = ?, allowed_domains = ?, create_users = ?, link_by_email = ?, enabled = ?, updated_at = ?, groups_claim = ?, required_groups = ?, end_session = ?, scim_groups_as = ? WHERE id = ?"))
         .bind(p.slug)
         .bind(p.name)
@@ -135,13 +142,13 @@ pub async fn update(db: &Db, id: i64, p: &NewProvider<'_>) -> sqlx::Result<()> {
         .bind(p.end_session)
         .bind(p.scim_groups_as)
         .bind(id)
-        .execute(&db.write)
+        .execute(conn)
         .await?;
     Ok(())
 }
 
-pub async fn set_secret(db: &Db, id: i64, sealed: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET client_secret = ?, updated_at = ? WHERE id = ?")).bind(sealed).bind(now_db()).bind(id).execute(&db.write).await?;
+pub async fn set_secret(conn: &mut SqliteConnection, id: i64, sealed: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET client_secret = ?, updated_at = ? WHERE id = ?")).bind(sealed).bind(now_db()).bind(id).execute(conn).await?;
     Ok(())
 }
 
@@ -159,15 +166,24 @@ pub struct Deleted {
 /// Deletes a provider with its links, group rules and the records of what it gave and whom it manages (the accounts, memberships
 /// and admin rights themselves stay, as ordinary ones). No such provider = None.
 pub async fn delete(db: &Db, id: i64) -> sqlx::Result<Option<Deleted>> {
-    let count = |n: i64| usize::try_from(n).unwrap_or_default();
     let mut tx = db.begin_write().await?;
-    let links = sqlx::query("DELETE FROM social_account WHERE provider = ?").bind(link_key(id)).execute(&mut *tx).await?.rows_affected();
-    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_scim_user WHERE provider_id = ? AND deleted = 0").bind(id).fetch_one(&mut *tx).await?;
+    let gone = delete_on(&mut tx, id).await?;
+    if gone.is_some() {
+        tx.commit().await?;
+    }
+    Ok(gone)
+}
+
+/// [`delete`] 在呼叫端的寫入裡；沒有這個提供者的話，呼叫的人不要提交。/ [`delete`] inside the caller's write; with no such provider the caller does not commit.
+pub async fn delete_on(c: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Deleted>> {
+    let count = |n: i64| usize::try_from(n).unwrap_or_default();
+    let links = sqlx::query("DELETE FROM social_account WHERE provider = ?").bind(link_key(id)).execute(&mut *c).await?.rows_affected();
+    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_scim_user WHERE provider_id = ? AND deleted = 0").bind(id).fetch_one(&mut *c).await?;
     let (roles, groups): (i64, i64) = sqlx::query_as(
         "SELECT COALESCE(SUM(g.purpose = 'role'), 0), COALESCE(SUM(g.purpose = 'group'), 0) FROM telepy_scim_group s JOIN telepy_user_group g ON g.id = s.group_id WHERE s.provider_id = ?",
     )
     .bind(id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *c)
     .await?;
     let its_own = [
         format!("DELETE FROM {RULE} WHERE provider_id = ?"),
@@ -177,12 +193,11 @@ pub async fn delete(db: &Db, id: i64) -> sqlx::Result<Option<Deleted>> {
         "DELETE FROM telepy_scim_group WHERE provider_id = ?".to_string(),
     ];
     for rows in &its_own {
-        sqlx::query(rows).bind(id).execute(&mut *tx).await?;
+        sqlx::query(rows).bind(id).execute(&mut *c).await?;
     }
-    if sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&mut *tx).await?.rows_affected() == 0 {
+    if sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&mut *c).await?.rows_affected() == 0 {
         return Ok(None);
     }
-    tx.commit().await?;
     Ok(Some(Deleted { links: usize::try_from(links).unwrap_or(usize::MAX), accounts: count(accounts), roles: count(roles), groups: count(groups) }))
 }
 
@@ -256,20 +271,24 @@ pub async fn rules(db: &Db, provider_id: i64) -> sqlx::Result<Vec<Rule>> {
     Ok(rows.iter().filter_map(RuleRow::rule).collect())
 }
 
-/// 換掉一個提供者的整組規則。/ Replace a provider's rules.
-pub async fn set_rules(db: &Db, provider_id: i64, rules: &[Rule]) -> sqlx::Result<()> {
-    let mut tx = db.begin_write().await?;
-    sqlx::query(&format!("DELETE FROM {RULE} WHERE provider_id = ?")).bind(provider_id).execute(&mut *tx).await?;
+/// [`rules`]，在改它們的那個寫入裡。/ [`rules`] inside the write that changes them.
+pub async fn rules_on(conn: &mut SqliteConnection, provider_id: i64) -> sqlx::Result<Vec<Rule>> {
+    let rows: Vec<RuleRow> = sqlx::query_as(&format!("SELECT provider_id, idp_group, target, group_id FROM {RULE} WHERE provider_id = ? ORDER BY id")).bind(provider_id).fetch_all(conn).await?;
+    Ok(rows.iter().filter_map(RuleRow::rule).collect())
+}
+
+/// 換掉一個提供者的整組規則，在呼叫的人的寫入裡。/ Replaces a provider's rules, inside the caller's write.
+pub async fn set_rules(conn: &mut SqliteConnection, provider_id: i64, rules: &[Rule]) -> sqlx::Result<()> {
+    sqlx::query(&format!("DELETE FROM {RULE} WHERE provider_id = ?")).bind(provider_id).execute(&mut *conn).await?;
     for r in rules {
         sqlx::query(&format!("INSERT INTO {RULE} (provider_id, idp_group, target, group_id) VALUES (?, ?, ?, ?)"))
             .bind(provider_id)
             .bind(&r.idp_group)
             .bind(r.target.kind())
             .bind(r.target.group_id())
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -283,7 +302,7 @@ pub async fn record(db: &Db, provider_id: i64, user_id: i64, target: Target) -> 
     record_on(&mut *db.write.acquire().await?, provider_id, user_id, target).await
 }
 
-async fn record_on(c: &mut sqlx::SqliteConnection, provider_id: i64, user_id: i64, target: Target) -> sqlx::Result<()> {
+async fn record_on(c: &mut SqliteConnection, provider_id: i64, user_id: i64, target: Target) -> sqlx::Result<()> {
     sqlx::query(&format!("INSERT OR IGNORE INTO {GRANT} (provider_id, user_id, target, group_id, created_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(provider_id)
         .bind(user_id)
@@ -340,10 +359,16 @@ pub async fn forget(db: &Db, provider_id: i64, user_id: i64, target: Target) -> 
 /// too. Returns how many rules went.
 pub async fn forget_group(db: &Db, group_id: i64) -> sqlx::Result<usize> {
     let mut tx = db.begin_write().await?;
-    let rules = sqlx::query(&format!("DELETE FROM {RULE} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&mut *tx).await?.rows_affected();
-    sqlx::query(&format!("DELETE FROM {GRANT} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_scim_group WHERE group_id = ?").bind(group_id).execute(&mut *tx).await?;
+    let rules = forget_group_on(&mut tx, group_id).await?;
     tx.commit().await?;
+    Ok(rules)
+}
+
+/// [`forget_group`]，在刪掉它的那個寫入裡。/ [`forget_group`] inside the write that deletes it.
+pub async fn forget_group_on(c: &mut SqliteConnection, group_id: i64) -> sqlx::Result<usize> {
+    let rules = sqlx::query(&format!("DELETE FROM {RULE} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&mut *c).await?.rows_affected();
+    sqlx::query(&format!("DELETE FROM {GRANT} WHERE target = 'group' AND group_id = ?")).bind(group_id).execute(&mut *c).await?;
+    sqlx::query("DELETE FROM telepy_scim_group WHERE group_id = ?").bind(group_id).execute(&mut *c).await?;
     Ok(usize::try_from(rules).unwrap_or(usize::MAX))
 }
 
@@ -399,17 +424,23 @@ pub async fn purge_sessions(db: &Db) -> sqlx::Result<u64> {
     .rows_affected())
 }
 
-/// 設定 / 拿掉 SCIM 權杖（存 SHA-256）。/ Set or clear the SCIM token (its SHA-256).
-pub async fn set_scim_token(db: &Db, id: i64, hash: &str, prefix: &str) -> sqlx::Result<()> {
+/// 設定 / 拿掉 SCIM 權杖（存 SHA-256），在呼叫的人的寫入裡。回原來有沒有一把；沒有這個提供者 = None，什麼都沒寫。拿掉一把本來就沒有的也什麼都不寫。
+/// Sets or clears the SCIM token (its SHA-256), inside the caller's write. Answers whether there was one before; None = no such provider, and nothing was
+/// written. Clearing one that isn't there writes nothing either.
+pub async fn set_scim_token(conn: &mut SqliteConnection, id: i64, hash: &str, prefix: &str) -> sqlx::Result<Option<bool>> {
+    let Some(was): Option<String> = sqlx::query_scalar(&format!("SELECT scim_token FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *conn).await? else { return Ok(None) };
+    if hash.is_empty() && was.is_empty() {
+        return Ok(Some(false));
+    }
     let created: Option<String> = (!hash.is_empty()).then(now_db);
     sqlx::query(&format!("UPDATE {T} SET scim_token = ?, scim_token_prefix = ?, scim_token_created = ?, scim_last_used = NULL WHERE id = ?"))
         .bind(hash)
         .bind(prefix)
         .bind(created)
         .bind(id)
-        .execute(&db.write)
+        .execute(conn)
         .await?;
-    Ok(())
+    Ok(Some(!was.is_empty()))
 }
 
 pub async fn by_scim_token(db: &Db, hash: &str) -> sqlx::Result<Option<Provider>> {

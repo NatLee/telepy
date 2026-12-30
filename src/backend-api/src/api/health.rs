@@ -163,9 +163,12 @@ async fn acknowledge(State(state): State<AppState>, AuthUser(me): AuthUser, head
         username: me.username.clone(),
         at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     };
-    db::health_acks::upsert(&state.db, &row).await?;
-    let msg = format!("{} acknowledged {} ({}): {note}", me.username, quoted(c.name), c.status.as_str());
-    state.gateway.event("health_ack", None, None, None, msg).await;
+    // 同一個人對同一個結果再確認一次同樣的話：什麼都沒改，也就沒有那一行。/ The same person acknowledging the same result with the same words once more changes nothing, so there is no line.
+    let mut change = state.gateway.event_log().change().await?;
+    if db::health_acks::upsert(change.conn(), &row).await? {
+        change.tell("health_ack", None, &format!("{} acknowledged {} ({}): {note}", me.username, quoted(c.name), c.status.as_str())).await?;
+    }
+    change.commit().await?;
     respond(&state, checks).await
 }
 
@@ -176,12 +179,15 @@ async fn acknowledge(State(state): State<AppState>, AuthUser(me): AuthUser, head
 ))]
 async fn remove_ack(State(state): State<AppState>, AuthUser(me): AuthUser, Path(check_id): Path<String>) -> ApiResult<impl IntoResponse> {
     admin_only(&me)?;
-    if !db::health_acks::delete(&state.db, &check_id).await? {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, json!({ "error": "That check has no acknowledgement.", "code": "not_found" })));
-    }
+    // 那一行要用的名稱先問好（檢查不在寫入裡跑）。/ The name the line needs is asked first (the checks don't run inside the write).
     let checks = run(&state).await;
     let name = checks.iter().find(|c| c.id == check_id).map(|c| c.name.to_string()).unwrap_or_else(|| check_id.clone());
-    state.gateway.event("health_ack", None, None, None, format!("{} removed the acknowledgement of {}", me.username, quoted(&name))).await;
+    let mut change = state.gateway.event_log().change().await?;
+    if !db::health_acks::delete_on(change.conn(), &check_id).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, json!({ "error": "That check has no acknowledgement.", "code": "not_found" })));
+    }
+    change.tell("health_ack", None, &format!("{} removed the acknowledgement of {}", me.username, quoted(&name))).await?;
+    change.commit().await?;
     respond(&state, checks).await
 }
 

@@ -145,6 +145,14 @@ jobs:
           }
           [ "${{ matrix.carrier_only }}" = "true" ] || pack src/cli telepy telepy-${{ matrix.target }}
           pack src/carrier telepy-carrier telepy-carrier-${{ matrix.target }}
+      # 剛裝好的 Windows 沒有 Visual C++ 的執行期：要它的執行檔在那裡一聲不響地結束（v3.1.0 以前都是）。讀匯入表確認沒有。
+      # A freshly installed Windows has no Visual C++ runtime: an executable that needs it ends there without a word (every one
+      # up to v3.1.0 did). The import tables are read to see that none does.
+      - name: Nothing a fresh Windows lacks
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -f scripts/windows-lab/imports.py ]; then python scripts/windows-lab/imports.py dist/*.exe; else echo "::warning::$TAG predates the check"; fi
       - name: QEMU
         if: matrix.qemu
         run: sudo apt-get update && sudo apt-get install -y qemu-user-static
