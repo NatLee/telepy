@@ -94,14 +94,6 @@ fn invalidate(state: &AppState) {
     state.mfa.pending.invalidate_all();
 }
 
-/// 設好任一個第二因素之後：清掉「重新設定第二因素」的待辦。/ After any factor exists: the re-enrolment is done.
-pub async fn factor_enrolled(state: &AppState, user_id: i64) -> sqlx::Result<()> {
-    if pending_for(state, user_id).await?.reenroll_factor && db::passwords::clear_pending(&state.db, user_id, false, true).await? {
-        invalidate(state);
-    }
-    Ok(())
-}
-
 /// 密碼不歸 Telepy 管的帳號：提供者用 SCIM 管理的，或經由單一登入進來、本來就沒有密碼的。給它一個密碼 = 多一個身分
 /// 提供者停用不了的入口。只算開著的提供者：關掉的誰都放不進來，再不給密碼，這個人就沒有路可以進來了。還沒換掉的臨時密碼
 /// 是 Telepy 給的，提供者又打開也一樣：忘了或過期了，要能再給一組。回傳 (kind, 提供者名稱)。
