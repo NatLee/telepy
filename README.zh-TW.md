@@ -52,7 +52,7 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/screenshots/zh-TW/terminal.png" alt="網頁終端機與檔案管理"><br><sub><b>終端機與檔案</b>：分頁、檔案側欄，以及每一段的延遲。</sub></td>
+    <td width="50%"><img src="./docs/screenshots/zh-TW/terminal.png" alt="網頁終端機與檔案管理"><br><sub><b>終端機與檔案</b>：分頁、檔案側欄，以及到裝置的延遲。</sub></td>
     <td width="50%"><img src="./docs/screenshots/zh-TW/network.png" alt="網路拓撲"><br><sub><b>網路拓撲</b>：裝置背後的區網，含廠牌與開著的連接埠。</sub></td>
   </tr>
   <tr>

@@ -52,7 +52,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/screenshots/en/terminal.png" alt="Web terminal with the file manager"><br><sub><b>Terminal and files</b>: tabs, the file panel, and the latency of each hop.</sub></td>
+    <td width="50%"><img src="./docs/screenshots/en/terminal.png" alt="Web terminal with the file manager"><br><sub><b>Terminal and files</b>: tabs, the file panel, and the latency to the device.</sub></td>
     <td width="50%"><img src="./docs/screenshots/en/network.png" alt="Network topology"><br><sub><b>Network</b>: the LAN behind a device, with vendors and open ports.</sub></td>
   </tr>
   <tr>
