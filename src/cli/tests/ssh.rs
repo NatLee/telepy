@@ -611,7 +611,46 @@ fn nothing_turns_while_a_question_is_open() {
     }
     let (code, output) = screen.end();
     let said = left(&output, 100);
-    assert!(code == 1 && said[0] == "→ telepy ssh box@pi" && !said.concat().contains("Connecting"), "{code} {said:?}");
+    // 問題以前什麼都沒留下；說了不用，就接著連線。/ Nothing is left above the question; after the no it goes on to connect.
+    let (asked, then) = said.split_at(said.iter().position(|line| line.contains("[Y/n]")).map_or(0, |at| at + 1));
+    assert!(code == 0 && asked.first().is_some_and(|line| line == "→ telepy ssh box@pi") && !asked.concat().contains("Connecting"), "{code} {said:?}");
+    assert_eq!(then, ["… Connecting to box as pi", "signed in"]);
+}
+
+/// 金鑰不在裝置那個帳號的檔案裡：說一聲，照樣讓 ssh 試，因為裝置也可能從別的地方認得它（一個指令、只有 root 讀得到的檔）。問要不要放上去；說過
+/// 不用就不再問這台，沒有終端機的也不問。`telepy keys check` 不連線，所以每次都問，說的也不是「照樣試」。
+/// The key isn't in that account's file on the device: it is said, and ssh gets its try all the same, since the device may know the key from
+/// elsewhere (a command, a file only root can read). Putting it there is offered; after a no this device isn't asked about again, and without a
+/// terminal nothing is asked. `telepy keys check` doesn't connect, so it asks each time, and not about trying anyway.
+#[test]
+fn a_key_that_is_not_on_the_device_is_tried_all_the_same() {
+    let mut well = with_device(1, 3, "pi");
+    let telepy = Telepy::new(move |path| match path {
+        "/api/reverse/server/1/ssh-check" => (200, json!({ "ready": false, "problems": ["not_on_device"], "gateway": "ok", "tunnel": { "online": true }, "device": { "state": "not_on_device", "place_accounts": [3], "key": { "id": 5, "name": "laptop", "fingerprint": FINGERPRINT } } })),
+        path => well(path),
+    });
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let warns = "isn't in pi's authorized_keys on box";
+    let or_try = "(n = try anyway; won't ask again for this device)";
+    for (what, run, typed, asks, code) in [
+        ("asked, and no", CONNECT, Some("n\r"), or_try, 0),
+        ("no once is enough", CONNECT, None, "", 0),
+        ("a check asks all the same", CHECK, Some("n\r"), "Telepy installs it within seconds.", 1),
+    ] {
+        let mut screen = laptop.on_a_terminal(run);
+        if let Some(keys) = typed {
+            screen.wait_for("[Y/n]");
+            screen.press(keys);
+        }
+        let (ended, output) = screen.end();
+        let text = strip(&output).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!((ended, text.matches("[Y/n]").count(), placed(&telepy).len()), (code, usize::from(typed.is_some()), 0), "{what}: {text}");
+        assert!(text.contains(warns) && text.contains(asks) && text.contains(or_try) == (asks == or_try), "{what}: {text}");
+        assert_eq!(laptop.handed_over().lines().count(), usize::from(run == CONNECT), "{what}: {text}");
+    }
+    let piped = laptop.telepy(CONNECT, &[]).output().unwrap();
+    let said = String::from_utf8_lossy(&piped.stderr);
+    assert!(piped.status.success() && String::from_utf8_lossy(&piped.stdout) == "signed in\n" && said.contains(warns) && said.contains("Fix: telepy keys check box@pi --yes"), "{said}");
 }
 
 /// 連線的時候按 Ctrl+Z、再 `bg` 的 `telepy sftp`：交給系統的那一個，它會等到 `fg`。telepy 自己的提示在背景沒辦法把終端機借給 ssh 問密碼，之後也沒有人會再問。
@@ -753,7 +792,7 @@ fn a_computer_without_a_key_gets_in_after_one_yes() {
     assert_eq!((code, said.matches("[Y/n]").count()), (0, 1), "one question, then in: {said}");
     assert!(said.contains("Telepy isn't answering just now; still waiting") && said.contains("Added \"laptop\" to Telepy."), "{said}");
     assert!(said.contains("\"laptop\" is installed on box for pi.") && said.contains("signed in"), "{said}");
-    assert!(!said.contains("won't let your key"), "what comes next is not a second refusal: {said}");
+    assert!(!said.contains("isn't in pi's authorized_keys"), "what comes next is not a second refusal: {said}");
     assert_eq!(placed(&telepy), [json!({ "user_key_ids": [5], "accounts": ["pi"] })]);
     assert!(laptop.handed_over().starts_with("ssh "), "ssh took over");
 }
@@ -939,7 +978,7 @@ fn a_check_goes_on_to_the_end_and_says_what_is_left() {
         Course { what: "confirmed, and the device is still offline", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&away_and_locked, &away, &away], code: 1, asked: &["check", "wait", "check"], said: "Confirmed for 15 minutes. ✗ box is offline right now", not_said: "to try anyway. ✗ box is offline" },
         // 說好了整條路：接著要做的不再說一次它擋著。/ The whole way was agreed to: what comes next isn't said to be in the way once more.
         Course { what: "added, confirmed and put there", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&new, &unseen, &unsure, &missing, &well, &well], code: 0, asked: &["check", "check", "wait", "check", "place", "wait", "check"], said: "is already in Telepy as \"laptop\". Open this in your browser", not_said: "Telepy hasn't put your key" },
-        Course { what: "taken off the list again while it waits", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &missing], code: 1, asked: BY_THE_END, said: "waiting for Telepy to install it on box for pi… ✗ box won't let your key", not_said: "couldn't install" },
+        Course { what: "taken off the list again while it waits", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &missing], code: 0, asked: BY_THE_END, said: "waiting for Telepy to install it on box for pi… ! Your key \"laptop\"", not_said: "couldn't install" },
     ];
     for Course { what, run, typed, placing, answers, code, asked, said, not_said } in cases {
         let (mut well, mut answers) = (with_device(1, 3, "pi"), answers.into_iter().cloned().collect::<std::collections::VecDeque<_>>());
@@ -1000,8 +1039,8 @@ fn a_yes_is_for_the_key_it_named() {
         screen.press("n\r");
         let (code, output) = screen.end();
         let text = strip(&output).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert_eq!((code, placed(&telepy), laptop.handed_over()), (1, vec![], String::new()), "{run:?}: {text}");
-        let why = text.find(&format!("your key \"desk\" ({OTHER_FINGERPRINT}) in as pi: it isn't on box's key list for pi"));
+        assert_eq!((code, placed(&telepy), laptop.handed_over().is_empty()), (i32::from(run != CONNECT), vec![], run != CONNECT), "{run:?}: {text}");
+        let why = text.find(&format!("Your key \"desk\" ({OTHER_FINGERPRINT}) isn't in pi's authorized_keys on box"));
         assert!(why.is_some() && (why < text.find("Put \"desk\" on box's")) == (run == CONNECT), "{run:?}: {text}");
     }
 }

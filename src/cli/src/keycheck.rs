@@ -306,6 +306,15 @@ impl Agreed {
     }
 }
 
+/// 為了什麼檢查。/ What a check is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// 要連線：金鑰不在裝置上、又說不用放，就直接連連看。/ To connect: with a no to putting the key on the device, it connects and sees.
+    Connecting,
+    /// 看哪裡擋著；`waits` = 清單上的還沒裝好時，等它一下。/ To see what is in the way; `waits`: a key that is on the list and not installed yet is waited for a little.
+    Looking { waits: bool },
+}
+
 /// 擋在最前面的那一樣，修過之後（[`put_right`]）。/ What is first in the way, once a hand was laid on it ([`put_right`]).
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
@@ -319,12 +328,11 @@ enum Next {
 }
 
 /// 擋在最前面的那一樣，能修就修：把金鑰加進 Telepy、請人在網頁確認、放上裝置、等它裝好。`telepy ssh` 與 `telepy keys check` 都走這裡，
-/// 做過之後照 [`Next`] 再問一次：成不成、等的時候又變了什麼，都由那個答案說。`waits` = 清單上的還沒裝好時，等它一下。
+/// 做過之後照 [`Next`] 再問一次：成不成、等的時候又變了什麼，都由那個答案說。
 /// Put right what is first in the way, where that is possible: add the key to Telepy, have the person confirm in the web, put it on the
 /// device, wait until it is installed. `telepy ssh` and `telepy keys check` both go this way, and ask again after it as [`Next`] says:
-/// whether it worked, and what else changed during a wait, is for that answer to say. `waits`: wait a little for a key that is on the
-/// list and not installed yet.
-fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &mut Agreed, waits: bool) -> Result<Next> {
+/// whether it worked, and what else changed during a wait, is for that answer to say.
+fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &mut Agreed, check_for: For) -> Result<Next> {
     let probs = problems(answer);
     match probs.first().map(String::as_str) {
         // 加過了 Telepy 還是說沒有：ssh 這次不送那一把，再加一次也一樣（怎麼說見 [`in_words`]）。/ Added, and Telepy still knows none: ssh
@@ -337,8 +345,8 @@ fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &
             None => Next::Stop,
         }),
         Some("step_up") => offer_step_up(api, t, offered, agreed.confirm),
-        Some("not_on_device" | "not_listed") => offer_place(api, t, offered, answer, agreed.covers(answer)),
-        Some("pending") if waits => wait_installed(api, t, offered),
+        Some("not_on_device" | "not_listed") => offer_place(api, t, offered, answer, agreed.covers(answer), check_for),
+        Some("pending") if check_for != (For::Looking { waits: false }) => wait_installed(api, t, offered),
         _ => Ok(Next::Stop),
     }
 }
@@ -398,7 +406,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
             in_words(api, t, &v, &offered, &agreed, Ran::Connect { own_key }).iter().for_each(|(_, x)| say(x));
             said = true;
         }
-        let next = put_right(api, t, &offered, &v, &mut agreed, true)?;
+        let next = put_right(api, t, &offered, &v, &mut agreed, For::Connecting)?;
         if next == Next::Stop {
             break;
         }
@@ -495,28 +503,27 @@ fn offer_step_up(api: &Api, t: &Target, offered: &Offered, yes: bool) -> Result<
     Ok(Next::GoOn)
 }
 
-/// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（[`Agreed::covers`]）。
+/// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（[`Agreed::covers`]）。要連線的說不用，就讓 ssh 試，而且記著：這台不再問。
 /// The key isn't on the device's list: put it there (this account only) and wait for the install. `yes` = don't ask
-/// ([`Agreed::covers`]).
-fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -> Result<Next> {
+/// ([`Agreed::covers`]). A no when it is about to connect lets ssh try, and is remembered: this device isn't asked about again.
+fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, check_for: For) -> Result<Next> {
     let key = v.at("device").at("key");
     // Telepy 的回答裡沒有可以放的金鑰或帳號。/ Telepy's answer names no key or account to place.
     let (Some(key_id), Some(accounts)) = (key.at("id").as_i64(), v.at("device").at("place_accounts").as_array()) else { return Ok(Next::Stop) };
     let fp = key["fingerprint"].as_str().unwrap_or_default();
     let name = key["name"].as_str().unwrap_or("?");
-    let uncertain = problems(v).iter().any(|p| p == "not_listed");
+    let connecting = check_for == For::Connecting;
     if !yes {
-        // 不確定的時候說過不用：不再問這台。/ Declined before while it wasn't certain: not asked again for this device.
-        if uncertain && prefs::declined(&api.server, &declined_key(t, fp)) {
+        if connecting && prefs::declined(&api.server, &declined_key(t, fp)) {
             return Ok(Next::Stop);
         }
-        let q = if uncertain {
+        let q = if connecting {
             tr!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask again for this device)", t.tunnel, t.account)
         } else {
             tr!("Put \"{name}\" on {}'s key list for {} now? Telepy installs it within seconds.", t.tunnel, t.account)
         };
         let answer = ask(&q);
-        if answer == Some(false) && uncertain {
+        if answer == Some(false) && connecting {
             let _ = prefs::decline(&api.server, &declined_key(t, fp));
         }
         if answer != Some(true) {
@@ -672,7 +679,7 @@ pub fn report(api: &Api, t: &Target, asked: &Keys, yes: bool, as_json: bool) -> 
     // shows once the thing in front is gone (a device that wants a confirmation is only looked at after it).
     let (mut agreed, mut went_on) = (Agreed { yes, ..Agreed::default() }, false);
     for _round in 0..5 {
-        let next = put_right(api, t, &offered, &v, &mut agreed, yes || interactive())?;
+        let next = put_right(api, t, &offered, &v, &mut agreed, For::Looking { waits: yes || interactive() })?;
         if next == Next::Stop {
             break;
         }

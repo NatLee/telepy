@@ -39,10 +39,6 @@
     "ja": "  対処：{add}   （ssh-keygen で ~/.ssh/id_ed25519 を作り、ブラウザーで追加します）",
     "zh-TW": "  解法：{add}   （用 ssh-keygen 建立 ~/.ssh/id_ed25519，再到瀏覽器新增它）"
   },
-  "  Fix: {fix}   (puts it on the list; Telepy installs it within seconds)": {
-    "ja": "  対処：{fix}   （リストに追加し、Telepy が数秒でインストールします）",
-    "zh-TW": "  解法：{fix}   （放上清單；Telepy 幾秒內就會裝好）"
-  },
   "  If {t} refuses it, look at that file, its permissions and sshd's settings on the device. See {0}": {
     "ja": "  {t} がそれを拒否する場合は、デバイス側のそのファイル、権限、sshd の設定を確認してください。{0} を参照してください",
     "zh-TW": "  如果 {t} 拒絕它，檢查一下裝置上的那個檔案、它的權限和 sshd 的設定。請看 {0}"
@@ -98,6 +94,10 @@
   "  Unless it was added there another way, {t} will refuse it. Fix: {fix}": {
     "ja": "  別の方法で追加していない限り、{t} は拒否します。対処：{fix}",
     "zh-TW": "  除非用別的方式加過，否則 {t} 會拒絕它。解法：{fix}"
+  },
+  "  Unless {t} takes keys from somewhere else as well, it will refuse this one. Fix: {fix}   (puts it on the list; Telepy installs it within seconds)": {
+    "ja": "  {t} がほかの場所からもキーを読むのでなければ、このキーは拒否されます。対処：{fix}   （リストに追加し、Telepy が数秒でインストールします）",
+    "zh-TW": "  除非 {t} 還會從別的地方讀金鑰，否則這一把會被拒絕。解法：{fix}   （放上清單；Telepy 幾秒內就會裝好）"
   },
   "  You haven't added any key to Telepy yet.": {
     "ja": "  まだ Telepy にキーを追加していません。",
@@ -255,6 +255,10 @@
     "ja": "キー {0} は {t} のキーリストにありますが、まだ {a} にインストールされていません。",
     "zh-TW": "你的金鑰 {0} 已在 {t} 的金鑰清單上，但還沒替 {a} 裝好。"
   },
+  "Your key {0} isn't in {a}'s authorized_keys on {t}, and it isn't on {t}'s key list for {a}.": {
+    "ja": "キー {0} は {t} の {a} の authorized_keys になく、{t} の {a} 用キーリストにもありません。",
+    "zh-TW": "你的金鑰 {0} 不在 {t} 上 {a} 的 authorized_keys 裡，也不在 {t} 給 {a} 的金鑰清單上。"
+  },
   "can't read {0}.pub": {
     "ja": "{0}.pub を読み込めません",
     "zh-TW": "無法讀取 {0}.pub"
@@ -386,9 +390,5 @@
   "{t} is offline right now, so there is nothing to connect to ({0}).": {
     "ja": "{t} は今オフラインなので、接続先がありません（{0}）。",
     "zh-TW": "{t} 現在離線，沒有東西可以連（{0}）。"
-  },
-  "{t} won't let your key {0} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.": {
-    "ja": "{t} はキー {0} で {a} として入ることを許しません。{t} の {a} 用キーリストになく、そのアカウントの authorized_keys にもありません。",
-    "zh-TW": "{t} 不會讓你的金鑰 {0} 以 {a} 進入：它不在 {t} 給 {a} 的金鑰清單上，那個帳號的 authorized_keys 也沒有它。"
   }
 }
