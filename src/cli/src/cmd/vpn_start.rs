@@ -220,12 +220,15 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
             servers.push(h);
         }
     }
-    let server_ips: Vec<std::net::Ipv4Addr> = servers
+    // 網址裡直接寫 IPv6 位址的主機帶著方括號（`[2001:db8::1]`），查位址要拿掉。/ A host that is an IPv6 address written into the URL comes in brackets (`[2001:db8::1]`), which a lookup doesn't take.
+    let bare = |h: &str| h.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(h).to_string();
+    let resolved: Vec<(String, Vec<std::net::IpAddr>)> =
+        servers.iter().map(|h| (h.clone(), std::net::ToSocketAddrs::to_socket_addrs(&(bare(h).as_str(), 443)).map(|found| found.map(|a| a.ip()).collect()).unwrap_or_default())).collect();
+    let server_ips: Vec<std::net::Ipv4Addr> = resolved
         .iter()
-        .filter_map(|h| std::net::ToSocketAddrs::to_socket_addrs(&(h.as_str(), 443)).ok())
-        .flatten()
-        .filter_map(|a| match a.ip() {
-            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
+        .flat_map(|(_, ips)| ips)
+        .filter_map(|ip| match ip {
+            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(*ip),
             _ => None,
         })
         .collect();
@@ -236,6 +239,12 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // 全部流量 = IPv6 也收進來拒絕掉；`--keep-ipv6` 是這個人說「IPv6 照舊走我自己的網路」。/ Everything = IPv6 is taken in and
     // refused as well; `--keep-ipv6` is this person saying "IPv6 stays on my own network".
     let block_v6 = vpn::everything(&nets) && !a.keep_ipv6;
+    // IPv6 全部收進來拒絕的時候，VPN 自己到 Telepy 的連線只能走 IPv4（例外路由是 IPv4 的）。只有 IPv6 位址的伺服器會被自己的 VPN 切斷：不啟動，說怎麼開。
+    // With all of IPv6 taken in and refused, the VPN's own connection to Telepy can only go over IPv4 (the exception routes are IPv4 ones). A server
+    // with IPv6 addresses alone would be cut off by its own VPN: not started, and told how to start it.
+    if let Some(host) = block_v6.then(|| vpn::only_over_v6(&resolved)).flatten() {
+        bail!(tr!("The Telepy server ({host}) is reached over IPv6 only. With everything going through the device, IPv6 is refused on this computer, so the VPN would cut its own connection. Add --keep-ipv6 to leave IPv6 on your own network, or use --lan-only in place of everything, for the device's own networks alone."));
+    }
     let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, windows_device: windows, sshd_names: !mac, bypass, block_v6 };
     if a.check {
         let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();

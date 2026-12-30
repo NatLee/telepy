@@ -347,6 +347,10 @@
     "ja": "Telepy VPN サービス：いま 1 回だけ確認し、以後は聞きません。",
     "zh-TW": "Telepy VPN 服務：現在問一次，之後不再問。"
   },
+  "The Telepy server ({host}) is reached over IPv6 only. With everything going through the device, IPv6 is refused on this computer, so the VPN would cut its own connection. Add --keep-ipv6 to leave IPv6 on your own network, or use --lan-only in place of everything, for the device's own networks alone.": {
+    "ja": "Telepy サーバー（{host}）には IPv6 でしか接続できません。すべての通信をデバイス経由にすると、このコンピューターの IPv6 は拒否されるため、VPN は自分自身の接続を切ってしまいます。--keep-ipv6 を付けて IPv6 を自分のネットワークに残すか、すべての通信の代わりに --lan-only を使って、デバイス自身のネットワークだけにしてください。",
+    "zh-TW": "Telepy 伺服器（{host}）只能經 IPv6 連到。全部流量都走裝置時，這台電腦的 IPv6 會被拒絕，VPN 會把自己的連線切斷。請加上 --keep-ipv6 讓 IPv6 留在你自己的網路，或把「全部流量」換成 --lan-only，只走裝置自己的網段。"
+  },
   "The carrier's local bridge could not start ({e}), so the VPN goes without the carrier.": {
     "ja": "キャリアのローカル中継を起動できなかったため（{e}）、VPN はキャリアなしで動きます。",
     "zh-TW": "載體的本機轉接無法啟動（{e}），所以 VPN 不經過載體。"
