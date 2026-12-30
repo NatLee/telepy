@@ -148,10 +148,18 @@ pub async fn revoke_sid(state: &AppState, sid: i64, reason: &str) -> ApiResult<b
 /// 撤銷使用者其他所有 session（`except` 除外），回傳撤銷了幾個。/ Revoke a user's other sessions; returns how many.
 pub async fn revoke_all(state: &AppState, user_id: i64, except: Option<i64>, reason: &str) -> ApiResult<usize> {
     let ids = web_sessions::revoke_for_user(&mut *state.db.write.acquire().await?, user_id, except, reason).await?;
-    for sid in &ids {
+    revoked_all(state, &ids, reason);
+    Ok(ids.len())
+}
+
+/// 這幾個登入剛在一個已經提交的寫入裡結束了（`web_sessions::revoke_for_user`，跟密碼和那一行同一個寫入）：讓它們現在就失效。提交之前不能叫：
+/// 寫入退回的話，瀏覽器已經被踢掉了。
+/// These sign-ins were just ended in a write that is committed (`web_sessions::revoke_for_user`, the write of the password and its line): they
+/// stop working now. Not to be called before the commit: with the write taken back, the browsers would have been thrown out all the same.
+pub fn revoked_all(state: &AppState, ids: &[i64], reason: &str) {
+    for sid in ids {
         revoked(state, *sid, reason);
     }
-    Ok(ids.len())
 }
 
 fn pair(state: &AppState, user_id: i64, sid: i64, jti: &str, iat: i64, exp: i64, access: Duration) -> Value {
