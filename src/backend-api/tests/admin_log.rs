@@ -316,7 +316,7 @@ async fn site(app: &TestApp, nat: &str) -> Site {
 #[tokio::test]
 async fn a_change_whose_line_cannot_be_written_is_not_made() {
     let app = with_a_warning().await;
-    let (nat, _) = app.admin_and_user("nat", "bob").await;
+    let (nat, bobs_browser) = app.admin_and_user("nat", "bob").await;
     let Site { bob, role, group, provider, command, known } = site(&app, &nat).await;
     let id = |path: &str| path.rsplit('/').next().unwrap().parse::<i64>().unwrap();
     let (role_id, group_id) = (id(&role), id(&group));
@@ -348,6 +348,17 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     let passkey = passkey_of(&anns).await;
     passkey_of(&leas).await;
     let secret_of_kim = set_up_totp(&app, &kim).await;
+    // 密碼：pat 自己換；ron 手上有一條還沒用的重設連結，sam 有一條等著被收回的。/ Passwords: pat changes their own; ron holds a reset link not used yet, sam has one to be cancelled.
+    let pat = app.login("pat", "pw").await;
+    app.create_user("ron", "pw").await;
+    app.create_user("sam", "pw").await;
+    let (bobs, rons, sams) = (account("bob").await, account("ron").await, account("sam").await);
+    let rons_link = said(&app, &nat, Method::POST, &format!("{rons}/password-link"), json!({})).await.0.json["token"].clone();
+    said(&app, &nat, Method::POST, &format!("{sams}/password-link"), json!({})).await;
+    // 會被登出的瀏覽器：pat 的另一台（換密碼登出的是「其他」的）、ron 在連結發出之後登入的那一台。
+    // The browsers that would be signed out: pat's other one (changing a password signs the others out), and the one ron signed in with after the link was made.
+    let signed_in = async |name: &str| app.post("/api/auth/token", None, json!({"username": name, "password": "pw"})).await.json["access_token"].as_str().unwrap().to_string();
+    let (pats_other, rons_browser) = (signed_in("pat").await, signed_in("ron").await);
 
     // 送出的那一刻才算碼：`Code` 是開啟驗證器要的那一組，`Proof` 是「再確認一次是本人」。/ The code is worked out when the request goes: `Code` is what turning the app on
     // takes, `Proof` is confirming once more that it's them.
@@ -379,6 +390,13 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         (&ann, Method::DELETE, format!("/api/auth/passkeys/{passkey}"), Proof(&secret_of_ann)),
         (&nat, Method::DELETE, format!("{leas}/mfa"), Nothing),
         (&ann, Method::DELETE, "/api/auth/mfa/totp".to_string(), Proof(&secret_of_ann)),
+    ];
+    let passwords = [
+        (&pat, Method::POST, "/api/auth/password".to_string(), json!({"current_password": "pw", "new_password": "a better passphrase"})),
+        (&nat, Method::POST, format!("{bobs}/password-link"), json!({"sign_out": true})),
+        (&nat, Method::DELETE, format!("{sams}/password-link"), json!({})),
+        (&nat, Method::POST, format!("{bobs}/temporary-password"), json!({"password": "Temp-4821-pass"})),
+        (&nat, Method::POST, "/api/auth/password-link/redeem".to_string(), json!({"token": rons_link, "password": "ron's new passphrase"})),
     ];
     let site = [
         (every, Method::POST, "/api/access/groups".to_string(), json!({"name": "Dev", "members": [bob]})),
@@ -412,7 +430,8 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     ];
     let factors = factors.into_iter().map(|(by, method, path, with)| Asked { by, lost: every, method, path, body: json!({"name": "desk"}), with });
     let site = site.into_iter().map(|(lost, method, path, body)| Asked { by: &nat, lost, method, path, body, with: Nothing });
-    let requests: Vec<Asked> = factors.chain(site).collect();
+    let passwords = passwords.into_iter().map(|(by, method, path, body)| Asked { by, lost: every, method, path, body, with: Nothing });
+    let requests: Vec<Asked> = factors.chain(passwords).chain(site).collect();
 
     // 證明是本人會記下用掉的那一格時間，跟這個改動成不成無關：送之前、比之前都先清掉。/ Proving it's them notes the time step that was used, whether or not the change is made: cleared
     // before a request goes, and before comparing.
@@ -429,8 +448,19 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         }
         app.request(asked.method.clone(), &asked.path, Some(asked.by), Some(body)).await
     };
-    let kim_gets_in = async || app.get("/api/user/settings", Some(&kim)).await.status;
-    // 第一次讀的時候會建立 kim 的那一列設定，所以先讀一次。/ Kim's row of settings is made when it is read for the first time, so that is done first.
+    // kim 是要被停用的那一位；bob（重設連結、臨時密碼）、pat 的另一台和 ron 是要被登出的：改動沒成，每一個都還進得來。
+    // Kim is the one to be disabled; bob (a reset link, a temporary password), pat's other browser and ron are the ones to be signed out: with the change not
+    // made, each of them still gets in.
+    let kim_gets_in = async || {
+        for browser in [&kim, &bobs_browser, &pats_other, &rons_browser] {
+            let status = app.get("/api/user/settings", Some(browser)).await.status;
+            if status != StatusCode::OK {
+                return status;
+            }
+        }
+        StatusCode::OK
+    };
+    // 第一次讀的時候會建立那一列設定，所以先讀一次。/ The row of settings is made when it is read for the first time, so that is done first.
     assert_eq!(kim_gets_in().await, StatusCode::OK);
     let mut wrong = Vec::new();
     forget_the_code().await;
