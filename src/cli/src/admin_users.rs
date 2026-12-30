@@ -435,9 +435,9 @@ fn no_token(api: &Api) -> Result<()> {
     Ok(())
 }
 
-/// 執行寫入的管理員：先確認是管理員、有第二因素；回 (名稱, 能用的證明方法)。
-/// The administrator making a change: an administrator with a second factor; returns (name, the proofs it can give).
-fn administrator(api: &Api) -> Result<(String, Vec<String>)> {
+/// 執行寫入的管理員：先確認是管理員、有第二因素、打得出一種碼；回 (名稱, 哪一種)。
+/// The administrator making a change: an administrator with a second factor and a code to type; returns (name, which kind).
+fn administrator(api: &Api) -> Result<(String, account::Codes)> {
     let me = ui::wait(ts!("Asking Telepy who you are"), || api.get("/api/auth/user/profile"))?;
     let username = str_of(&me, "username").to_string();
     if !me.get("is_superuser").and_then(Value::as_bool).unwrap_or(false) {
@@ -447,8 +447,8 @@ fn administrator(api: &Api) -> Result<(String, Vec<String>)> {
     if !st.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false) {
         bail!(second_factor());
     }
-    let methods: Vec<String> = if st.get("totp_enabled").and_then(Value::as_bool).unwrap_or(false) { vec!["totp".into(), "recovery_code".into()] } else { vec!["recovery_code".into()] };
-    Ok((username, methods))
+    let codes = account::codes(&st).ok_or_else(|| anyhow!(account::no_codes(&api.server)))?;
+    Ok((username, codes))
 }
 
 fn users(api: &Api) -> Result<Vec<Value>> {
@@ -462,9 +462,9 @@ fn find(list: &[Value], name: &str) -> Result<Value> {
 }
 
 /// 送一個寫入：先問碼（每次都要），打錯再問一次。/ Send a write: ask for a code first (every time), once more after a wrong one.
-fn with_code(api: &Api, method: Method, path: &str, mut body: Value, methods: &[String], name: &str) -> Result<Value> {
+fn with_code(api: &Api, method: Method, path: &str, mut body: Value, codes: account::Codes, name: &str) -> Result<Value> {
     let send = |body: &Value| ui::wait(ts!("Asking Telepy"), || api.json(method.clone(), path, Some(body)));
-    body.put("reauth", account::ask_code(methods)?);
+    body.put("reauth", account::ask_code(codes)?);
     match send(&body) {
         Ok(v) => return Ok(v),
         Err(e) if code_of(&e) == "mfa_invalid" => {
@@ -472,7 +472,7 @@ fn with_code(api: &Api, method: Method, path: &str, mut body: Value, methods: &[
         }
         Err(e) => return Err(explain(e, name)),
     }
-    body.put("reauth", account::ask_code(methods)?);
+    body.put("reauth", account::ask_code(codes)?);
     match send(&body) {
         Ok(v) => Ok(v),
         Err(e) if code_of(&e) == "mfa_invalid" => bail!(ts!("That code didn't work either. Nothing was changed.")),
@@ -553,7 +553,7 @@ fn show_link(api: &Api, link: &Value, whose: &str, reset: bool, secs: i64, no_qr
 fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
     no_token(api)?;
     account::need_terminal("admin users create")?;
-    let (_, methods) = administrator(api)?;
+    let (_, codes) = administrator(api)?;
     let list = users(api)?;
     if let Some(u) = list.iter().find(|u| str_of(u, "username") == a.name) {
         let name = &a.name;
@@ -577,7 +577,7 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
         body.put("sign_in", json!("link"));
         body.put("expires_in", json!(expiry_secs(a.expires.as_deref())));
     }
-    let res = with_code(api, Method::POST, "/api/user/users", body, &methods, &a.name)?;
+    let res = with_code(api, Method::POST, "/api/user/users", body, codes, &a.name)?;
     let tail = joins(a.admin, &a.roles, &a.groups);
     let name = &a.name;
     if a.google {
@@ -602,7 +602,7 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
 fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
     no_token(api)?;
     account::need_terminal("admin users reset-password")?;
-    let (me, methods) = administrator(api)?;
+    let (me, codes) = administrator(api)?;
     if me == a.name {
         bail!(ts!("That's your own account: change your password with telepy password."));
     }
@@ -616,7 +616,7 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
     if a.temporary {
         ui::say(Mark::Warn, &tr!("A temporary password removes {0}'s two-step sign-in (authenticator app, passkeys, recovery codes), signs out every browser signed in as {0} and cancels a reset link. At the next sign-in they choose their own password, and set two-step sign-in up again if they had it.", a.name));
         let pw = generate_password(&a.name, os_pick);
-        let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/temporary-password"), json!({ "password": pw }), &methods, &a.name)?;
+        let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/temporary-password"), json!({ "password": pw }), codes, &a.name)?;
         ui::say(Mark::Ok, &tr!("{} has a temporary password now, shown once below.", a.name));
         outln!("{pw}");
         let mut facts = Vec::new();
@@ -645,7 +645,7 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
         ui::say(Mark::Warn, &tr!("A reset link for {0}: they choose the new password and their two-step sign-in stays. Every browser signed in as {0} is signed out now; --keep-sign-ins keeps them.", a.name));
     }
     let body = json!({ "expires_in": expiry_secs(a.expires.as_deref()), "sign_out": !a.keep_sign_ins });
-    let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/password-link"), body, &methods, &a.name)?;
+    let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/password-link"), body, codes, &a.name)?;
     let name = &a.name;
     let made = match res.get("signed_out").and_then(Value::as_u64).unwrap_or(0) {
         0 => tr!("Made a reset link for {name}."),
@@ -703,7 +703,7 @@ fn pick_sign_up(api: &Api, word: &'static str) -> Result<String> {
 fn approve(api: &Api, a: &ApproveArgs) -> Result<i32> {
     no_token(api)?;
     account::need_terminal("admin users approve")?;
-    let (_, methods) = administrator(api)?;
+    let (_, codes) = administrator(api)?;
     // 沒說是誰：`parse` 只在能問的時候才讓它空著。/ Nobody named: `parse` lets that be only where asking is possible.
     let name = match &a.name {
         Some(named) => named.clone(),
@@ -711,7 +711,7 @@ fn approve(api: &Api, a: &ApproveArgs) -> Result<i32> {
     };
     let id = waiting_sign_up(api, &name)?;
     let body = json!({ "roles": a.roles, "groups": a.groups, "is_superuser": a.admin });
-    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/approve"), body, &methods, &name)?;
+    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/approve"), body, codes, &name)?;
     let tail = joins(a.admin, &a.roles, &a.groups);
     ui::say(Mark::Ok, &if tail.is_empty() { tr!("Approved {name}: they can sign in now.") } else { tr!("Approved {name} ({tail}): they can sign in now.") });
     Ok(0)
@@ -727,13 +727,13 @@ fn decline(api: &Api, a: &DeclineArgs) -> Result<i32> {
         bail!(tr!("Keep --reason under {REASON_MAX} characters."));
     }
     account::need_terminal("admin users decline")?;
-    let (_, methods) = administrator(api)?;
+    let (_, codes) = administrator(api)?;
     let name = match &a.name {
         Some(named) => named.clone(),
         None => pick_sign_up(api, "decline")?,
     };
     let id = waiting_sign_up(api, &name)?;
-    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/decline"), json!({ "reason": reason }), &methods, &name)?;
+    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/decline"), json!({ "reason": reason }), codes, &name)?;
     ui::say(Mark::Ok, &tr!("Declined {name}'s sign-up."));
     ui::hint(ts!("The account is deleted in 7 days; until then nobody can sign up with that name."));
     Ok(0)

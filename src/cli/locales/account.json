@@ -99,6 +99,10 @@
     "ja": "却下する登録申請を選んでください",
     "zh-TW": "選一筆要拒絕的註冊申請"
   },
+  "Code from your authenticator app": {
+    "ja": "認証アプリのコード",
+    "zh-TW": "驗證器 App 上的驗證碼"
+  },
   "Code from your authenticator app, or a recovery code": {
     "ja": "認証アプリのコード、またはリカバリーコード",
     "zh-TW": "驗證器 App 上的驗證碼，或一組復原碼"
@@ -202,6 +206,10 @@
   "Made a reset link for {name}. {n} browsers were signed out.": {
     "ja": "{name} のリセットリンクを作りました。ブラウザー {n} 件をサインアウトしました。",
     "zh-TW": "已建立 {name} 的重設連結。{n} 個瀏覽器已登出。"
+  },
+  "Make new ones in the web app: Preferences → Security.": {
+    "ja": "新しいセットは Web アプリで作れます：環境設定 → セキュリティ。",
+    "zh-TW": "請到網頁產生新的一組：偏好設定 → 安全性。"
   },
   "New password": {
     "ja": "新しいパスワード",
@@ -502,6 +510,10 @@
   "Waiting for the new passkey (Ctrl+C to stop)…": {
     "ja": "新しいパスキーを待っています（Ctrl+C で中止）…",
     "zh-TW": "正在等新的 passkey（按 Ctrl+C 停止）…"
+  },
+  "Your account confirms it's you with a passkey, which a terminal can't use, and your recovery codes are used up.\nDo this in the web app, or make new codes there first: Preferences → Security ({0}).": {
+    "ja": "このアカウントは本人確認にパスキーを使いますが、ターミナルではパスキーを使えません。リカバリーコードも使い切っています。\nWeb アプリで操作するか、先にそちらで新しいリカバリーコードを作ってください：環境設定 → セキュリティ（{0}）。",
+    "zh-TW": "你的帳號用 passkey 確認身分，而終端機用不了 passkey，復原碼也用光了。\n請到網頁上做這件事，或先在那裡產生新的復原碼：偏好設定 → 安全性（{0}）。"
   },
   "Your account confirms it's you with a passkey, which a terminal can't use. Type one of your recovery codes instead, or do this in the web app.": {
     "ja": "このアカウントは本人確認にパスキーを使いますが、ターミナルではパスキーを使えません。代わりにリカバリーコードを 1 つ入力するか、Web アプリで操作してください。",

@@ -305,6 +305,68 @@ async fn passkeys_register_second_factor_usernameless_and_reauth() {
     );
 }
 
+/// 只剩下 `left` 組沒用過。/ Only `left` of them are unused.
+async fn leave_recovery_codes(app: &TestApp, uid: i64, left: i64) {
+    sqlx::query("UPDATE telepy_recovery_code SET used_at = created_at WHERE user_id = ? AND id NOT IN (SELECT id FROM telepy_recovery_code WHERE user_id = ? ORDER BY id LIMIT ?)")
+        .bind(uid)
+        .bind(uid)
+        .bind(left)
+        .execute(&app.state.db.write)
+        .await
+        .unwrap();
+}
+
+/// 復原碼用光了就不再列出來：登入的第二步、確認是本人、自己的狀態、同意頁，和那句話說的都一樣。第二步還在；換一組新的就又有了。
+/// Once the recovery codes are used up they are no longer offered: by the sign-in's second step, the refusal that asks for a
+/// proof, the account's own status, the consent page, and in the sentence that asks. There is still a second step, and a new
+/// set brings them back.
+#[tokio::test]
+async fn used_up_recovery_codes_are_not_offered() {
+    let app = app_with_public_url().await;
+    let web = app.login("admin", "pw").await;
+    let uid = user_id(&app, &web).await;
+    let mut laptop = Browser::new();
+    let made = register_passkey(&app, &web, &mut laptop, "Laptop", None).await;
+    let offered = async || {
+        let refused = app.post("/api/auth/mfa/recovery-codes", Some(&web), json!({})).await;
+        assert_eq!((refused.status, refused.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("reauth_required")), "{}", refused.text);
+        let status = app.get("/api/auth/mfa", Some(&web)).await.json;
+        assert_eq!(status["mfa_enabled"], true, "a second step all the same");
+        let sign_in = password_login(&app, "admin").await;
+        assert_eq!(sign_in["mfa_required"], true);
+        assert_eq!((&sign_in["methods"], &status["methods"]), (&refused.json["methods"], &refused.json["methods"]));
+        (refused.json["methods"].clone(), refused.json["error"].as_str().unwrap().to_string())
+    };
+    assert_eq!(offered().await, (json!(["passkey", "recovery_code"]), "Confirm it's you with your passkey or a recovery code.".to_string()));
+
+    // 最後一組拿來登入。/ The last one signs them in.
+    leave_recovery_codes(&app, uid, 1).await;
+    assert_eq!(offered().await.0, json!(["passkey", "recovery_code"]), "one is left");
+    let ch = password_login(&app, "admin").await;
+    let r = app.post("/api/auth/mfa/verify", None, json!({"mfa_token": ch["mfa_token"], "method": "recovery_code", "code": made["recovery_codes"][0]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(offered().await, (json!(["passkey"]), "Confirm it's you with your passkey.".to_string()));
+
+    let proof = reauth_with_passkey(&app, &web, &mut laptop).await;
+    assert_eq!(app.post("/api/auth/mfa/recovery-codes", Some(&web), json!({"reauth": proof})).await.status, StatusCode::OK);
+    assert_eq!(offered().await.0, json!(["passkey", "recovery_code"]), "a new set");
+
+    // 加上驗證器：用光了只剩它們兩個。/ With an authenticator app as well: those two are left.
+    let proof = reauth_with_passkey(&app, &web, &mut laptop).await;
+    let secret = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({"reauth": proof})).await.json["secret"].as_str().unwrap().to_string();
+    assert_eq!(app.post("/api/auth/mfa/totp/enable", Some(&web), json!({"code": code_at(&secret, now())})).await.status, StatusCode::OK);
+    assert_eq!(offered().await, (json!(["passkey", "totp", "recovery_code"]), "Confirm it's you with your passkey, a code from your authenticator app or a recovery code.".to_string()));
+    leave_recovery_codes(&app, uid, 0).await;
+    assert_eq!(offered().await, (json!(["passkey", "totp"]), "Confirm it's you with your passkey or a code from your authenticator app.".to_string()));
+
+    // 應用程式的同意頁照同一份。/ An app's consent page goes by the same list.
+    let r = app.post("/api/oauth/register", None, json!({"redirect_uris": ["http://localhost:9/cb"], "token_endpoint_auth_method": "none"})).await;
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(b"verifier-verifier-verifier-verifier-verifier-0123"));
+    let q = format!("response_type=code&client_id={}&redirect_uri=http%3A%2F%2Flocalhost%3A9%2Fcb&code_challenge={challenge}&code_challenge_method=S256", r.json["client_id"].as_str().unwrap());
+    let info = app.get(&format!("/api/oauth/authorize?{q}"), Some(&web)).await;
+    assert_eq!(info.json["reauth"], json!({"required": true, "methods": ["passkey", "totp"]}));
+}
+
 #[tokio::test]
 async fn admin_reset_and_oauth_consent_step_up() {
     let app = app_with_public_url().await;

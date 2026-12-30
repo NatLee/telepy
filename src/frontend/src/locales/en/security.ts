@@ -32,6 +32,7 @@ export const security = {
     "security.totpDisabled": "Authenticator app turned off",
     "security.recoveryCodes": "Recovery codes",
     "security.recoveryRemaining": "{count} unused code(s) left. Each works once if you lose your passkeys and phone.",
+    "security.recoveryNone": "All of them are used. Make new ones: without any, losing your passkeys and phone locks you out.",
     "security.recoveryRegenerate": "New codes",
     "security.recoveryRegenerateConfirm": "Generate a new set of recovery codes? The current ones stop working.",
     "security.recoveryRegenerated": "New recovery codes generated",
@@ -42,6 +43,7 @@ export const security = {
     "security.recoveryDone": "I have saved them",
     "security.reauthTitle": "Confirm it's you",
     "security.reauthDescription": "This change needs a second check.",
+    "security.reauthNothingHere": "Passkeys don't work in this browser or at this address, and your recovery codes are used up. Do this where your passkey works.",
 
     "security.reauthUsePasskey": "Use a passkey",
     "security.codeTotp": "Authenticator code",

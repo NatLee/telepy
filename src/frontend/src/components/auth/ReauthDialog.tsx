@@ -2,8 +2,9 @@
 
 /**
  * 「確認是你本人」對話框：敏感操作（新增 / 移除登入方式、重產復原碼、核可 MCP app）前的再驗證。
- * 可用 passkey、驗證器 App 的 6 位數碼或一組復原碼；回傳證明給呼叫端放進 API 的 `reauth`。
- * "Confirm it's you" dialog for sensitive actions: a passkey, an authenticator code or a recovery code.
+ * 可用 passkey、驗證器 App 的 6 位數碼或一組復原碼；回傳證明給呼叫端放進 API 的 `reauth`。在這裡一樣都用不了，就說該去哪裡。
+ * "Confirm it's you" dialog for sensitive actions: a passkey, an authenticator code or a recovery code. When none of them works
+ * here, it says where to go.
  */
 import React, { useState } from "react";
 import { KeyRound, ShieldCheck } from "lucide-react";
@@ -17,8 +18,11 @@ import { codeKinds, mfaErrorMessage, type CodeKind, type MfaMethod, type MfaProo
 
 export function ReauthDialog({ methods, onDone, description }: { methods: MfaMethod[]; onDone: (proof: MfaProof | null) => void; description?: string }) {
     const { t } = useI18n();
-    const canPasskey = methods.includes("passkey") && passkeySupported();
+    // 這個網址用不用得了 passkey 只有伺服器知道：按了才曉得。/ Only the server knows whether this address can use passkeys: it says so once asked.
+    const [addressWorks, setAddressWorks] = useState(true);
+    const canPasskey = methods.includes("passkey") && passkeySupported() && addressWorks;
     const kinds = codeKinds(methods);
+    const nothingHere = !canPasskey && kinds.length === 0;
     const [kind, setKind] = useState<CodeKind>(kinds[0] ?? "recovery_code");
     const [code, setCode] = useState("");
     const [busy, setBusy] = useState(false);
@@ -29,8 +33,9 @@ export function ReauthDialog({ methods, onDone, description }: { methods: MfaMet
         setError(null);
         try {
             const res = await apiFetch("/api/auth/mfa/reauth/options", { method: "POST", body: "{}" });
-            const data = await readJson<{ challenge_id: string; publicKey: Record<string, unknown> }>(res);
+            const data = await readJson<{ challenge_id: string; publicKey: Record<string, unknown>; code?: string }>(res);
             if (!res.ok || !data) {
+                if (data?.code === "passkey_unavailable") setAddressWorks(false);
                 setError(mfaErrorMessage(t, data, t("security.errPasskeyFailed")));
                 return;
             }
@@ -90,7 +95,8 @@ export function ReauthDialog({ methods, onDone, description }: { methods: MfaMet
                         />
                     </form>
                 )}
-                {error && <p className="text-sm text-destructive">{error}</p>}
+                {nothingHere && <p className="text-sm">{t("security.reauthNothingHere")}</p>}
+                {error && !nothingHere && <p className="text-sm text-destructive">{error}</p>}
             </div>
         </Modal>
     );

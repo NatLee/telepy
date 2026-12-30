@@ -215,29 +215,63 @@ fn visible(prompt: &str) -> Result<String> {
     }
 }
 
-/// 打進來的碼是哪一種：6 位數字（中間有空白也行）= 驗證器 App 的碼，其他 = 復原碼；帳號沒有驗證器時一律當復原碼。純函式。
-/// Which kind a typed code is: six digits (blanks allowed) = an authenticator code, anything else = a recovery code;
-/// an account without an authenticator app only has recovery codes here. Pure.
-pub fn proof(typed: &str, methods: &[String]) -> Value {
+/// 這個帳號在終端機打得出哪一種碼。/ Which codes this account has to type in a terminal.
+#[derive(Clone, Copy)]
+pub(crate) enum Codes {
+    /// 驗證器的或復原碼，看打進來的樣子。/ The authenticator app's or a recovery code: its shape tells which was typed.
+    Either,
+    App,
+    Recovery,
+}
+
+/// 伺服器的 `methods`（`/api/auth/mfa`，和 403 `reauth_required`）說的；passkey 在終端機用不了。一種都沒有 = None：只有 passkey，復原碼用光了。
+/// 沒有 `methods` 的舊伺服器：不知道，兩種都收。純函式。
+/// What the server's `methods` say (`/api/auth/mfa`, and the 403 `reauth_required`); a terminal can't use a passkey. None = no code at all: a
+/// passkey only, and the recovery codes used up. An older server without `methods`: unknown, so both are taken. Pure.
+pub(crate) fn codes(answer: &Value) -> Option<Codes> {
+    let Some(methods) = answer.get("methods").and_then(Value::as_array) else { return Some(Codes::Either) };
+    let has = |method: &str| methods.iter().any(|m| m == method);
+    match (has("totp"), has("recovery_code")) {
+        (true, true) => Some(Codes::Either),
+        (true, false) => Some(Codes::App),
+        (false, true) => Some(Codes::Recovery),
+        (false, false) => None,
+    }
+}
+
+/// 一種碼都沒有時要說的。/ What to say when there is no code at all.
+pub(crate) fn no_codes(server: &str) -> String {
+    tr!("Your account confirms it's you with a passkey, which a terminal can't use, and your recovery codes are used up.\nDo this in the web app, or make new codes there first: Preferences → Security ({}).", security_url(server))
+}
+
+/// 打進來的碼當哪一種送：兩種都有時，6 位數字（中間有空白也行）= 驗證器 App 的，其他 = 復原碼。純函式。
+/// As which kind a typed code is sent: where the account has both, six digits (blanks allowed) = the authenticator app's, anything
+/// else = a recovery code. Pure.
+pub(crate) fn proof(typed: &str, codes: Codes) -> Value {
     let digits: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
-    let looks_totp = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit());
-    let has_totp = methods.is_empty() || methods.iter().any(|m| m == "totp");
-    if looks_totp && has_totp {
+    let app = match codes {
+        Codes::Either => digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()),
+        Codes::App => true,
+        Codes::Recovery => false,
+    };
+    if app {
         json!({ "method": "totp", "code": digits })
     } else {
         json!({ "method": "recovery_code", "code": typed.trim() })
     }
 }
 
-/// 問一個確認用的碼（伺服器的 `reauth_required` 帶著能用的方法）。/ Ask for a code to confirm it's you.
-pub(crate) fn ask_code(methods: &[String]) -> Result<Value> {
-    let prompt = if methods.is_empty() || methods.iter().any(|m| m == "totp") {
-        ts!("Code from your authenticator app, or a recovery code")
-    } else {
-        ui::say(Mark::Warn, ts!("Your account confirms it's you with a passkey, which a terminal can't use. Type one of your recovery codes instead, or do this in the web app."));
-        ts!("Recovery code")
+/// 問一個確認用的碼。/ Ask for a code to confirm it's you.
+pub(crate) fn ask_code(codes: Codes) -> Result<Value> {
+    let prompt = match codes {
+        Codes::Either => ts!("Code from your authenticator app, or a recovery code"),
+        Codes::App => ts!("Code from your authenticator app"),
+        Codes::Recovery => {
+            ui::say(Mark::Warn, ts!("Your account confirms it's you with a passkey, which a terminal can't use. Type one of your recovery codes instead, or do this in the web app."));
+            ts!("Recovery code")
+        }
     };
-    Ok(proof(&visible(prompt)?, methods))
+    Ok(proof(&visible(prompt)?, codes))
 }
 
 /// 送一個可能要先證明是本人的寫入：伺服器要什麼就問什麼，再送一次。`password` = 密碼放哪個欄位、怎麼問
@@ -247,7 +281,7 @@ pub(crate) fn ask_code(methods: &[String]) -> Result<Value> {
 /// it). A wrong password or code is asked again at most [`TRIES`] times.
 fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (&str, &str), server: &str) -> Result<Value> {
     let (mut wrong_password, mut wrong_code) = (0usize, 0usize);
-    let mut methods: Vec<String> = Vec::new();
+    let mut asked = Codes::Either;
     loop {
         let e = match ui::wait(ts!("Asking Telepy"), || api.json(method.clone(), path, Some(&body))) {
             Ok(v) => return Ok(v),
@@ -256,8 +290,8 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
         let Some(h) = http(&e) else { return Err(e) };
         match code_of(&e) {
             "reauth_required" => {
-                methods = h.body.get("methods").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-                body.put("reauth", ask_code(&methods)?);
+                asked = codes(&h.body).ok_or_else(|| anyhow!(no_codes(server)))?;
+                body.put("reauth", ask_code(asked)?);
             }
             "mfa_invalid" if body.get("reauth").is_some() => {
                 wrong_code = wrong_code.saturating_add(1);
@@ -265,7 +299,7 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
                     bail!(ts!("That code didn't work either. Nothing was changed."));
                 }
                 ui::say(Mark::Bad, ts!("That code didn't work. An authenticator code is good for about 30 seconds; a recovery code works once."));
-                body.put("reauth", ask_code(&methods)?);
+                body.put("reauth", ask_code(asked)?);
             }
             "password_required" => {
                 body.put(password.0, Value::String(hidden(password.1)?));
@@ -381,6 +415,11 @@ pub fn password(api: &Api, a: &PasswordArgs) -> Result<i32> {
     if let Some(why) = not_from_here(&me, &web) {
         bail!(why);
     }
+    // 沒有舊密碼的，要打一個碼來確認；一種都沒有就先說，不必白打兩次新密碼。/ Without a password it takes a code to confirm it's them: with none to
+    // type, that is said before the new password is typed twice for nothing.
+    if !has_password && codes(&ui::wait(ts!("Reading your two-step sign-in"), || api.get("/api/auth/mfa"))?).is_none() {
+        bail!(no_codes(&api.server));
+    }
     if a.keep_sign_ins {
         ui::say(Mark::Ok, &tr!("Changing the password of {username}. Browsers signed in to your account stay signed in (--keep-sign-ins)."));
     } else {
@@ -465,6 +504,8 @@ const CODES_LOW: u64 = 3;
 /// `telepy mfa` 給人看的樣子（純函式；`now` = 現在的 Unix 秒）。/ `telepy mfa` for people (pure; `now` = Unix seconds).
 pub fn status_groups(v: &Value, now: i64) -> Vec<ui::Group> {
     let on = v.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
+    // 開了之後，每個指令都要先打一個碼；一個都沒有就不寫指令，寫該去哪裡。/ Once it is on, every command asks for a code first: without any no command is printed, but where to go.
+    let works = !on || codes(v).is_some();
     let mut g = ui::Group::new("");
     if on {
         g.marked(Mark::Ok, ts!("two-step sign-in"), ts!("on"));
@@ -475,7 +516,10 @@ pub fn status_groups(v: &Value, now: i64) -> Vec<ui::Group> {
         let since = v.get("totp_enabled_at").and_then(Value::as_str).map(|at| tr!("on since {}", ui::moment(at, now))).unwrap_or_else(|| ts!("on").into());
         g.marked(Mark::Ok, ts!("authenticator app"), since);
     } else {
-        g.marked(Mark::Off, ts!("authenticator app"), ts!("off")).code("telepy mfa totp add");
+        let none = g.marked(Mark::Off, ts!("authenticator app"), ts!("off"));
+        if works {
+            none.code("telepy mfa totp add");
+        }
     }
     let passkeys = v.get("passkeys").and_then(Value::as_array).cloned().unwrap_or_default();
     if passkeys.is_empty() {
@@ -491,7 +535,12 @@ pub fn status_groups(v: &Value, now: i64) -> Vec<ui::Group> {
     } else if left > CODES_LOW {
         g.marked(Mark::Ok, ts!("recovery codes"), tr!("{left} left"));
     } else {
-        g.marked(Mark::Warn, ts!("recovery codes"), tr!("{left} left")).code("telepy mfa recovery-codes");
+        let few = g.marked(Mark::Warn, ts!("recovery codes"), tr!("{left} left"));
+        if works {
+            few.code("telepy mfa recovery-codes");
+        } else {
+            few.hint(ts!("Make new ones in the web app: Preferences → Security."));
+        }
     }
     vec![g]
 }
@@ -870,15 +919,29 @@ mod tests {
         assert!(w <= 45, "{w}");
     }
 
+    /// 伺服器列了什麼就只收什麼：打進來的當那一種送；一種碼都沒有 = None，問都不問。
+    /// Only what the server lists is taken: what is typed is sent as that kind. With no code at all it is None, and nothing is asked.
     #[test]
     fn typed_codes_become_the_right_proof() {
-        let all = vec!["passkey".to_string(), "totp".to_string(), "recovery_code".to_string()];
-        assert_eq!(proof("123 456", &all), json!({"method": "totp", "code": "123456"}));
-        assert_eq!(proof(" abcd-efgh-jkmn ", &all), json!({"method": "recovery_code", "code": "abcd-efgh-jkmn"}));
-        assert_eq!(proof("12345", &all)["method"], "recovery_code", "five digits are no TOTP code");
-        let passkey_only = vec!["passkey".to_string(), "recovery_code".to_string()];
-        assert_eq!(proof("123456", &passkey_only)["method"], "recovery_code", "no authenticator app: only recovery codes");
-        assert_eq!(proof("123456", &[])["method"], "totp", "methods unknown: by its shape");
+        let all = || json!({"methods": ["passkey", "totp", "recovery_code"]});
+        let cases = [
+            (all(), "123 456", Some(("totp", "123456"))),
+            (all(), " abcd-efgh-jkmn ", Some(("recovery_code", "abcd-efgh-jkmn"))),
+            // 五個數字不是驗證器的碼。/ Five digits are no authenticator code.
+            (all(), "12345", Some(("recovery_code", "12345"))),
+            // 沒有驗證器：打什麼都是復原碼。/ No authenticator app: whatever is typed is a recovery code.
+            (json!({"methods": ["passkey", "recovery_code"]}), "123456", Some(("recovery_code", "123456"))),
+            // 復原碼用光了：打什麼都是驗證器的碼。/ The recovery codes are used up: whatever is typed is the authenticator's.
+            (json!({"methods": ["totp"]}), "123 45", Some(("totp", "12345"))),
+            // 舊的伺服器沒有列：看樣子。/ An older server lists none: by its shape.
+            (json!({}), "123456", Some(("totp", "123456"))),
+            (json!({"methods": ["passkey"]}), "123456", None),
+            (json!({"methods": []}), "123456", None),
+        ];
+        for (said, typed, sent) in cases {
+            let sent = sent.map(|(method, code)| json!({"method": method, "code": code}));
+            assert_eq!(codes(&said).map(|c| proof(typed, c)), sent, "{said} {typed}");
+        }
     }
 
     #[test]
@@ -950,6 +1013,13 @@ mod tests {
         assert!(text.contains("MacBook Touch ID, last used 3 hours ago") && text.contains("YubiKey 5C, not used yet"), "{text}");
         assert!(text.contains("! recovery codes     2 left") && text.contains("telepy mfa recovery-codes"), "few codes left: a warning and the command: {text}");
         assert_eq!(text.matches("passkeys").count(), 1, "the label once for every passkey");
+        // 每個指令都要先打一個碼；一個都沒有的帳號，哪個指令都做不到，網頁才行。/ Every command asks for a code first: for an account without any, none of them can do it and the web app can.
+        for (methods, totp, can) in [(json!(["passkey", "totp"]), true, true), (json!(["passkey"]), false, false)] {
+            let mut none = sample();
+            (none["methods"], none["totp_enabled"], none["recovery_codes_remaining"]) = (methods, json!(totp), json!(0));
+            let text = crate::tapi::strip_ansi(&ui::render_to(&status_groups(&none, now), false, 78));
+            assert!(text.contains("! recovery codes     0 left") && text.contains("telepy mfa ") == can && text.contains("Preferences → Security") != can, "{text}");
+        }
         let off = json!({"mfa_enabled": false, "totp_enabled": false, "totp_enabled_at": null, "passkeys": [], "recovery_codes_remaining": 0});
         let text = crate::tapi::strip_ansi(&ui::render_to(&status_groups(&off, now), false, 78));
         assert!(text.contains("! two-step sign-in   off") && text.contains("telepy mfa totp add") && text.contains("telepy mfa passkey add"), "{text}");

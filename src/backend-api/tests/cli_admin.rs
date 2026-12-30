@@ -227,6 +227,11 @@ async fn a_cli_sign_in_reads_and_every_write_needs_a_fresh_code() {
     let r = app.request(Method::DELETE, &link, Some(&cli), Some(json!({"reauth": {"method": "recovery_code", "code": recovery[1]}}))).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
 
+    // 復原碼用光了：只列驗證器的碼。/ The recovery codes used up: only the authenticator's code is listed.
+    sqlx::query("UPDATE telepy_recovery_code SET used_at = created_at").execute(&app.state.db.write).await.unwrap();
+    let r = app.request(Method::DELETE, &link, Some(&cli), Some(json!({}))).await;
+    assert_eq!((r.json["methods"].clone(), r.json["error"].as_str()), (json!(["totp"]), Some("Confirm it's you with a code from your authenticator app.")), "{}", r.text);
+
     // 網頁登入照舊：建立帳號要證明（有因素了），收回連結不問。/ The web as before.
     let r = app.post("/api/user/users", Some(&web), json!({"username": "erin"})).await;
     assert_eq!(r.json["code"], "reauth_required", "{}", r.text);

@@ -16,14 +16,15 @@ export function codeKinds(methods: readonly MfaMethod[]): CodeKind[] {
 }
 
 /**
- * 登入的第二步為什麼在問：帳號設了什麼。只說它有的，而且在這裡用得了的（`passkeysWork`）；純函式。
+ * 登入的第二步為什麼在問：帳號設了什麼。只說它有的，而且在這裡用得了的（`passkeysWork`）；一樣都沒有，就說該去哪裡、找誰。純函式。
  * Why the sign-in has a second step: what the account has set up. Names only what it has and what works here
- * (`passkeysWork`). Pure.
+ * (`passkeysWork`); with nothing of that, it says where to go and whom to ask. Pure.
  */
 export function secondStepWhy(methods: readonly MfaMethod[], passkeysWork: boolean): TranslationKey {
     const passkey = methods.includes("passkey") && passkeysWork;
     if (methods.includes("totp")) return passkey ? "login.mfaWhyBoth" : "login.mfaWhyTotp";
-    return passkey ? "login.mfaWhyPasskey" : "login.mfaWhyNoPasskeyHere";
+    if (passkey) return "login.mfaWhyPasskey";
+    return methods.includes("recovery_code") ? "login.mfaWhyNoPasskeyHere" : "login.mfaWhyNothingHere";
 }
 
 /** 再驗證 / 登入第二步的證明。/ A second-factor proof (login step or re-authentication). */

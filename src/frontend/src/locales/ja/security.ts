@@ -33,6 +33,7 @@ export const security: Record<keyof typeof source, string> = {
     "security.totpDisabled": "認証アプリを無効にしました",
     "security.recoveryCodes": "リカバリーコード",
     "security.recoveryRemaining": "未使用のコードが {count} 個あります。パスキーとスマートフォンを失ったときに 1 回ずつ使えます。",
+    "security.recoveryNone": "すべて使い切りました。新しいコードを生成してください。1 つもないと、パスキーとスマートフォンを失ったときにサインインできなくなります。",
     "security.recoveryRegenerate": "新しいコードを生成",
     "security.recoveryRegenerateConfirm": "新しいリカバリーコードを生成しますか？現在のコードは使えなくなります。",
     "security.recoveryRegenerated": "新しいリカバリーコードを生成しました",
@@ -43,6 +44,7 @@ export const security: Record<keyof typeof source, string> = {
     "security.recoveryDone": "保存しました",
     "security.reauthTitle": "本人確認",
     "security.reauthDescription": "この操作には追加の確認が必要です。",
+    "security.reauthNothingHere": "このブラウザまたはアドレスではパスキーを使えず、リカバリーコードも使い切っています。パスキーを使える環境で操作してください。",
 
     "security.reauthUsePasskey": "パスキーを使う",
     "security.codeTotp": "認証アプリのコード",
