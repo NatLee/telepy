@@ -286,7 +286,7 @@ impl From<sqlx::Error> for WriteError {
 /// 把 `before` 到 `after` 不同的地方寫進去，回寫完的樣子（新的分享和群組分享有了真的編號）。沒提交就什麼都沒寫。
 /// Writes what differs between `before` and `after`, and returns how it stands once written (new shares and group shares
 /// have their real ids). Nothing is written until the transaction is committed.
-pub async fn write(tx: &mut AccessTx, before: &World, after: &World) -> Result<World, WriteError> {
+pub async fn write(tx: &mut AccessTx<'_>, before: &World, after: &World) -> Result<World, WriteError> {
     let c = tx.conn();
     let mut out = after.clone();
     for (request, d) in after.decided.iter().filter(|(id, _)| !before.decided.contains_key(id)) {
@@ -595,9 +595,9 @@ mod tests {
         World { now: String::new(), people: BTreeMap::new(), decided: BTreeMap::new(), ..w.clone() }
     }
     async fn change(db: &Db, before: &World, after: &World) -> Result<World, WriteError> {
-        let mut tx = AccessTx::for_tests(db).await;
-        let done = write(&mut tx, before, after).await?;
-        tx.done().await;
+        let mut tx = db.begin_write().await?;
+        let done = write(&mut AccessTx::for_tests(&mut tx), before, after).await?;
+        tx.commit().await?;
         Ok(done)
     }
 

@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 
 pub use catalog::Kind;
 use format::Format;
@@ -524,9 +525,9 @@ impl Webhooks {
     }
 
     /// 自訂 header 密封後存起來（空的就清掉）。/ Seal and store the custom headers (empty clears them).
-    pub async fn set_headers(&self, id: i64, headers: &[Header]) -> sqlx::Result<()> {
+    pub async fn set_headers(&self, conn: &mut SqliteConnection, id: i64, headers: &[Header]) -> sqlx::Result<()> {
         let sealed = if headers.is_empty() { String::new() } else { self.vault.seal(&Self::headers_aad(id), &serde_json::to_vec(headers).unwrap_or_default()) };
-        db::webhooks::set_headers(&self.db, id, &sealed).await
+        db::webhooks::set_headers(conn, id, &sealed).await
     }
 
     /// 解開自訂 header；解不開（換了 SECRET_KEY）回 None。/ Open the custom headers; None when SECRET_KEY changed.
@@ -542,15 +543,15 @@ impl Webhooks {
     /// The signing secret, created on first use; None when it cannot be opened (SECRET_KEY changed).
     pub async fn secret(&self, row: &WebhookRow) -> Option<String> {
         if row.secret.is_empty() {
-            return self.rotate_secret(row.id).await.ok().flatten();
+            return self.rotate_secret(&mut *self.db.write.acquire().await.ok()?, row.id).await.ok().flatten();
         }
         self.vault.open(&Self::aad(row.id), &row.secret).and_then(|b| String::from_utf8(b).ok())
     }
 
     /// 換一把新的簽章密鑰。/ Replace the signing secret.
-    pub async fn rotate_secret(&self, id: i64) -> sqlx::Result<Option<String>> {
+    pub async fn rotate_secret(&self, conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<String>> {
         let secret = sign::new_secret();
-        let kept = db::webhooks::set_secret(&self.db, id, &self.vault.seal(&Self::aad(id), secret.as_bytes())).await?;
+        let kept = db::webhooks::set_secret(conn, id, &self.vault.seal(&Self::aad(id), secret.as_bytes())).await?;
         Ok(kept.then_some(secret))
     }
 
@@ -729,7 +730,15 @@ impl Webhooks {
 
     /// 暫停並通知擁有者（全站的通知每個管理員）。/ Pause, and tell the owner (every admin for a site webhook).
     async fn pause(&self, id: i64) {
-        let row = match db::webhooks::pause(&self.db, id, PAUSE_AFTER, "failing").await {
+        // 日誌寫不進去也照樣暫停：這是 Telepy 自己做的，沒有人在那裡看到錯誤。/ Paused even when the log can't take its line: Telepy does it by itself, and nobody is there to see the error.
+        let paused = self.events.take_back(async |change| {
+            let paused = db::webhooks::pause(change.conn(), id, PAUSE_AFTER, "failing").await?;
+            if let Some(row) = paused.as_ref().filter(|row| row.is_site()) {
+                change.tell("webhook", None, &format!("{} paused {}: {PAUSE_AFTER} deliveries in a row failed", Actor::time(), site_wide(row))).await?;
+            }
+            Ok::<_, sqlx::Error>(paused)
+        });
+        let row = match paused.await {
             Ok(Some(row)) => row,
             Ok(None) => return,
             Err(e) => {
@@ -739,9 +748,6 @@ impl Webhooks {
         };
         self.invalidate();
         tracing::warn!(webhook = row.id, failures = PAUSE_AFTER, "webhook paused after repeated failures");
-        if row.is_site() {
-            self.events.event("webhook", None, None, None, format!("{} paused {}: {PAUSE_AFTER} deliveries in a row failed", Actor::time(), site_wide(&row))).await;
-        }
         let users: Vec<i64> = if row.is_site() {
             sqlx::query_scalar("SELECT id FROM auth_user WHERE is_superuser = 1 AND is_active = 1").fetch_all(&self.db.read).await.unwrap_or_default()
         } else {

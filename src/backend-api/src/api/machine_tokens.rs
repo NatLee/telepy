@@ -32,7 +32,7 @@ use crate::auth::mcp::Credential;
 use crate::auth::AuthUser;
 use crate::db::{self, api_tokens::ApiToken, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
-use crate::gateway::event_log::Lines;
+use crate::gateway::event_log::{Lines, LoggedChange};
 use crate::permissions;
 use crate::state::AppState;
 use crate::util::{bare_or_quoted, db_time, quoted};
@@ -144,13 +144,11 @@ pub async fn made_by(state: &AppState, t: &Tunnel, creator: i64) -> ApiResult<Ve
 /// moment can't be kept, and then there is no line. Whether it can be kept
 /// is for `access_change::ending`: whoever takes it over has to manage the tunnel afterwards, so nobody can park a token
 /// under the owner's name on their own way out.
-pub async fn adopt(state: &AppState, t: &Tunnel, k: &ApiToken, made_by: &str, Doer(keeper, by): &Doer) -> ApiResult<()> {
-    let mut change = state.gateway.event_log().change().await?;
+pub async fn adopt(change: &mut LoggedChange, t: &Tunnel, k: &ApiToken, made_by: &str, Doer(keeper, by): &Doer) -> sqlx::Result<()> {
     if db::api_tokens::set_created_by(change.conn(), k.id, keeper.id).await? {
         let name = &keeper.username;
         let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{name} looks after it now, and it ends when {name} no longer manages the tunnel") };
         change.tell("machine_token", Some(t.id), &format!("{by} kept the tunnel token {} ({}…) made by {made_by}; {now}", quoted(&k.name), k.prefix)).await?;
-        change.commit().await?;
     }
     Ok(())
 }

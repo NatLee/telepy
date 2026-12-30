@@ -1,15 +1,15 @@
 //! 誰能用哪條通道，只在這裡改。
 //!
-//! [`run`] 一次做一個改動：讀出相關的通道 → 時間到了的先收掉 → 算出誰從什麼變成什麼（[`lines`]）→ 過規矩（[`judge`]）→ 一次寫完 →
-//! 照同一份清單檢查連線、寫紀錄、通知。新的改法加在 [`Change`]，規矩、紀錄和寫入就都認得它。寫那幾張表要有 [`AccessTx`]，只有這裡
-//! 開得出來，所以沒有別的路可以改。
+//! [`run`] 一次做一個改動：讀出相關的通道 → 時間到了的先收掉 → 算出誰從什麼變成什麼（[`lines`]）→ 過規矩（[`judge`]）→ 跟日誌裡的每一行一次寫完 →
+//! 照同一份清單檢查連線、通知。新的改法加在 [`Change`]，規矩、紀錄和寫入就都認得它。寫那幾張表要有 [`AccessTx`]，只有這裡
+//! 給得出來，所以沒有別的路可以改。
 //!
 //! The one place that changes who may use which tunnel.
 //!
 //! [`run`] makes one change at a time: read the tunnels in question → end what has run out → work out who goes from what
-//! to what ([`lines`]) → check the rules ([`judge`]) → write it in one go → check connections, log and tell people, all
+//! to what ([`lines`]) → check the rules ([`judge`]) → write it in one go with every line of the log → check connections and tell people, all
 //! from that same list. A new kind of change goes into [`Change`], and the rules, the log and the write know it from
-//! there. Writing those tables takes an [`AccessTx`], which only this module can open, so there is no other way round.
+//! there. Writing those tables takes an [`AccessTx`], which only this module can give, so there is no other way round.
 
 mod actor;
 mod answers;
@@ -180,10 +180,13 @@ async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     if let Some(why) = as_said(state, &ask, &before, &after, &verdict.lines).await? {
         return Err(Stopped::Beyond { why, web_only: only::web_only(&before, &ask.changes) });
     }
-    ending::keep(state, &ask.actor, &verdict.go_ahead()?.ending).await?;
-    let after = write(state, &before, &after).await?;
-    let lines = lines(&before, &after);
-    Round { before: &before, after: &after, lines: &lines, actor: &ask.actor, changes: &ask.changes, told: &ask.told }.follow_up(state).await;
+    let ending = verdict.go_ahead()?.ending;
+    let mut change = state.gateway.event_log().change().await?;
+    ending::keep(state, &mut change, &ask.actor, &ending).await?;
+    let round = Round::write(&mut change, (&before, &after), lines, &ask.actor, &ask.changes).await?;
+    change.commit().await?;
+    round.follow_up(state, &ask.told).await;
+    let Round { after, lines, .. } = round;
     drop(turn);
     state.access.changed.notify_waiters();
     let tokens_revoked = revoke_tokens(state, &lines, &ask.changes).await;
@@ -322,9 +325,9 @@ async fn verdict(state: &AppState, ask: &Ask, before: &World, after: &World) -> 
     Ok(Verdict { lines, ending, refused })
 }
 
-/// 這個範圍現在的樣子。時間到了的先收掉、寫好、說出來，才不會算到接下來那個改動的頭上。
+/// 這個範圍現在的樣子。時間到了的先收掉、寫好、說出來，才不會算到接下來那個改動的頭上。日誌寫不進去也照樣收掉：時間到了就是到了。
 /// How the scope stands now. What has run out is ended, written and told first, so the change that follows does not get
-/// the credit for it.
+/// the credit for it. It ends even when the log can't take its line: its time is over.
 async fn current(state: &AppState, scope: &Scope) -> Result<(World, Ended), Stopped> {
     let stored = access_world::load(&state.db, scope).await?;
     let settled = stored.apply(&[])?;
@@ -332,19 +335,11 @@ async fn current(state: &AppState, scope: &Scope) -> Result<(World, Ended), Stop
     if settled == stored {
         return Ok((stored, ended));
     }
-    let settled = write(state, &stored, &settled).await?;
-    let lines = overdue(&stored, &settled);
-    let round = Round { before: &stored, after: &settled, lines: &lines, actor: &Actor::time(), changes: &[], told: &BTreeSet::new() };
-    round.follow_up(state).await;
+    let time = Actor::time();
+    let round = state.gateway.event_log().take_back(async |change| Round::write(change, (&stored, &settled), overdue, &time, &[]).await).await?;
+    round.follow_up(state, &BTreeSet::new()).await;
     (ended.shares, ended.temporary) = round.ended();
-    Ok((settled, ended))
-}
-
-async fn write(state: &AppState, before: &World, after: &World) -> Result<World, Stopped> {
-    let mut tx = AccessTx::begin(&state.db).await?;
-    let written = access_world::write(&mut tx, before, after).await?;
-    tx.commit().await?;
-    Ok(written)
+    Ok((round.after, ended))
 }
 
 /// 通道 token 跟著建立它的人：不再管得了那條通道、或帳號停用了，就撤銷。這裡沒做成的，到期那一輪會補上。

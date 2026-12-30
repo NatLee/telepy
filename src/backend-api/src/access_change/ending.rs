@@ -20,6 +20,7 @@ use crate::api::machine_tokens;
 use crate::db;
 use crate::db::api_tokens::ApiToken;
 use crate::error::{ApiError, ApiResult};
+use crate::gateway::event_log::LoggedChange;
 use crate::state::AppState;
 
 pub(super) struct Ending {
@@ -65,13 +66,13 @@ pub(super) fn cannot_keep(ending: &[Ending]) -> Option<ApiError> {
     Some(coded(StatusCode::CONFLICT, "cannot_keep", msg, vec![("tokens", json!(tokens))]))
 }
 
-/// 留下該留的。要在寫之前：寫完到留下之間，別處的清理可能就把它們撤銷了。
-/// Keeps the ones to keep. Before the write: between it and this, a clean-up elsewhere could revoke them.
-pub(super) async fn keep(state: &AppState, by: &Actor, ending: &[Ending]) -> ApiResult<()> {
+/// 留下該留的，跟那個改動一起成立：沒改成的話，它們也還是原來那個人的。
+/// Keeps the ones to keep, holding together with the change they are kept for: when that isn't made, they are still their maker's.
+pub(super) async fn keep(state: &AppState, change: &mut LoggedChange, by: &Actor, ending: &[Ending]) -> ApiResult<()> {
     for e in ending.iter().filter(|e| e.to_keep) {
         let Some(keeper) = e.keeper else { continue };
         if let Some(keeper) = db::users::by_id(&state.db, keeper).await? {
-            machine_tokens::adopt(state, &e.tunnel, &e.token, &e.made_by, &Doer(keeper, by.clone())).await?;
+            machine_tokens::adopt(change, &e.tunnel, &e.token, &e.made_by, &Doer(keeper, by.clone())).await?;
         }
     }
     Ok(())

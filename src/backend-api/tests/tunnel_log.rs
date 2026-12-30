@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use common::log::{api_token, code_now, different, everything, login, proof, said, set_up_totp, steps, tunnel, user_id};
 use common::{line, lines_of, share, TestApp};
-use telepy_server::access_change::Change;
+use telepy_server::access_change::{settle_due, Change};
 use telepy_server::db;
 use telepy_server::device_keys::authorized_keys::parse_public_key;
 use telepy_server::lan::schedule::run_once;
@@ -263,7 +263,7 @@ async fn a_setting_is_told_when_it_changes() {
 async fn a_change_whose_line_cannot_be_written_is_not_made() {
     let app = common::spawn().await;
     let db = &app.state.db;
-    let (_, bob) = app.admin_and_user("nat", "bob").await;
+    let (nat, bob) = app.admin_and_user("nat", "bob").await;
     let (ann, kim, eve) = (app.login("ann", "pw").await, app.login("kim", "pw").await, app.login("eve", "pw").await);
     let nas = tunnel(&app, &bob, "nas", 41001).await;
     let (pi, root) = (login(&app, &bob, nas, "pi").await, login(&app, &bob, nas, "root").await);
@@ -298,6 +298,17 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     let attic = tunnel(&app, &ann, "attic", 41003).await;
     let secret = set_up_totp(&app, &ann).await;
     said(&app, &ann, Method::POST, "/api/auth/mfa/totp/enable", json!({"code": code_now(&secret)})).await;
+    // ann 經由 bob 的群組用得到 nas；另外兩個群組還沒分享到它。/ ann has nas through a group of bob's; two other groups don't have it yet.
+    let (nats, anns, kims) = (user_id(&app, "nat").await, user_id(&app, "ann").await, user_id(&app, "kim").await);
+    let group = async |area: &str, token: &str, name: &str| made(area, token, json!({"name": name})).await["created_id"].clone();
+    let (crew, night) = (group("/api/user/groups", &bob, "crew").await, group("/api/user/groups", &bob, "night").await);
+    let ops = group("/api/access/share-groups", &nat, "ops").await;
+    made(&format!("/api/user/groups/{crew}/members"), &bob, json!({"add": [anns]})).await;
+    let shared = made(&of("group-shares"), &bob, json!({"group_id": crew})).await["shares"][0]["id"].clone();
+    // 兩個全站的 webhook，其中一個 bob 已經讓 nas 退出了。/ Two site-wide webhooks; bob has opted nas out of one already.
+    let hook = async |name: &str| made("/api/webhooks", &nat, json!({"scope": "site", "name": name, "url": "http://127.0.0.1:9/in", "events": ["tunnel.offline"], "mode": "default"})).await["webhook"]["id"].clone();
+    let (pager, quiet) = (hook("pager").await, hook("quiet").await);
+    said(&app, &bob, Method::PUT, &format!("/api/webhooks/{quiet}/optout"), json!({"tunnel_ids": [nas]})).await;
 
     sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&db.write).await.unwrap();
     let mut wrong = Vec::new();
@@ -327,6 +338,30 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
         (&eve, Method::POST, of("access-requests"), more),
         (&bob, Method::POST, format!("/api/reverse/access-requests/{asked}/deny"), json!({})),
         (&kim, Method::DELETE, format!("/api/reverse/access-requests/{asked}"), json!({})),
+        // 誰能用它。/ Who may use it.
+        (&bob, Method::POST, format!("/api/reverse/access-requests/{asked}/approve"), json!({})),
+        (&bob, Method::PATCH, format!("{LOGINS}/{pi}"), json!({"username": "ops"})),
+        (&bob, Method::DELETE, format!("{LOGINS}/{root}"), json!({})),
+        (&bob, Method::POST, format!("/tunnels/share/{nas}"), json!({"shared_with_user_id": anns, "permission_type": "view", "allowed_target_username_ids": [pi]})),
+        (&bob, Method::PATCH, format!("/tunnels/share/{nas}/{kims}/allowed-usernames"), json!({"allowed_target_username_ids": [pi, root]})),
+        (&bob, Method::PATCH, format!("/tunnels/share/{nas}/{kims}/expiry"), json!({"expires_at": "2099-01-01"})),
+        (&bob, Method::PATCH, format!("/tunnels/update-permission/{nas}/{kims}"), json!({"permission_type": "edit"})),
+        (&bob, Method::DELETE, format!("/tunnels/unshare/{nas}/{kims}"), json!({})),
+        (&bob, Method::POST, of("group-shares"), json!({"group_id": night})),
+        (&bob, Method::PATCH, of(&format!("group-shares/{shared}")), json!({"permission_type": "edit"})),
+        (&bob, Method::DELETE, of(&format!("group-shares/{shared}")), json!({})),
+        (&bob, Method::POST, format!("/api/user/groups/{crew}/members"), json!({"add": [nats]})),
+        (&ann, Method::DELETE, format!("/api/user/groups/{crew}/membership"), json!({})),
+        (&bob, Method::DELETE, format!("/api/user/groups/{crew}"), json!({})),
+        (&nat, Method::POST, format!("/api/access/share-groups/{ops}/members"), json!({"add": [kims]})),
+        (&nat, Method::DELETE, format!("/api/access/share-groups/{ops}"), json!({})),
+        // 全站的 webhook，和退出它。/ Site-wide webhooks, and opting out of one.
+        (&nat, Method::POST, "/api/webhooks".into(), json!({"scope": "site", "url": "http://127.0.0.1:9/two", "events": ["tunnel.offline"]})),
+        (&nat, Method::PATCH, format!("/api/webhooks/{pager}"), json!({"name": "ops", "all_tunnels": false, "tunnel_ids": [nas], "headers": [{"name": "X-Team", "value": "ops"}]})),
+        (&nat, Method::POST, format!("/api/webhooks/{pager}/secret"), json!({})),
+        (&nat, Method::DELETE, format!("/api/webhooks/{pager}"), json!({})),
+        (&bob, Method::PUT, format!("/api/webhooks/{pager}/optout"), json!({"tunnel_ids": [nas]})),
+        (&bob, Method::DELETE, format!("/api/webhooks/{quiet}/optout"), json!({})),
         (&bob, Method::DELETE, format!("{KEYS}/{nas}"), json!({})),
     ] {
         let before = everything(&app).await;
@@ -339,22 +374,32 @@ async fn a_change_whose_line_cannot_be_written_is_not_made() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Telepy 為了安全自己收回的不等日誌，跟人做的改動不一樣：設定的人停用了，他設的重掃、他建的通道 token 都停。那兩行寫不進資料庫，就只在文字檔裡。
+/// Telepy 為了安全自己收回的不等日誌，跟人做的改動不一樣：設定的人停用了，他設的重掃、他建的通道 token 都停；時間到了的分享和暫時的帳號也收掉。
+/// 那幾行寫不進資料庫，就只在文字檔裡。
 /// What Telepy takes back by itself, to be safe, doesn't wait for the log, unlike what people change: whoever made them was disabled, so the rescan they set and
-/// the tunnel token they made both end. The two lines can't be written to the database, and are in the text file only.
+/// the tunnel token they made both end; and a share and a temporary account whose time has come are over. The lines can't be written to the database, and are in
+/// the text file only.
 #[tokio::test]
 async fn what_telepy_takes_back_by_itself_does_not_wait_for_the_log() {
     let app = common::spawn().await;
     let db = &app.state.db;
     let (_, bob) = app.admin_and_user("nat", "bob").await;
-    let lee = app.login("lee", "pw").await;
+    let (lee, kim) = (app.login("lee", "pw").await, app.login("kim", "pw").await);
+    app.login("eve", "pw").await;
     let nas = tunnel(&app, &bob, "nas", 41001).await;
-    login(&app, &bob, nas, "pi").await;
-    share(&app.state, nas, user_id(&app, "bob").await, user_id(&app, "lee").await, Permission::Admin, &[]).await;
+    let (pi, root) = (login(&app, &bob, nas, "pi").await, login(&app, &bob, nas, "root").await);
+    let bobs = user_id(&app, "bob").await;
+    for (who, level) in [("lee", Permission::Admin), ("kim", Permission::View), ("eve", Permission::View)] {
+        share(&app.state, nas, bobs, user_id(&app, who).await, level, &[pi]).await;
+    }
     let of = |what: &str| format!("/api/reverse/server/{nas}/{what}");
-    said(&app, &lee, Method::PUT, &of("lan/schedule"), json!({"every_secs": 86_400})).await;
+    said(&app, &lee, Method::PUT, &of("lan/schedule"), json!({"every_secs": 86_400, "username": "pi"})).await;
     said(&app, &lee, Method::POST, &of("machine-tokens"), json!({"name": "ci", "scopes": ["tunnels:read"], "account": "pi", "expires_at": "2099-01-01T00:00:00Z"})).await;
+    let asked = app.post(&of("access-requests"), Some(&kim), json!({"account_ids": [root], "duration_secs": 3600})).await.json["id"].clone();
+    said(&app, &bob, Method::POST, &format!("/api/reverse/access-requests/{asked}/approve"), json!({})).await;
     for sql in [
+        "UPDATE tunnels_tunnelsharingallowedusername SET expires_at = '2020-01-01 00:00:00.000000' WHERE expires_at IS NOT NULL",
+        "UPDATE tunnels_tunnelsharing SET expires_at = '2020-01-01 00:00:00.000000' WHERE shared_with_id = (SELECT id FROM auth_user WHERE username = 'eve')",
         "UPDATE telepy_lan_schedule SET next_at = '2020-01-01 00:00:00.000000'",
         "UPDATE auth_user SET is_active = 0 WHERE username = 'lee'",
         // 磁碟滿了就會這樣：連那個改動一起退掉。/ What a full disk does: the change itself is taken back too.
@@ -363,15 +408,30 @@ async fn what_telepy_takes_back_by_itself_does_not_wait_for_the_log() {
         sqlx::query(sql).execute(&db.write).await.unwrap();
     }
 
-    let (ended, lines) = lines_of(&app, async {
+    let ((over, ended), lines) = lines_of(&app, async {
+        let over = settle_due(&app.state).await.unwrap();
         run_once(&app.state).await;
-        telepy_server::api::machine_tokens::sweep(&app.state, Some(nas)).await.unwrap()
+        (over, telepy_server::api::machine_tokens::sweep(&app.state, Some(nas)).await.unwrap())
     })
     .await;
     let left = (db::lan::schedule(db, nas).await.unwrap().is_some(), db::api_tokens::live_machine_with_creator(db, Some(nas)).await.unwrap().len());
-    assert_eq!((ended, left, lines), (1, (false, 0), vec![]));
+    assert_eq!((over.shares, over.temporary, ended, left, lines), (1, 1, 1, (false, 0), vec![]));
+    let has: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT u.username, COUNT(a.tunnel_sharing_id) FROM tunnels_tunnelsharing s JOIN auth_user u ON u.id = s.shared_with_id LEFT JOIN tunnels_tunnelsharingallowedusername a ON a.tunnel_sharing_id = s.id \
+         WHERE s.tunnel_id = ? GROUP BY 1 ORDER BY 1",
+    )
+    .bind(nas)
+    .fetch_all(&db.read)
+    .await
+    .unwrap();
+    assert_eq!(has, [("kim".to_string(), 1), ("lee".to_string(), 1)], "eve's share is over, and kim is back to one account");
     let text = std::fs::read_to_string(&app.state.config.ssh_logs_path).unwrap();
-    for line in ["  Scheduled LAN scan removed: the person who set it is no longer active\n", "  Telepy itself revoked the tunnel token \"ci\" ("] {
+    for line in [
+        "  eve's own share of \"nas\" expired\n",
+        "  temporary access for kim ended: root\n",
+        "  Scheduled LAN scan removed: the person who set it is no longer active\n",
+        "  Telepy itself revoked the tunnel token \"ci\" (",
+    ] {
         assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
     }
 }
@@ -473,9 +533,10 @@ async fn a_line_keeps_the_number_its_tunnel_had() {
     login(&app, &bob, nas, "pi").await;
     said(&app, &bob, Method::PATCH, &format!("{KEYS}/{nas}"), json!({"reverse_port": 41002})).await;
     said(&app, &bob, Method::PUT, &format!("/api/reverse/server/{nas}/labels"), json!({"labels": ["prod"]})).await;
+    share(&app.state, nas, user_id(&app, "bob").await, user_id(&app, "nat").await, Permission::View, &[]).await;
     said(&app, &bob, Method::DELETE, &format!("{KEYS}/{nas}"), json!({})).await;
     let lines: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT event, port FROM telepy_gateway_event WHERE tunnel_id = ? ORDER BY id").bind(nas).fetch_all(&app.state.db.read).await.unwrap();
-    let want = [("tunnel_created", 41001), ("login_account", 41001), ("reverse_port_changed", 41002), ("tunnel_changed", 41002), ("tunnel_deleted", 41002)];
+    let want = [("tunnel_created", 41001), ("login_account", 41001), ("reverse_port_changed", 41002), ("tunnel_changed", 41002), ("share", 41002), ("tunnel_deleted", 41002)];
     assert_eq!(lines, want.map(|(kind, port)| (kind.to_string(), Some(port))));
 }
 

@@ -371,10 +371,9 @@ async fn cancel(State(state): State<AppState>, Doer(me, by): Doer, Path(rid): Pa
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 暫時的授權結束了：記一筆，告訴本人，讓能決定申請的人的畫面重新整理。
-/// Temporary access ended: log it, tell the person, and have the pages of those who decide requests refresh.
-pub(crate) async fn tell_ended(state: &AppState, t: &Tunnel, user_id: i64, who: &str, asked: &str) -> ApiResult<()> {
-    state.gateway.event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("temporary access for {who} ended: {asked}")).await;
+/// 暫時的授權結束了：告訴本人，讓能決定申請的人的畫面重新整理。
+/// Temporary access ended: tell the person, and have the pages of those who decide requests refresh.
+pub(crate) async fn tell_ended(state: &AppState, t: &Tunnel, user_id: i64, asked: &str) -> ApiResult<()> {
     state.hub.notify_user(
         user_id,
         &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id, "temporary_ended": true,

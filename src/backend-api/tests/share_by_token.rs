@@ -398,6 +398,16 @@ async fn a_token_to_keep_is_kept_or_nothing_is_done() {
         assert_eq!((&told.json["refused"], &told.json["tokens"][0]["keep"]), (&real.json, &json!(false)), "{who}: {}", told.text);
         assert_eq!((s.shares().await, s.tunnel_tokens().await), before, "{who}");
     }
+    // 改動自己的那一行寫不進日誌：分享還在，token 也還是原來那個人的，日誌也沒說留下了。
+    // The change's own line can't be written: the share is still there, the token is still its maker's, and the log doesn't say that it was kept.
+    let db = &s.lab.app.state.db;
+    sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event WHEN NEW.event = 'share' BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&db.write).await.unwrap();
+    let said = s.log(&["machine_token"]).await;
+    let r = s.send(&s.alice.token, None, keep(&[oven])).await;
+    assert_eq!((r.status, s.shares().await, s.tunnel_tokens().await), (StatusCode::INTERNAL_SERVER_ERROR, before.0, before.1), "{}", r.text);
+    assert_eq!(s.log(&["machine_token"]).await, said);
+    sqlx::query("DROP TRIGGER no_lines").execute(&db.write).await.unwrap();
+
     // 還管得了的人，跟著失效的哪一把都留得住，不只是 carol 建的。/ Whoever still manages it can keep any that would end, not only those carol made.
     let r = s.send(&s.alice.token, None, keep(&[oven])).await;
     assert_eq!((r.status, &r.json["machine_tokens_revoked"], s.tunnel_tokens().await), (StatusCode::OK, &json!(1), json!({ "oven": "alice" })), "{}", r.text);

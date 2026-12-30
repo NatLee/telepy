@@ -13,6 +13,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{routing::post, Router};
 use common::lab::{free_port, Lab, LabKey};
+use common::log::tunnel;
 use common::wait::{self, LIMIT};
 use serde_json::{json, Value};
 use telepy_server::permissions::Permission;
@@ -299,11 +300,66 @@ async fn site_webhooks_get_the_curated_events() {
     assert!(logs.json.as_array().unwrap().iter().any(|e| e["event"] == "webhook"), "{}", logs.text);
 }
 
+/// 兩個管理員同一刻存同一個全站 webhook：沒送的欄位照對方剛存好的留著，誰也不會把對方改的又改回去；兩個人存的是一樣的，就只說一次。
+/// Two administrators save one site-wide webhook in the same moment: a field somebody didn't send stays as the other has just saved it, so neither puts back what the
+/// other changed. When both save the same, it is told once.
+#[tokio::test]
+async fn a_webhook_saved_by_two_at_once_keeps_what_both_changed() {
+    let app = common::spawn().await;
+    let (nat, bob) = app.admin_and_user("nat", "bob").await;
+    let nas = tunnel(&app, &bob, "nas", 41001).await;
+    let made = app.post("/api/webhooks", Some(&nat), json!({"scope": "site", "name": "ops", "url": "http://127.0.0.1:9/in", "events": ["tunnel.offline"]})).await;
+    let path = format!("/api/webhooks/{}", made.json["webhook"]["id"]);
+    let headers = json!([{"name": "X-Team", "value": "ops"}]);
+    for (one, other, said) in [
+        (json!({"name": "pager"}), json!({"delay": 300}), &["delay 60 s → 300 s", "name \"ops\" → \"pager\""][..]),
+        (json!({"all_tunnels": false, "tunnel_ids": [nas]}), json!({"headers": headers}), &["headers", "only for nas"]),
+        (json!({"language": "ja"}), json!({"language": "ja"}), &["language en → ja"]),
+    ] {
+        let writer = app.state.db.write.acquire().await.unwrap();
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(writer);
+        };
+        let save = |body: &Value| app.patch(&path, Some(&nat), body.clone());
+        let ((a, b, ()), told) = common::lines_of(&app, async { tokio::join!(save(&one), save(&other), release) }).await;
+        assert_eq!((a.status, b.status), (StatusCode::OK, StatusCode::OK), "{} {}", a.text, b.text);
+        let mut saved = app.get(&path, Some(&nat)).await.json;
+        saved["tunnel_ids"] = saved["tunnels"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
+        for (field, value) in [&one, &other].into_iter().flat_map(|sent| sent.as_object().unwrap()) {
+            assert_eq!(&saved[field], value, "{field} of {one} and {other}: {saved}");
+        }
+        let mut what: Vec<&str> = told.iter().map(|(_, line)| line.rsplit_once("): ").unwrap_or_else(|| panic!("{line}")).1).collect();
+        what.sort_unstable();
+        assert_eq!(what, said, "{told:?}");
+    }
+}
+
+/// 還差一個就到上限的人，同一刻新增兩個：只進得去一個。/ Somebody one below the limit adds two in the same moment: only one gets in.
+#[tokio::test]
+async fn two_webhooks_added_at_once_do_not_both_pass_the_limit() {
+    let app = common::spawn().await;
+    let (nat, bob) = app.admin_and_user("nat", "bob").await;
+    let r = app.post("/api/site/settings", Some(&nat), json!({"notify_max_webhooks": 1, "notify_private_targets": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let writer = app.state.db.write.acquire().await.unwrap();
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(writer);
+    };
+    let add = || app.post("/api/webhooks", Some(&bob), json!({"url": "http://127.0.0.1:9/in", "events": ["tunnel.offline"]}));
+    let (one, other, ()) = tokio::join!(add(), add(), release);
+    let (made, refused) = if one.status == StatusCode::CREATED { (one, other) } else { (other, one) };
+    assert_eq!((made.status, refused.status, refused.json["code"].as_str()), (StatusCode::CREATED, StatusCode::BAD_REQUEST, Some("limit")), "{} {}", made.text, refused.text);
+    assert_eq!(app.get("/api/webhooks", Some(&bob)).await.json["mine"].as_array().unwrap().len(), 1);
+}
+
 /// 全站的 webhook 被 Telepy 暫停了，稽核日誌有一行；自己的那一個只跟擁有者有關，擁有者收得到通知，不在這裡說。最後一次還在送的時候，管理員改了它的
-/// 名字和網址：那一行說的是現在這一個，也就是被關掉的那一個。
+/// 名字和網址：那一行說的是現在這一個，也就是被關掉的那一個。日誌寫不進去也照樣暫停：這是 Telepy 自己做的，沒有人在那裡看到錯誤；那一行就只在文字檔裡。
 /// A site-wide webhook that Telepy paused leaves a line in the audit log; one's own concerns its owner alone, who is told, and isn't here. While
 /// the last delivery was on its way an administrator renamed it and changed its address: the line tells it as it is now, which is what was
-/// switched off.
+/// switched off. It is paused all the same when the log can't take the line, for Telepy does it by itself and nobody is there to see the error; the line is
+/// then in the text file only.
 #[tokio::test]
 async fn a_paused_site_webhook_is_in_the_log() {
     let Some(lab) = Lab::start().await else { return };
@@ -321,20 +377,29 @@ async fn a_paused_site_webhook_is_in_the_log() {
     let hooks = lab.app.state.webhooks.clone();
     hooks.set_retry_delays(vec![]);
     let me = db::users::by_username(&lab.app.state.db, "admin").await.unwrap().unwrap().id;
-    let fail = async {
+    let fail = async |paused: &[i64]| {
         for _ in 0..telepy_server::webhooks::PAUSE_AFTER {
             for kind in [Kind::AccountSignIn, Kind::AccountSignInFailed] {
                 hooks.emit(Event::new(kind).to([me], None).data(json!({"user": "admin"})));
             }
         }
-        for id in [site, own] {
-            wait::until_async("both webhooks to be paused", LIMIT, async || lab.app.get(&format!("/api/webhooks/{id}"), Some(&lab.admin_token)).await.json["enabled"] == false).await;
+        for id in paused {
+            wait::until_async("the failing webhooks to be paused", LIMIT, async || lab.app.get(&format!("/api/webhooks/{id}"), Some(&lab.admin_token)).await.json["enabled"] == false).await;
         }
         settled(&lab).await;
     };
-    let ((), lines) = common::lines_of(&lab.app, fail).await;
+    let paused = format!("Telepy itself paused the site-wide webhook \"pager\" (pager.example): {} deliveries in a row failed", telepy_server::webhooks::PAUSE_AFTER);
+    let ((), lines) = common::lines_of(&lab.app, fail(&[site, own])).await;
     let lines: Vec<_> = lines.into_iter().filter(|(kind, _)| kind == "webhook").collect();
-    assert_eq!(lines, common::line("webhook", format!("Telepy itself paused the site-wide webhook \"pager\" (pager.example): {} deliveries in a row failed", telepy_server::webhooks::PAUSE_AFTER)));
+    assert_eq!(lines, common::line("webhook", &paused));
+
+    // 另開一個：每個 webhook 一分鐘送得出去的次數有限，同一個不夠再失敗一輪。/ With a new one: each delivers only so often in a minute, and the same one couldn't fail as often again.
+    let (night, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "name": "night", "url": hook.url, "events": ["account.sign_in_failed"]})).await;
+    sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ABORT, 'no room'); END").execute(&lab.app.state.db.write).await.unwrap();
+    let ((), lines) = common::lines_of(&lab.app, fail(&[night])).await;
+    assert_eq!(lines, []);
+    let text = std::fs::read_to_string(&lab.app.state.config.ssh_logs_path).unwrap();
+    assert_eq!(text.matches("Telepy itself paused the site-wide webhook \"night\" (").count(), 1, "{text}");
 }
 
 #[tokio::test]
