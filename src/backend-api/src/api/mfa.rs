@@ -161,15 +161,41 @@ pub async fn enrollment_missing(state: &AppState, user_id: i64) -> sqlx::Result<
     Ok(out)
 }
 
+/// 登入的最後一步，三條路共用（沒有第二步的密碼或 Google、通過了的第二步、passkey）：先開 session，開成了才是一次成功的登入。帳號在驗證通過之後、
+/// 這一刻之前被停用的話 session 開不成（`web_sessions::create` 只給啟用中的帳號）：那是一次被擋下的登入，跟別處一樣記成 `inactive`。先記再開的話，
+/// 登入紀錄、「上次登入」和 webhook 會說這個人登入成功了，而他拿到的是 401。
+/// The last step of a sign-in, shared by its three ways (a password or Google without a second step, a second step that passed, a passkey): the
+/// session first, and only once there is one is it a sign-in that succeeded. An account disabled after it was checked and before this moment gets no
+/// session (`web_sessions::create` gives one to an active account only): that is a sign-in that was refused, recorded as `inactive` like the others.
+/// Recorded first, the history, "last sign-in" and the webhook said this person had signed in, while what they got was a 401.
+async fn signed_in(state: &AppState, user_id: i64, meta: &ClientMeta, method: &'static str, second_factor: Option<&'static str>) -> ApiResult<Value> {
+    match token_pair(state, user_id, meta, method, second_factor).await {
+        Ok(tokens) => {
+            // session 已經開好了，這個人是登入了：「上次登入」的時間寫不進去不能讓他拿到一個錯誤，卻留下一個沒有人拿到的 session。
+            // The session exists, so this person is signed in: a "last sign-in" time that can't be written must not hand them an error and leave a
+            // session nobody was given.
+            if let Err(e) = db::users::touch_last_login(&state.db, user_id).await {
+                tracing::warn!(user_id, error = %e, "cannot note the time of a sign-in");
+            }
+            sign_ins::record(state, user_id, meta, Attempt::ok(method, second_factor)).await;
+            Ok(tokens)
+        }
+        Err(refused) => {
+            if refused.body.get("signed_out").and_then(Value::as_str) == Some("disabled") {
+                sign_ins::record(state, user_id, meta, Attempt::failed(method, second_factor, "inactive")).await;
+            }
+            Err(refused)
+        }
+    }
+}
+
 /// 帳密 / Google 第一關通過後：沒有 2FA → token pair；有 → 登入挑戰。`first_factor` = password / google。
 /// After the first factor (password / google): tokens, or a challenge when the account has 2FA.
 pub async fn complete_login(state: &AppState, user: &User, first_factor: &'static str, meta: &ClientMeta) -> ApiResult<Value> {
     let f = factors(state, user.id).await?;
     if !f.any() {
         // 沒有第二步，這裡就是登入完成（有第二步時由 mfa_verify 記）。/ No second step: the login completes here.
-        db::users::touch_last_login(&state.db, user.id).await?;
-        sign_ins::record(state, user.id, meta, Attempt::ok(first_factor, None)).await;
-        return token_pair(state, user.id, meta, first_factor, None).await;
+        return signed_in(state, user.id, meta, first_factor, None).await;
     }
     let token = crate::oauth::random_token("");
     state.mfa.challenges.insert(token.clone(), LoginChallenge::new(user.id, first_factor));
@@ -352,10 +378,8 @@ async fn mfa_verify(State(state): State<AppState>, headers: HeaderMap, meta: Cli
         Ok(method) => {
             state.mfa.challenges.invalidate(&token);
             let user = db::users::by_id(&state.db, ch.user_id).await?.filter(|u| u.is_active).ok_or_else(expired)?;
-            db::users::touch_last_login(&state.db, user.id).await?;
-            sign_ins::record(&state, user.id, &meta, Attempt::ok(ch.first_factor, Some(method))).await;
+            let tokens = signed_in(&state, user.id, &meta, ch.first_factor, Some(method)).await?;
             tracing::info!(username = %user.username, method, "[AUTH][2FA] Login success");
-            let tokens = token_pair(&state, user.id, &meta, ch.first_factor, Some(method)).await?;
             // 單一登入開的：id_token 掛到這個新登入上（登出時用）。/ An SSO sign-in: attach its id_token to this sign-in.
             super::oidc::after_mfa(&state, &token, &tokens).await;
             Ok(Json(tokens))
@@ -418,10 +442,9 @@ async fn passkey_login(State(state): State<AppState>, headers: HeaderMap, meta: 
         db::mfa::passkey_used(&state.db, id, updated.as_deref()).await?;
     }
     let user = db::users::by_id(&state.db, row.user_id).await?.filter(|u| u.is_active).ok_or_else(failed)?;
-    db::users::touch_last_login(&state.db, user.id).await?;
-    sign_ins::record(&state, user.id, &meta, Attempt::ok("passkey", None)).await;
+    let tokens = signed_in(&state, user.id, &meta, "passkey", None).await?;
     tracing::info!(username = %user.username, "[AUTH][PASSKEY] Login success");
-    Ok(Json(token_pair(&state, user.id, &meta, "passkey", None).await?))
+    Ok(Json(tokens))
 }
 
 // ---------------------------------------------------------------- management (logged in)
