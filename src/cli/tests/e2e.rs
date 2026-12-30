@@ -908,11 +908,8 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     // 不說是這台電腦會送的：它沒有那把的私鑰。/ Not said to be a key this computer offers: it has no private half of it.
     assert!(o.stdout.contains("~/phone.pub") && !o.stdout.contains("offers") && !o.stdout.contains("id_ed25519"), "{}", o.stdout);
 
-    // 9) 裝置離線時放不上去：說的是再打一次剛才那一行。`keys check` 看的是這台電腦會送的金鑰，那一把早就進得去；`--no-check` 這個
-    // 指令沒有。裝置回來之後照著打，就放好了。
-    // With the device offline it can't be put there, and the line to type again is the very one that was typed: `keys check` is about
-    // the keys this computer offers, one of which gets in already, and this command has no `--no-check`. Typed once the device is
-    // back, it does the job.
+    // 9) 裝置離線：先放上清單，指令就算做完了。裝置回來之後 Telepy 自己把它裝上去，沒有人再打什麼。
+    // With the device offline it goes on the list, and that is the command done. Once the device is back Telepy installs it by itself, with nobody typing anything.
     let tablet = h.join("tablet.pub");
     let public = lab.keygen("tablet").public;
     std::fs::write(&tablet, &public).unwrap();
@@ -921,12 +918,14 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     let add = ["keys", "add", tablet.to_str().unwrap(), "--device", "box@pi"];
     lab.disconnect_device(&dev).await;
     let o = telepy(h, &add).await;
-    assert!(o.code == 1 && o.stderr.contains("box is offline right now"), "{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("Run this again when it is back online.") && o.stderr.contains(&format!("Fix: telepy {}", add.join(" "))), "{}", o.stderr);
-    assert!(!o.stderr.contains("keys check") && !o.stderr.contains("--no-check"), "{}", o.stderr);
+    let body = public.split_whitespace().nth(1).unwrap();
+    assert!(o.code == 0 && o.stderr.contains("On the list; box is offline, so Telepy installs it once the device is back."), "{} {}\n{}", o.code, o.stdout, o.stderr);
+    assert!(!o.stderr.contains("Run this again") && !o.stderr.contains("Fix:") && !o.stderr.contains("--no-check"), "{}", o.stderr);
+    assert!(!m.authorized_keys("pi").contains(body), "nothing reached the device while it was away");
     lab.reconnect_device(&dev).await;
+    common::wait::until("the key of a device that was away", std::time::Duration::from_secs(60), || m.authorized_keys("pi").contains(body)).await;
     let o = telepy(h, &add).await;
-    assert!(o.code == 0 && o.stderr.contains("\"tablet\" is installed on box for pi."), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.code == 0 && o.stdout.contains("your key is installed"), "{}\n{}", o.stdout, o.stderr);
 }
 
 /// 沒有金鑰的電腦在終端機上 `telepy ssh`，對真的 Telepy 與真的裝置：答一次好，ssh-keygen 做一把，網頁那邊加好（這裡用 API

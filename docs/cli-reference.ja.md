@@ -62,7 +62,7 @@
 | `telepy api tokens` | 自分のトークンと呼び出しの集計 | — |
 | `telepy api activity` | トークンと CLI のサインインによる呼び出し（[呼び出しログ](cli-tokens.ja.md#呼び出しログ)を参照） | — |
 | `telepy keys` | Telepy にある自分の SSH 鍵と、このコンピューターにあるのはどれか。`--json` | — |
-| `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>` | — |
+| `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>`（オフラインのデバイスでも可） | — |
 | `telepy keys check <target>` | `telepy ssh` が入れるかを段階ごとに確認。`--yes` でそのアカウント向けにデバイスのリストへ鍵を載せる。`--json` | `tunnels:read`（`--yes` は `ssh:exec`） |
 | `telepy join` | 実行したコンピューターを追加。先に確認し（`--yes` で省略）、必要なときだけ sudo を使う。`--name`、`--via auto\|ssh\|web`、`--no-sudo`。追加だけを行い、このアカウントのトンネルがすでにあれば触れない | `tunnels:join` |
 | `telepy join --print` | デバイスを追加する 1 回限りのコマンドを作り、標準出力にそれだけを出力。`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |

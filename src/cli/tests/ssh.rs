@@ -910,6 +910,8 @@ const CONNECT: &[&str] = &["ssh", "box"];
 const CHECK: &[&str] = &["keys", "check", "box"];
 /// 不問，直接修。/ Puts right what it can without asking.
 const FIX: &[&str] = &["keys", "check", "box", "--yes"];
+/// 加這台電腦的那一把，並放上裝置。/ Adds this computer's key and puts it on the device.
+const ADD: &[&str] = &["keys", "add", "--device", "box"];
 /// `telepy ssh` 放上金鑰、等過之後，再問一次才決定。/ `telepy ssh` puts the key there, waits, and asks once more before it decides.
 const BY_THE_END: &[&str] = &["check", "place", "wait", "check"];
 
@@ -936,7 +938,8 @@ struct Course<'a> {
 /// for something that isn't coming (the device went offline, the key can't be installed) ends at once; what can't be put right is
 /// explained, as it stands in the end (a key that failed to install isn't said to be missing from the list). `telepy ssh` goes by the
 /// end as well: with the device gone offline while it waited, or a confirmation needed again, that is said and ssh isn't started;
-/// certain to be refused at first and no longer so by then, it connects.
+/// certain to be refused at first and no longer so by then, it connects. With the device offline a key is put on its list all the same, since Telepy installs
+/// it once the device is back: nobody is asked to come back and run it again. Only what connects has nothing to do there.
 #[test]
 fn a_check_goes_on_to_the_end_and_says_what_is_left() {
     // `key` = 伺服器說的是哪一把（要放上去的是 FINGERPRINT）。編號都一樣：同一列的公鑰可以換掉。/ `key`: which one the server speaks of (the
@@ -955,6 +958,7 @@ fn a_check_goes_on_to_the_end_and_says_what_is_left() {
     let (missing, unsure, pending) = (of_it(&["not_on_device"], "not_on_device"), of_it(&["not_listed"], "not_listed"), of_it(&["pending"], "pending"));
     let (gone, failed, unread) = (of_it(&["offline", "pending"], "pending"), of_it(&["sync_error"], "error"), of_it(&["unverified"], "unverified"));
     let (locked, new) = (of_it(&["step_up", "pending"], "pending"), of_it(&["no_key", "step_up"], "unknown"));
+    let (unlisted, unknown, by_hand) = (of_it(&["offline", "not_listed"], "not_listed"), of_it(&["no_key"], "unknown"), of_it(&["offline"], "added_by_hand"));
     let (away_and_locked, away, unseen) = (of_it(&["step_up", "offline"], "installed"), of_it(&["offline"], "installed"), of_it(&["step_up", "not_listed"], "not_listed"));
     // Telepy 不認得的一把在裝置上。/ One that Telepy doesn't know is on the device.
     let mut stranger = of_it(&[], "added_by_hand");
@@ -974,6 +978,17 @@ fn a_check_goes_on_to_the_end_and_says_what_is_left() {
         Course { what: "no longer certain to be refused", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &failed], code: 0, asked: BY_THE_END, said: "ssh will probably be refused; see", not_said: "Ready; connecting" },
         Course { what: "on its way after all", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &pending], code: 0, asked: BY_THE_END, said: "Still not installed; trying anyway.", not_said: "but not installed for pi yet" },
         Course { what: "installed after all", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &well], code: 0, asked: BY_THE_END, said: "Ready; connecting.", not_said: "couldn't install" },
+        // 裝置離線，金鑰還不在清單上。/ The device is offline, and the key isn't on the list yet.
+        Course { what: "offline, and put on the list after a yes", run: CHECK, typed: Some("\r"), placing: 200, answers: vec![&unlisted, &gone], code: 1, asked: &["look", "place", "look"], said: "now? It is offline, so Telepy installs it once it is back. [Y/n]", not_said: "Run this again" },
+        Course { what: "offline, and left alone after a no", run: CHECK, typed: Some("n\r"), placing: 200, answers: vec![&unlisted], code: 1, asked: &["look"], said: "Run this again when it is back online.", not_said: "On the list" },
+        Course { what: "offline, and put on the list unasked", run: FIX, typed: None, placing: 200, answers: vec![&unlisted, &gone], code: 1, asked: &["look", "place", "look"], said: "On the list; box is offline, so Telepy installs it once the device is back.", not_said: "Run this again" },
+        Course { what: "offline, and ticked in the web", run: FIX, typed: None, placing: 403, answers: vec![&unlisted, &unlisted, &gone, &gone], code: 1, asked: &["look", "place", "wait", "wait", "look"], said: "Telepy installs it once the device is back.", not_said: "Run this again" },
+        Course { what: "added while it is offline", run: ADD, typed: None, placing: 200, answers: vec![&unlisted, &gone], code: 0, asked: &["look", "place", "look"], said: "On the list; box is offline, so Telepy installs it once the device is back.", not_said: "Run this again" },
+        Course { what: "added before, and it is offline now", run: ADD, typed: None, placing: 200, answers: vec![&away], code: 0, asked: &["look"], said: "your key is installed", not_said: "Run this again" },
+        // 檔案裡有、清單上沒有：正要拿掉的也是這個樣子，不能說做好了。/ In the file and not on the list: one about to be taken off looks just like that, so it isn't said to be done.
+        Course { what: "there another way, and it is offline now", run: ADD, typed: None, placing: 200, answers: vec![&by_hand], code: 1, asked: &["look"], said: "Run this again when it is back online.", not_said: "On the list" },
+        Course { what: "away since the yes to the whole way", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&unknown, &unlisted, &gone], code: 1, asked: &["check", "check", "place", "check"], said: "On the list; box is offline, so Telepy installs it once the device is back.", not_said: "Run this again" },
+        Course { what: "offline is where a connection ends", run: CONNECT, typed: None, placing: 200, answers: vec![&unlisted], code: 1, asked: &["check"], said: "box is offline right now", not_said: "On the list" },
         // 試過了，還是跟一開始一樣：再說一次，不能一句話都沒有就停。/ Tried, and it stands as at the start: that is said again, never stopping without a word.
         Course { what: "confirmed, and the device is still offline", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&away_and_locked, &away, &away], code: 1, asked: &["check", "wait", "check"], said: "Confirmed for 15 minutes. ✗ box is offline right now", not_said: "to try anyway. ✗ box is offline" },
         // 說好了整條路：接著要做的不再說一次它擋著。/ The whole way was agreed to: what comes next isn't said to be in the way once more.

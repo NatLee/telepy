@@ -62,7 +62,7 @@
 | `telepy api tokens` | 你的 token 與呼叫摘要 | — |
 | `telepy api activity` | 你的 token 與 CLI 登入發出的呼叫（見[呼叫紀錄](cli-tokens.zh-TW.md#呼叫紀錄)） | — |
 | `telepy keys` | 你在 Telepy 的 SSH 金鑰，以及這台電腦有哪幾把；`--json` | — |
-| `telepy keys add [file]` | 加入這台電腦的金鑰：打開已填好的金鑰頁，在網頁上確認；`--name`、`--device <target>` | — |
+| `telepy keys add [file]` | 加入這台電腦的金鑰：打開已填好的金鑰頁，在網頁上確認；`--name`、`--device <target>`（裝置離線也可以） | — |
 | `telepy keys check <target>` | 一關一關檢查 `telepy ssh` 進不進得去；`--yes` 把你的金鑰放上裝置那個帳號的清單，`--json` | `tunnels:read`（`--yes`：`ssh:exec`） |
 | `telepy join` | 加入執行它的這台電腦；先問過你（`--yes` 跳過），需要時才用 sudo；`--name`、`--via auto\|ssh\|web`、`--no-sudo`。只會新增：這個帳號在這裡已有的通道不會動 | `tunnels:join` |
 | `telepy join --print` | 發一個加入裝置的一次性指令，單獨印在標準輸出；`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose`、`--windows` 或 `--openwrt`、`--wait`、`--json` | `tunnels:join` |

@@ -71,6 +71,10 @@
     "ja": "  Telepy は今、そのアカウントの authorized_keys を確認できませんでした：{why}",
     "zh-TW": "  Telepy 剛剛沒能確認那個帳號的 authorized_keys：{why}"
   },
+  "  Telepy installs it once the device is back.": {
+    "ja": "  デバイスが戻り次第、Telepy がインストールします。",
+    "zh-TW": "  裝置回來後，Telepy 就會裝好。"
+  },
   "  Telepy keeps trying in the background.": {
     "ja": "  Telepy はバックグラウンドで試し続けます。",
     "zh-TW": "  Telepy 會在背景繼續試。"
@@ -186,6 +190,10 @@
   "Put \"{name}\" on {0}'s key list for {1} now? (n = try anyway; won't ask again for this device)": {
     "ja": "今「{name}」を {0} の {1} 用キーリストに追加しますか？（n = そのまま試す。このデバイスでは二度と尋ねません）",
     "zh-TW": "現在把「{name}」放到 {0} 給 {1} 的金鑰清單上嗎？（n = 照樣試；這台裝置不會再問）"
+  },
+  "Put \"{name}\" on {0}'s key list for {1} now? It is offline, so Telepy installs it once it is back.": {
+    "ja": "今「{name}」を {0} の {1} 用キーリストに追加しますか？オフラインなので、デバイスが戻り次第 Telepy がインストールします。",
+    "zh-TW": "現在把「{name}」放到 {0} 給 {1} 的金鑰清單上嗎？它現在離線，等它回來 Telepy 就會裝好。"
   },
   "Put \"{name}\" on {0}'s key list for {1} now? Telepy installs it within seconds.": {
     "ja": "今「{name}」を {0} の {1} 用キーリストに追加しますか？Telepy が数秒でインストールします。",

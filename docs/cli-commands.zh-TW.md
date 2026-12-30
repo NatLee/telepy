@@ -341,6 +341,8 @@ telepy keys check box@pi --yes             # ……並把你的金鑰放上 box 
 ✗ pi@box           your key isn't in authorized_keys
 ```
 
+裝置離線也沒關係：`telepy keys add --device` 和 `telepy keys check --yes` 照樣把金鑰放上它的清單，等裝置回來，Telepy 就自己裝好，不用再跑一次。
+
 **為什麼加金鑰要走瀏覽器**：金鑰在加它的那個登入結束後還是有效，所以 token 和 CLI 登入可以讀你的金鑰、把你已經加過的放上裝置，但不能新增。新增留在網頁上按一下，旁邊就是 telepy 印出來的指紋可以對照。把金鑰放上裝置需要 `ssh:exec` 這個 scope，瀏覽器登入預設就有：能以那個帳號執行指令的人，本來就能自己把金鑰加進去。
 
 沒有終端機時，telepy 只會說明。會被 Telepy 自己擋下的情況（不認得的金鑰、還沒確認是你、裝置離線），它在 OpenSSH 之前就停下。裝置收不收你的金鑰由裝置決定，所以在裝置上找不到金鑰時，telepy 會說一聲，然後讓 ssh 試試看。`--no-check` 或 `TELEPY_NO_KEY_CHECK=1` 可以跳過檢查，例如 Telepy 看不到的硬體金鑰。

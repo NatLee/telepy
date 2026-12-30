@@ -4,7 +4,7 @@
 //! - Telepy 不認得這把金鑰 → 開瀏覽器到網頁的「新增金鑰」（公鑰已經填好，在網頁按下去；token 永遠不能登記金鑰），等它出現；
 //!   這台電腦沒有金鑰就先用 `ssh-keygen` 做一把。這一題問的是整條路（加進 Telepy、放上這台裝置的這個帳號）：答一次好，
 //!   網頁按完之後就自己放、自己連，不再問。
-//! - 金鑰不在裝置的清單上 → 放上去（只到這個帳號，跟網頁「加我的金鑰」一樣），等 Telepy 裝好。
+//! - 金鑰不在裝置的清單上 → 放上去（只到這個帳號，跟網頁「加我的金鑰」一樣），等 Telepy 裝好；裝置離線就先記著，它回來 Telepy 就裝。
 //! - 敏感通道（step-up）→ 開通道頁請你確認，等它確認。
 //!
 //! 沒有終端機時只說明；確定會失敗的就不交給 OpenSSH（免得多一句看不懂的錯誤），不確定的照樣連。伺服器太舊（沒有這個端點）
@@ -14,7 +14,8 @@
 //! Telepy is asked what happens to the offered keys at each hop; a refusal is explained (which hop, why, the fix), and
 //! in a terminal it offers to fix it now: register the key in the browser (the web's add dialog, prefilled; tokens can
 //! never register keys), create one with `ssh-keygen` first when there is none, put the key on the device's list
-//! (only this account) and wait for it to be installed, or confirm a step-up in the web. The question about a key
+//! (only this account) and wait for it to be installed (with the device offline it stays on the list, and Telepy installs it
+//! once the device is back), or confirm a step-up in the web. The question about a key
 //! Telepy doesn't know covers the whole way in (add it, put it on this device for this account): after one yes and
 //! the click in the web it goes on by itself and asks nothing more. Without a terminal it only
 //! explains; certain failures stop before OpenSSH, uncertain ones connect anyway. An older server (no endpoint) is
@@ -334,7 +335,16 @@ enum Next {
 /// whether it worked, and what else changed during a wait, is for that answer to say.
 fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &mut Agreed, check_for: For) -> Result<Next> {
     let probs = problems(answer);
-    match probs.first().map(String::as_str) {
+    // 裝置離線：放上它的清單用不到它，裝上去的事等它回來 Telepy 自己會做。要連線的就到這裡為止，除非說好了要放。
+    // The device is offline: putting a key on its list takes no device, and installing it Telepy does by itself once the device is back. What connects ends
+    // here, unless putting it there was agreed to.
+    let writes_it_down = check_for != For::Connecting || agreed.covers(answer);
+    let first = match probs.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["offline", place @ ("not_on_device" | "not_listed"), ..] if writes_it_down => Some(place),
+        [first, ..] => Some(first),
+        [] => None,
+    };
+    match first {
         // 加過了 Telepy 還是說沒有：ssh 這次不送那一把，再加一次也一樣（怎麼說見 [`in_words`]）。/ Added, and Telepy still knows none: ssh
         // doesn't offer that one this time, and adding again would change nothing (what is said: [`in_words`]).
         Some("no_key") if agreed.added.is_none() => Ok(match offer_register(api, t, offered, whole_way(&probs))? {
@@ -512,13 +522,15 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, c
     let (Some(key_id), Some(accounts)) = (key.at("id").as_i64(), v.at("device").at("place_accounts").as_array()) else { return Ok(Next::Stop) };
     let fp = key["fingerprint"].as_str().unwrap_or_default();
     let name = key["name"].as_str().unwrap_or("?");
-    let connecting = check_for == For::Connecting;
+    let (connecting, away) = (check_for == For::Connecting, v.at("tunnel").at("online") == false);
     if !yes {
         if connecting && prefs::declined(&api.server, &declined_key(t, fp)) {
             return Ok(Next::Stop);
         }
         let q = if connecting {
             tr!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask again for this device)", t.tunnel, t.account)
+        } else if away {
+            tr!("Put \"{name}\" on {}'s key list for {} now? It is offline, so Telepy installs it once it is back.", t.tunnel, t.account)
         } else {
             tr!("Put \"{name}\" on {}'s key list for {} now? Telepy installs it within seconds.", t.tunnel, t.account)
         };
@@ -532,7 +544,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, c
     }
     let body = json!({ "user_key_ids": [key_id], "accounts": accounts });
     let ticked_in_web = match api.json(Method::POST, &format!("/api/reverse/server/{}/device-keys", t.tunnel_id), Some(&body)) {
-        Ok(_) if v.at("tunnel").at("online") == false => {
+        Ok(_) if away => {
             ui::tell(color::PLAIN, &tr!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
             return Ok(Next::Settle);
         }
@@ -551,7 +563,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, c
         Err(e) => return Err(e),
     };
     let limit = Duration::from_secs(if ticked_in_web { 600 } else { 45 });
-    let there = wait_check(api, t, offered, limit, |v| !on_its_way(v, ticked_in_web))?.filter(|last| in_its_way(last).is_none());
+    let there = wait_check(api, t, offered, limit, |v| !on_its_way(v, ticked_in_web))?.filter(|last| in_its_way(last).is_empty());
     // 進得去的也許是別的一把（這一把 Telepy 會自己接著裝）：是這一把才說它裝好了。/ It may be another key that gets in by now (Telepy goes
     // on installing this one by itself): only this one is said to be installed.
     if there.as_ref().is_some_and(|last| speaks_of(last, fp)) {
@@ -567,20 +579,20 @@ fn wait_installed(api: &Api, t: &Target, offered: &Offered) -> Result<Next> {
     Ok(if over.is_some() { Next::GoOn } else { Next::Settle })
 }
 
-/// 金鑰要到裝置上，擋著它的第一樣。要在網頁確認身分的不算：那是它到了之後的事。/ The first thing in the way of a key getting to the
-/// device. A confirmation in the web isn't one: that comes once the key is there.
-fn in_its_way(v: &Value) -> Option<String> {
-    problems(v).into_iter().find(|p| p != "step_up")
+/// 金鑰要到裝置上，擋著它的。要在網頁確認身分的不算：那是它到了之後的事。/ What is in the way of a key getting to the device. A
+/// confirmation in the web isn't: that comes once the key is there.
+fn in_its_way(v: &Value) -> Vec<String> {
+    problems(v).into_iter().filter(|p| p != "step_up").collect()
 }
 
-/// 還值得等：在清單上，等著裝；`ticked_in_web` = 要人到網頁勾的，勾之前就是不在清單上。其他的（裝好了、裝置離線了、裝不上去……）
-/// 再等也一樣。
-/// Still worth waiting for: on the list, about to be installed; `ticked_in_web`: somebody is to tick it in the web, and until they do
-/// it isn't on the list. With anything else (it is there, the device went offline, it can't be installed …) waiting changes nothing.
+/// 還值得等：在清單上，等著裝；`ticked_in_web` = 要人到網頁勾的，勾之前就是不在清單上（裝置離線也勾得了）。其他的（裝好了、在清單上而裝置
+/// 離線、裝不上去……）再等也一樣。
+/// Still worth waiting for: on the list, about to be installed; `ticked_in_web`: somebody is to tick it in the web, which takes no device, and until they do
+/// it isn't on the list. With anything else (it is there, it is on the list of a device that is offline, it can't be installed …) waiting changes nothing.
 fn on_its_way(v: &Value, ticked_in_web: bool) -> bool {
-    match in_its_way(v).as_deref() {
-        Some("pending") => true,
-        Some("not_listed" | "not_on_device") => ticked_in_web,
+    match in_its_way(v).iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["pending", ..] => true,
+        ["not_listed" | "not_on_device", ..] | ["offline", "not_listed" | "not_on_device", ..] => ticked_in_web,
         _ => false,
     }
 }
@@ -658,9 +670,19 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     Ok(Added { file: at, line, fingerprint: fp })
 }
 
-/// `telepy keys check <target>`：每一關一行，能修的照 `yes` / 問了再修。回結束碼（0 = 進得去）。這是 ssh 說 `Permission denied`
+/// 結束碼：`keys check` 問的是 ssh 現在進不進得去。`keys add --device` 要的是把那一把放上裝置：裝置離線時，在清單上（[`keys::on_the_list`]）就算
+/// 做到了，剩下的 Telepy 自己會做。純函式。
+/// The exit code: `keys check` asks whether ssh gets in now. `keys add --device` is to put that key on the device: with the device offline, having it on the
+/// list ([`keys::on_the_list`]) is that, since Telepy does the rest by itself. Pure.
+fn exit_code(v: &Value, asked: &Keys) -> i32 {
+    let only_away = matches!(problems(v).iter().map(String::as_str).collect::<Vec<_>>()[..], ["offline"] | ["offline", "pending"]);
+    let left_to_telepy = matches!(asked, Keys::Added(_)) && only_away && keys::on_the_list(v);
+    i32::from(v.at("ready") != true && !left_to_telepy)
+}
+
+/// `telepy keys check <target>`：每一關一行，能修的照 `yes` / 問了再修。回結束碼（[`exit_code`]）。這是 ssh 說 `Permission denied`
 /// 之後會打的指令：問的是裝置現在的樣子，不是上次看到的。
-/// `telepy keys check <target>`: one line per hop; fixes what it can (with `yes`, or after asking). Exit 0 = gets in. It is
+/// `telepy keys check <target>`: one line per hop; fixes what it can (with `yes`, or after asking). Returns the exit code ([`exit_code`]). It is
 /// what people run after ssh said `Permission denied`: about the device as it is now, not as it was last seen.
 pub fn report(api: &Api, t: &Target, asked: &Keys, yes: bool, as_json: bool) -> Result<i32> {
     let home = creds::home_dir();
@@ -669,7 +691,7 @@ pub fn report(api: &Api, t: &Target, asked: &Keys, yes: bool, as_json: bool) -> 
     if as_json {
         let local: Vec<Value> = offered.keys.iter().map(|k| json!({ "fingerprint": k.fingerprint, "path": k.path, "agent": k.path.is_none() })).collect();
         outln!("{}", serde_json::to_string_pretty(&json!({ "offered": local, "unreadable": offered.unreadable, "check": v }))?);
-        return Ok(if v.at("ready") == true { 0 } else { 1 });
+        return Ok(exit_code(&v, asked));
     }
     print_hops(&v, asked.hop(&offered, &home), t);
     // 能修的一樣一樣修：放上清單、等它裝好（`--yes`，或在終端機上問了說好），登記、在網頁確認（只在終端機上問）。每做一樣就再看一次：
@@ -699,7 +721,7 @@ pub fn report(api: &Api, t: &Target, asked: &Keys, yes: bool, as_json: bool) -> 
         outln!();
         left.iter().for_each(|(_, x)| say(x));
     }
-    Ok(if v.at("ready") == true { 0 } else { 1 })
+    Ok(exit_code(&v, asked))
 }
 
 /// 一關的結果。/ How one hop came out.
@@ -875,11 +897,14 @@ mod tests {
     fn only_a_key_on_its_way_is_waited_for() {
         // (擋著的, telepy 放上清單的還等不等, 請人到網頁勾的還等不等)。/ (what is in the way, whether to go on waiting for one telepy put on
         // the list, and for one somebody was asked to tick in the web).
-        let cases: [(&[&str], bool, bool); 8] = [
+        let cases: [(&[&str], bool, bool); 10] = [
             (&["pending"], true, true),
             (&["step_up", "pending"], true, true),
             (&["not_on_device"], false, true),
             (&["step_up", "not_listed"], false, true),
+            // 裝置離線：放上清單用不到它，裝上去才要。/ Offline: putting it on the list takes no device, installing it does.
+            (&["offline", "not_listed"], false, true),
+            (&["step_up", "offline", "not_on_device"], false, true),
             (&["offline", "pending"], false, false),
             (&["sync_error"], false, false),
             (&["step_up"], false, false),
@@ -888,6 +913,32 @@ mod tests {
         for (problems, placed, ticked) in cases {
             let answer = json!({ "problems": problems });
             assert_eq!([on_its_way(&answer, false), on_its_way(&answer, true)], [placed, ticked], "{problems:?}");
+        }
+    }
+
+    /// `keys check` 問的是 ssh 現在進不進得去。`keys add --device` 要的是把那一把放上裝置：裝置離線時，在清單上就算做到了，剩下的 Telepy 自己會做。
+    /// `keys check` asks whether ssh gets in now. `keys add --device` is to put that key on the device: with the device offline, having it on the list is
+    /// that, since Telepy does the rest by itself.
+    #[test]
+    fn adding_a_key_for_an_offline_device_is_done_once_it_is_on_the_list() {
+        let added = Added { file: "phone.pub".into(), line: "ssh-ed25519 AAAA nat".into(), fingerprint: "SHA256:x".into() };
+        let (config, alias) = (Path::new("/nowhere"), "box");
+        // (擋著的, 金鑰在裝置那裡的狀況, `keys check`, `keys add --device`) / (what is in the way, how the key stands on the device, `keys check`, `keys add --device`)
+        for (problems, state, checked, put_there) in [
+            (vec![], "installed", 0, 0),
+            (vec!["offline"], "installed", 1, 0),
+            (vec!["offline", "pending"], "pending", 1, 0),
+            // 上次看到時在檔案裡，可是不在清單上：可能是正要拿掉的那一把，裝置回來就不在了。
+            // In the file when it was last looked at, and not on the list: it may be one about to be taken off, gone as soon as the device is back.
+            (vec!["offline"], "added_by_hand", 1, 1),
+            (vec!["offline", "not_listed"], "not_listed", 1, 1),
+            (vec!["offline", "sync_error"], "error", 1, 1),
+            (vec!["step_up", "offline", "pending"], "pending", 1, 1),
+            (vec!["pending"], "pending", 1, 1),
+            (vec!["not_on_device"], "not_on_device", 1, 1),
+        ] {
+            let answer = json!({ "ready": problems.is_empty(), "problems": problems, "device": { "state": state } });
+            assert_eq!([exit_code(&answer, &Keys::Offered { config, alias }), exit_code(&answer, &Keys::Added(&added))], [checked, put_there], "{problems:?} {state}");
         }
     }
 
