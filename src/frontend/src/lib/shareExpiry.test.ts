@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { minShareDate, shareEndsIn, shareExpiryState, shareExpiryValue } from "./shareExpiry.ts";
+import { endsBy, maxShareDate, minShareDate, shareEndsIn, shareExpiryState, shareExpiryValue } from "./shareExpiry.ts";
 
 const NOW = new Date(2026, 9, 24, 10, 0, 0); // local 2026-10-24 10:00
 
@@ -11,6 +11,18 @@ test("spans count from now, dates end at the end of a local day", () => {
     assert.equal(shareExpiryValue("date", "2026-11-02", NOW), new Date(2026, 10, 2, 23, 59, 59).toISOString());
     assert.equal(shareExpiryValue("date", "", NOW), undefined, "no date picked yet");
     assert.equal(minShareDate(NOW), "2026-10-25");
+});
+
+test("an end that may only come sooner", () => {
+    const latest = new Date(2026, 9, 26, 18, 0, 0).toISOString(); // two days and eight hours from NOW
+    const can = (p: "1h" | "1d" | "7d" | "never", by: string | null) => endsBy(shareExpiryValue(p, "", NOW), by);
+    assert.deepEqual([can("1h", latest), can("1d", latest), can("7d", latest), can("never", latest)], [true, true, false, false]);
+    assert.deepEqual([can("7d", null), can("never", null)], [true, false], "there is no end now: any is sooner, none is no change");
+    assert.equal(endsBy(latest, latest), true, "the end it has");
+    // 一天算到那天結束：26 日 18:00 到期的，最晚選 25 日；本來就選到那天結束的，那天還選得到。
+    // A day counts to its end: with an end at 18:00 on the 26th the last day is the 25th; one that was picked as the end of a day can be picked again.
+    assert.equal(maxShareDate(latest), "2026-10-25");
+    assert.equal(maxShareDate(shareExpiryValue("date", "2026-10-26", NOW)!), "2026-10-26");
 });
 
 test("state", () => {

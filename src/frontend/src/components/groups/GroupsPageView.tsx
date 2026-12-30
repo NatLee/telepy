@@ -25,8 +25,6 @@ import { PersonalGroupsSection, usePersonalGroupEditor } from "@/components/grou
 import { GroupShareInfoDialog } from "@/components/tunnels/ShareModalGroups";
 import { usePagination } from "@/hooks/usePagination";
 import { usePersonalGroups } from "@/hooks/usePersonalGroups";
-import { hasFeature } from "@/lib/features";
-import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
@@ -35,21 +33,17 @@ import { filterMemberOf, type MemberOfGroup } from "@/lib/peopleGroups";
 
 export function GroupsPageView() {
     const { t } = useI18n();
-    const user = useAuth().user;
     const personal = usePersonalGroups(true);
     const editor = usePersonalGroupEditor(personal);
     const [info, setInfo] = useState(false);
     const reload = personal.reload;
     const refetch = useCallback(() => void reload(), [reload]);
     useNotificationHandlers({
-        [NOTIFICATION_ACTIONS.PERSONAL_GROUP_LEFT]: refetch,
         [NOTIFICATION_ACTIONS.TUNNEL_SHARED]: refetch,
         [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: refetch,
         [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: refetch,
     });
     const list = personal.list;
-    // 建立 / 修改要「分享通道」功能，而且要能管至少一條通道（後端的 can_share 兩者都看）。/ Making groups needs both.
-    const canAdd = hasFeature(user, "tunnels.share") && (list?.can_share ?? false);
 
     return (
         <div className="space-y-6">
@@ -74,7 +68,7 @@ export function GroupsPageView() {
                         groups={list.groups}
                         limit={list.limit}
                         busy={personal.busy}
-                        canAdd={canAdd}
+                        cannotAdd={editor.cannotAdd}
                         detailed
                         onNew={editor.openNew}
                         onEdit={editor.openEdit}

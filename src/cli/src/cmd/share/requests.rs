@@ -34,7 +34,7 @@ pub(super) fn run(api: &Api, a: &ShareRequests) -> Result<i32> {
     } else if inbox.all.is_empty() && inbox.unread.is_empty() {
         ui::say(ui::Mark::Off, &one.map_or_else(|| ts!("No access requests wait for you.").to_string(), |t| tr!("No access requests wait for you on {}.", name_of(t))));
     } else {
-        inbox.print(s(&me, "username"));
+        inbox.print(&Me::of(&me));
     }
     inbox.say_unread(api);
     Ok(0)
@@ -93,7 +93,7 @@ impl Inbox<'_> {
         self.all.iter().map(Waiting::json).chain(self.unread.iter().flat_map(unknown)).collect()
     }
 
-    fn print(&self, me: &str) {
+    fn print(&self, me: &Me) {
         if ui::human() {
             let now = now();
             let shown: Vec<Shown> = self.all.iter().map(|w| w.shown(me, now)).collect();
@@ -110,12 +110,12 @@ impl Inbox<'_> {
     }
 }
 
-/// 怎麼回答其中一個。核准只提得了在這裡核准的那一個：照打的要真的做得到。/ How to answer one of them. Approving is only suggested for one that can be approved here: a command that is typed as printed has to work.
-fn how_to_answer(all: &[Waiting], me: &str) -> Option<String> {
+/// 怎麼回答其中一個。核准只提得了在這裡核准的那一個，分享被關掉的人也不提：照打的要真的做得到。/ How to answer one of them. Approving is only suggested for one that can be approved here, and not to somebody whose sharing is turned off: a command that is typed as printed has to work.
+fn how_to_answer(all: &[Waiting], me: &Me) -> Option<String> {
     let telepy = choose::telepy();
-    match all.iter().find(|w| w.no_approval(me).is_none()) {
+    match all.iter().find(|w| me.may_give && w.no_approval(&me.name).is_none()) {
         Some(w) => Some(tr!("Answer one: `{telepy} share approve {id}` or `{telepy} share decline {id}`", id = w.id())),
-        None => all.iter().find(|w| w.mine(me).is_none()).map(|w| tr!("Decline one: `{telepy} share decline {id}`", id = w.id())),
+        None => all.iter().find(|w| w.mine(&me.name).is_none()).map(|w| tr!("Decline one: `{telepy} share decline {id}`", id = w.id())),
     }
 }
 
@@ -232,8 +232,10 @@ impl Waiting<'_> {
         self.reason().unwrap_or_else(|| ts!("no reason given").to_string())
     }
 
-    fn shown(&self, me: &str, now: i64) -> Shown {
-        Shown { number: self.id().to_string(), asks: self.asks(), ago: ui::since(s(&self.entry, "created_at"), now), why: self.why(), not_here: self.no_approval(me).map(|why| why.whole(self)) }
+    fn shown(&self, me: &Me, now: i64) -> Shown {
+        // 分享被關掉的人，去網頁上也核准不了。/ Somebody whose sharing is turned off can't approve it on the web either.
+        let not_here = self.no_approval(&me.name).filter(|why| me.may_give || *why != Why::Web);
+        Shown { number: self.id().to_string(), asks: self.asks(), ago: ui::since(s(&self.entry, "created_at"), now), why: self.why(), not_here: not_here.map(|why| why.whole(self)) }
     }
 
     /// 給腳本的一列。/ A row for scripts.
@@ -432,15 +434,26 @@ pub(super) mod tests {
         let nothing = on(&nas, 7, bob(), json!([{ "id": 7, "username": null }]));
         let fine = on(&nas, 8, bob(), root());
         let mine = on(&nas, 4, json!({ "id": 1, "username": "me", "is_active": true, "deleted": false }), root());
-        assert_eq!(mine.shown("me", 0).not_here.as_deref(), Some("your own request: somebody else has to answer it"));
-        let both = "Answer one: `telepy share approve 8` or `telepy share decline 8`";
-        for (all, want) in [
-            (vec![mine.clone(), web.clone(), nobody.clone(), fine], Some(both)),
-            (vec![mine.clone(), web, nobody, nothing], Some("Decline one: `telepy share decline 5`")),
-            (vec![mine], None),
-            (vec![], None),
+        // 每一個底下寫的為什麼：分享被關掉的人去網頁上也核准不了，所以不說那一句。/ Why not, under each of them: somebody whose sharing is turned off can't approve it on the web either, so that isn't said.
+        let me = |may_give| Me { name: "me".into(), may_give };
+        for (w, on, off) in [
+            (&mine, Some("your own request: somebody else has to answer it"), Some("your own request: somebody else has to answer it")),
+            (&web, Some("approve it in the web app: vault asks for a confirmation first"), None),
+            (&nobody, Some("their account is deleted, so there is nothing to approve"), Some("their account is deleted, so there is nothing to approve")),
+            (&fine, None, None),
         ] {
-            assert_eq!(how_to_answer(&all, "me").as_deref(), want);
+            assert_eq!([true, false].map(|may_give| w.shown(&me(may_give), 0).not_here), [on, off].map(|why| why.map(str::to_string)), "{}", w.id());
+        }
+        let both = "Answer one: `telepy share approve 8` or `telepy share decline 8`";
+        for (may_give, all, want) in [
+            (true, vec![mine.clone(), web.clone(), nobody.clone(), fine.clone()], Some(both)),
+            (true, vec![mine.clone(), web, nobody, nothing], Some("Decline one: `telepy share decline 5`")),
+            (true, vec![mine.clone()], None),
+            (true, vec![], None),
+            // 分享被關掉的人只能婉拒。/ Somebody whose sharing is turned off can only decline.
+            (false, vec![mine, fine], Some("Decline one: `telepy share decline 8`")),
+        ] {
+            assert_eq!(how_to_answer(&all, &me(may_give)).as_deref(), want);
         }
     }
 

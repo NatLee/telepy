@@ -59,6 +59,9 @@ pub(super) fn sentence(text: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
+/// 管理員關掉了這個人的「分享通道」。/ An administrator has turned "Share tunnels" off for this person.
+pub(super) const SHARING_OFF: &str = "sharing is turned off for this person by an administrator";
+
 /// 帳號停用的人，給了也進不來。/ Somebody whose account is off couldn't use what they are given.
 pub(super) fn switched_off(name: &str) -> String {
     format!("{} can't sign in to Telepy at all: their account is switched off, and only an administrator can switch it on again.", quoted(name))
@@ -95,6 +98,7 @@ pub(super) fn stopped(why: &Stopped, voice: Voice) -> Option<String> {
         Stopped::Refused(no) if no.body.at("code") == "step_up_refused" => {
             format!("somebody would get more on a tunnel that asks people to confirm it's them first, and only the web app can ask for that: {}. Taking access away works from here.", voice.page)
         }
+        Stopped::Refused(no) if no.body.at("code") == "feature_disabled" => format!("{SHARING_OFF}: what somebody has can be made smaller or taken away, but nobody can be given more."),
         Stopped::Refused(_) | Stopped::Told(_) => "Telepy doesn't let this person do it now. Call share_list again to see what they can share.".to_string(),
     })
 }

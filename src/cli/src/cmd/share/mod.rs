@@ -41,6 +41,9 @@ use super::*;
 /// 要自己勾的權限：看帳號和期限、改分享都要它。/ The permission ticked by hand: seeing accounts and ends, and changing any share, needs it.
 const SHARE_SCOPE: &str = "tunnels:share";
 
+/// 分享這個功能的名字，伺服器說一個帳號能用哪些功能時用它。/ What the server calls sharing when it says which features an account may use.
+const SHARE_FEATURE: &str = "tunnels.share";
+
 pub(crate) fn run(api: Api, a: ShareArgs) -> Result<i32> {
     let done = match a.action {
         None => list::ls(&api, &ShareLs { json: a.json, ..Default::default() }),
@@ -108,28 +111,69 @@ pub(super) const SHARE: allowed::Needs = allowed::Needs {
     asking: || tr!("Sharing a tunnel needs the {SHARE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Share tunnels\" on the approval page (it warns you first)…"),
 };
 
+/// 我是誰，和能不能讓誰得到更多：「分享通道」被關掉的人，給出去的只能改少、收回。
+/// Who I am, and whether I can give anybody more: with "Share tunnels" turned off, what was given can only be made less or taken back.
+#[derive(Clone)]
+struct Me {
+    name: String,
+    may_give: bool,
+}
+
+impl Me {
+    /// 照伺服器說的。還不說一個帳號有哪些功能的伺服器：當作可以，做的時候不行它會說。通道的 token 不是誰的帳號，它的功能說不了什麼，不能分享是 [`Lack`] 的事。
+    /// As the server says. One that doesn't say yet which features an account has is taken to allow it, and says so itself when it doesn't. A tunnel's token is nobody's account, so its features tell nothing here: that it can't share is for [`Lack`] to say.
+    fn of(profile: &Value) -> Me {
+        let features = profile.at("features").as_array().filter(|_| machine_of(profile).is_none());
+        Me { name: s(profile, "username").to_string(), may_give: features.is_none_or(|all| all.iter().any(|f| f == SHARE_FEATURE)) }
+    }
+
+    /// 只會讓人得到更多的指令（[`ready_to_give`]）：不行就是這一句。/ For a command that can only give more ([`ready_to_give`]): this is what is said when that won't do.
+    fn gives(&self) -> Result<()> {
+        group::no((!self.may_give).then(only_less))
+    }
+}
+
+/// 分享被關掉了：還能做什麼，和找誰。/ Sharing is turned off: what still works, and whom to ask.
+fn only_less() -> &'static str {
+    ts!("Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.")
+}
+
 /// 還沒選任何東西之前，先確認這次登入可以改分享；不行的話，在終端機上重新登入去要一次（`someone` = 有人可以問，見 [`How`]：
-/// 說了 `--yes` 的是不要人插手，不開瀏覽器）。回傳這次登入、我的名字、我的通道。
+/// 說了 `--yes` 的是不要人插手，不開瀏覽器）。回傳這次登入、我是誰、我的通道。
 /// Before anything is picked, make sure this sign-in may change sharing; when it may not, sign in again on a terminal to
 /// ask for it, once (`someone` = there is somebody to ask, see [`How`]: `--yes` means nobody has to step in, so no
-/// browser is opened). Returns the sign-in, my name and my tunnels.
-fn ready(api: Api, someone: bool) -> Result<(Api, String, Dashboard)> {
-    let (me, d) = who_and_what(&api)?;
-    if holds(&me) {
-        return Ok((api, s(&me, "username").to_string(), d?));
+/// browser is opened). Returns the sign-in, who I am and my tunnels.
+fn ready(api: Api, someone: bool) -> Result<(Api, Me, Dashboard)> {
+    once_it_may(api, someone, |_| Ok(()))
+}
+
+/// 同上，給只會讓人得到更多的指令：分享被關掉的話先說這個，不去要一個要到了也用不上的權限。
+/// The same for a command that can only give more: that sharing is turned off comes first, and no permission is asked for that would be of no use.
+fn ready_to_give(api: Api, someone: bool) -> Result<(Api, Me, Dashboard)> {
+    once_it_may(api, someone, Me::gives)
+}
+
+fn once_it_may(api: Api, someone: bool, can: fn(&Me) -> Result<()>) -> Result<(Api, Me, Dashboard)> {
+    let (profile, d) = who_and_what(&api)?;
+    let me = Me::of(&profile);
+    can(&me)?;
+    if holds(&profile) {
+        return Ok((api, me, d?));
     }
     let known = oauth::discover(&api.server).map(|meta| meta.knows(SHARE_SCOPE));
     // 說缺這個權限的那一句，把讀通道要的也寫在一起：連通道都讀不到的先說這一句，免得補好一個、下次再說另一個。
     // What is said about lacking this permission names the one for reading tunnels as well: one that can't read them either is told this first, not one now and the other the next time.
     if let Some(lack) = lacking(known, someone && allowed::may_ask(&api))? {
-        return Err(lack.error(&api, &me));
+        return Err(lack.error(&api, &profile));
     }
     // 讀不到通道的話，多要到這個權限也做不了：先說，不開瀏覽器。/ Without the tunnels, having this permission as well would not do: said before a browser is opened.
     d?;
     let api = allowed::again(&api, &SHARE)?;
-    let (me, d) = who_and_what(&api)?;
+    let (profile, d) = who_and_what(&api)?;
+    let me = Me::of(&profile);
+    can(&me)?;
     // 核可時沒勾：說要勾哪一個就結束，不再打開一次。/ Not ticked on the approval page: say which one and leave it at that.
-    if holds(&me) { Ok((api, s(&me, "username").to_string(), d?)) } else { Err(Lack::Permission.error(&api, &me)) }
+    if holds(&profile) { Ok((api, me, d?)) } else { Err(Lack::Permission.error(&api, &profile)) }
 }
 
 /// 這次登入沒有這個權限時：為什麼不行，或（None）可以重新登入去要。`known` = 伺服器認不認得它。
@@ -192,9 +236,8 @@ fn in_a_command(tunnels: &[Value], device: &Device, typed: Option<&str>) -> Stri
     as_taken(tunnels, device, typed).map_or_else(|_| ts!("<tunnel>").to_string(), |text| choose::shell_word(&text))
 }
 
-/// 我自己的使用者名稱。/ My own username.
-fn myself(api: &Api) -> Result<String> {
-    Ok(s(&api.get("/api/auth/user/profile")?, "username").to_string())
+fn myself(api: &Api) -> Result<Me> {
+    Ok(Me::of(&api.get("/api/auth/user/profile")?))
 }
 
 /// 回答裡的那份名單。沒有它的回答（中間的代理回的、或伺服器出錯）是沒讀到，不是一份空的名單。
@@ -280,6 +323,27 @@ enum By {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 能不能給更多，照伺服器說這個帳號有哪些功能；還不說的伺服器當作可以。通道的 token 不是誰的帳號，不能分享是別的原因，要說那一個。
+    /// Whether more can be given goes by the features the server says this account has; from one that doesn't say yet, it can. A tunnel's token is nobody's account: that it can't share has another reason, and that one is to be told.
+    #[test]
+    fn whether_more_can_be_given_is_the_servers_to_say() {
+        let _said = crate::lang::Speaking::now(crate::lang::Lang::En);
+        let (own, tunnels) = (json!({ "kind": "api_token", "machine": null }), json!({ "kind": "machine_token", "machine": { "tunnel_id": 7, "tunnel_name": "nas", "account": "pi" } }));
+        for (features, credential, may) in [
+            (json!(["tunnels.share", "terminal"]), &own, true),
+            (json!(["terminal"]), &own, false),
+            (json!([]), &own, false),
+            (Value::Null, &own, true),
+            (json!(["terminal"]), &tunnels, true),
+        ] {
+            let me = Me::of(&json!({ "username": "alice", "features": features, "credential": credential }));
+            assert_eq!((me.name.as_str(), me.may_give), ("alice", may), "{features} {credential}");
+            let says = me.gives().map_err(|e| (crate::exit_code(&e), e.to_string()));
+            let off = "Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.";
+            assert_eq!(says, if may { Ok(()) } else { Err((4, off.to_string())) });
+        }
+    }
     use crate::lang::{Lang, Speaking};
 
     /// 缺權限時說的，照做就能用：token 兩個權限都要，換在原來給它的地方；重新登入要的是現在有的再加這一個。

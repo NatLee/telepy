@@ -33,12 +33,11 @@ pub(super) fn edit(api: Api, a: &GroupEdit) -> Result<i32> {
     let mut tunnels = d.tunnels;
     loop {
         let groups = Groups::read(&api, &tunnels, &me)?;
-        groups.may_change()?;
         let mut at = Reading::of(tunnels, groups, a.group.as_deref(), &EDIT, ts!("change which group?"))?;
         if let Some(name) = name {
             return rename(&api, &at, a, name);
         }
-        let mut editing = Editing { api: &api, how: &how, typed: a, delta: None, printed: false, making: Making::of(&hands, &me) };
+        let mut editing = Editing { api: &api, how: &how, typed: a, delta: None, printed: false, making: Making::of(&hands, &me.name) };
         match change::rounds(&mut at, |at| at.again(&api, &me), |at| editing.round(at))? {
             Some(code) => return Ok(code),
             None if a.group.is_none() => tunnels = at.tunnels,
@@ -56,7 +55,7 @@ pub(super) fn rm(api: Api, a: &GroupRm) -> Result<i32> {
     let hands = Live { api: &api, how: &how };
     let groups = Groups::read(&api, &d.tunnels, &me)?;
     let mut at = Reading::of(d.tunnels, groups, a.group.as_deref(), &RM, ts!("delete which group?"))?;
-    let mut deleting = Deleting { api: &api, how: &how, typed: a, printed: false, making: Making::of(&hands, &me) };
+    let mut deleting = Deleting { api: &api, how: &how, typed: a, printed: false, making: Making::of(&hands, &me.name) };
     change::rounds(&mut at, |at| at.again(&api, &me), |at| deleting.round(at))?.ok_or_else(|| pick::Cancelled.into())
 }
 
@@ -88,7 +87,7 @@ impl Reading {
     }
 
     /// 全部重讀一次，同一個群組（照編號）。/ All of it read again, for the same group (by its number).
-    fn again(&self, api: &Api, me: &str) -> Result<Reading> {
+    fn again(&self, api: &Api, me: &Me) -> Result<Reading> {
         let tunnels = dashboard(api)?.tunnels;
         let groups = Groups::read(api, &tunnels, me)?;
         Ok(Reading { tunnels, groups, id: self.id, name: self.name.clone() })
@@ -311,7 +310,7 @@ impl<'a> Moving<'a> {
         };
         let shared = self.shared(&did.told);
         let told = if did.asked || !shared { Vec::new() } else { self.lines(&did.told) };
-        let how = (!shared).then(|| group::nothing_shared(&self.at.groups, self.group));
+        let how = (!shared && !self.at.groups.less_only()).then(|| group::nothing_shared(&self.at.groups, self.group));
         std::iter::once(first).chain(change::texts(told)).chain(self.at.offline(&did.told)).chain(how).chain(self.notes()).collect()
     }
 }
@@ -473,6 +472,9 @@ impl Without<'_> {
         let tunnels: Vec<String> = self.group.shares().filter_map(|share| share.at("tunnel_name").as_str()).map(str::to_string).collect();
         if there.is_empty() && tunnels.is_empty() {
             return Vec::new();
+        }
+        if self.at.groups.less_only() {
+            return vec![ts!("You can't make it again yourself: sharing is turned off for your account").to_string()];
         }
         // 名稱在某種 shell 裡、或在指令裡會變成別的意思：留給人自己取。/ A name that means something else in one of the shells, or in a command, is left for the person to choose.
         let name = if super::who::plain(&self.group.name) && !group::odd(&self.group.name) { choose::shell_word(&self.group.name) } else { ts!("<name>").to_string() };
@@ -682,18 +684,18 @@ mod tests {
         }
     }
 
-    /// 清單上面說為什麼加不了人（還沒有可以分享的通道，或那條通道要先確認是你）；一個人都沒有的話就沒有清單。
-    /// Above the list it says why nobody can be added (there is no tunnel to share yet, or that tunnel asks for a confirmation first); with nobody at all there is no list.
+    /// 清單上面說為什麼加不了人（分享被關掉了，或那條通道要先確認是你）；一個人都沒有的話就沒有清單。
+    /// Above the list it says why nobody can be added (sharing is turned off, or that tunnel asks for a confirmation first); with nobody at all there is no list.
     #[test]
     fn why_the_list_cannot_add_anybody_is_told() {
         let _said = Speaking::now(Lang::En);
         let web = "Adding somebody works only in the web app, because vault asks for a confirmation first: https://t.example/tunnels/groups";
-        let yet = "You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on.";
-        for (can, name, want) in [(true, "ops", None), (true, "night shift", Some(web)), (false, "ops", Some(yet)), (false, "night shift", Some(yet))] {
+        let off = "Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.";
+        for (can, name, want) in [(true, "ops", None), (true, "night shift", Some(web)), (false, "ops", Some(off)), (false, "night shift", Some(off))] {
             let all = groups(can);
             assert_eq!(beforehand(&all, all.find(name).unwrap(), "https://t.example").as_deref(), want, "{can} {name}");
         }
-        for (can, exits, says) in [(true, 1, "There is nobody else on this Telepy yet."), (false, 4, yet)] {
+        for (can, exits, says) in [(true, 1, "There is nobody else on this Telepy yet."), (false, 4, off)] {
             let alone = only(&[made(14, "50%", &[], vec![])], can);
             let e = listed_for(&alone, &alone.mine[0]).map(|all| names(&all)).unwrap_err();
             assert_eq!((crate::exit_code(&e), e.to_string().as_str()), (exits, says));

@@ -287,6 +287,10 @@
     "ja": "今は {name} 経由で何かを得ている人がいないので、誰にも影響しません。",
     "zh-TW": "現在沒有人經由 {name} 拿到什麼，所以不會影響任何人。"
   },
+  "Nobody in your groups is called '{name}'.": {
+    "ja": "あなたのグループに「{name}」という人はいません。",
+    "zh-TW": "你的群組裡沒有叫「{name}」的人。"
+  },
   "None is registered on it yet: that is done in the web app.": {
     "ja": "まだ 1 つも登録されていません。登録は Web アプリで行います。",
     "zh-TW": "它還沒有登記任何帳號，要先在網頁上加。"
@@ -535,9 +539,9 @@
     "ja": "トンネルの共有には {SHARE_SCOPE} 権限が必要ですが、このサインインにはありません。権限を求めてサインインし直します。承認ページで「トンネルの共有」にチェックを入れてください（先に警告が出ます）…",
     "zh-TW": "分享通道需要 {SHARE_SCOPE} 權限，這次登入沒有。重新登入來要這個權限：在授權頁勾選「分享通道」（它會先警告你）…"
   },
-  "Sharing is turned off for your account, so groups can't be made or changed, only deleted. Ask an admin.": {
-    "ja": "あなたのアカウントでは共有を使えないため、グループの作成や変更はできません（削除だけできます）。管理者に相談してください。",
-    "zh-TW": "你的帳號不能分享，所以不能建立也不能改群組，只能刪除。請找管理員。"
+  "Sharing is turned off for your account: you can give less or take back what you gave, but not give anybody more. Ask an admin if you need it.": {
+    "ja": "あなたのアカウントでは共有を使えません。与えた権限を減らすことと取り消すことはできますが、増やすことはできません。必要なら管理者に相談してください。",
+    "zh-TW": "你的帳號不能分享：給出去的可以改少或收回，但不能讓任何人得到更多。需要的話請找管理員。"
   },
   "Sharing it again doesn't bring back their {0} on {1}": {
     "ja": "もう一度共有しても、{1} に置いていた{0}は戻りません",
@@ -578,6 +582,10 @@
   "Still able to use it: {0}": {
     "ja": "引き続き使える人：{0}",
     "zh-TW": "還能用的：{0}"
+  },
+  "Still only for a while: {names}.": {
+    "ja": "引き続き期限つきです：{names}。",
+    "zh-TW": "還是只有一陣子：{names}。"
   },
   "Still only for a while: {names}. To give it for good, take it off first and then add it again.": {
     "ja": "引き続き期限つきです：{names}。ずっと使えるようにするには、いったん外してから付け直してください。",
@@ -707,6 +715,10 @@
     "ja": "この Telepy ではまだコマンドラインから共有を管理できません。サーバーを更新するか、Web アプリを使ってください。",
     "zh-TW": "這台 Telepy 還不能從命令列管理分享：請更新伺服器，或用網頁。"
   },
+  "This gives more than now, and Telepy won't do that: sharing is turned off for your account.": {
+    "ja": "今より多くなるので、Telepy は実行しません。あなたのアカウントでは共有を使えません。",
+    "zh-TW": "這樣比現在多，Telepy 不會照做：你的帳號不能分享。"
+  },
   "This gives more than now, and {0} asks for a confirmation first: that works only in the web app, {1}": {
     "ja": "今より多くのアクセスになり、{0} では先に本人確認が必要です。Web アプリでのみできます：{1}",
     "zh-TW": "這樣給的比現在多，而 {0} 要先確認是你，只能在網頁上做：{1}"
@@ -730,6 +742,10 @@
   "This sign-in works for some of your tunnels only, and a group can reach any of them, so groups can't be seen or changed with it.": {
     "ja": "このサインインで使えるのは一部のトンネルだけです。グループはどのトンネルにもつながりうるため、このサインインではグループを見ることも変えることもできません。",
     "zh-TW": "這次登入只能用其中幾條通道，而群組可能通到任何一條，所以不能用它看群組或改群組。"
+  },
+  "This tunnel isn't shared with anybody called '{name}'.": {
+    "ja": "このトンネルは「{name}」という人とは共有されていません。",
+    "zh-TW": "這條通道沒有分享給叫「{name}」的人。"
   },
   "To keep {name} out, take them out of {list}.": {
     "ja": "{name} を入れないようにするには、{list} から外してください。",
@@ -846,6 +862,14 @@
   "You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on.": {
     "ja": "まだグループに人を追加できません。自分のトンネルか、「管理」を持つトンネルが必要です。",
     "zh-TW": "你還不能把人加進群組：要先有自己的通道，或在哪一條通道上有「管理」。"
+  },
+  "You can't make it again yourself: sharing is turned off for your account": {
+    "ja": "もう一度作ることは自分ではできません（あなたのアカウントでは共有を使えません）",
+    "zh-TW": "你自己沒辦法再建一個：你的帳號不能分享"
+  },
+  "You can't share it again yourself: sharing is turned off for your account": {
+    "ja": "もう一度共有することは自分ではできません（あなたのアカウントでは共有を使えません）",
+    "zh-TW": "你自己沒辦法再分享一次：你的帳號不能分享"
   },
   "You declined request {id} already ({when}).": {
     "ja": "申請 {id} はあなたがすでに却下しました（{when}）。",

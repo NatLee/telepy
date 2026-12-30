@@ -124,23 +124,27 @@ pub(super) struct Menus {
 /// A tunnel's lists and accounts, asked of the server. Who has it goes first: that answer carries the mark of how the sharing is
 /// now, and the others are read after it, so should somebody change things in between, the mark no longer matches what the
 /// server says a change would do ([`change::rounds`]).
-pub(super) fn open(api: &Api, t: &Value, me: &str) -> Result<Tunnel> {
+pub(super) fn open(api: &Api, t: &Value, me: &Me) -> Result<Tunnel> {
     let id = id_text(t);
     ui::wait(&tr!("Reading who can use {}", name_of(t)), || {
         let shared = api.get(&list::shared_users(&id))?;
-        let paths = [format!("/tunnels/available-users/{id}"), list::group_shares(&id), usernames_of(t.at("id").as_i64().unwrap_or_default())];
+        // 不能讓誰得到更多的人，伺服器不說還可以分享給誰：也沒有誰可以加。/ Whoever can give nobody more isn't told who else it could be shared with, and has nobody to add.
+        let free = me.may_give.then(|| format!("/tunnels/available-users/{id}"));
+        let paths: Vec<String> = [list::group_shares(&id), usernames_of(t.at("id").as_i64().unwrap_or_default())].into_iter().chain(free).collect();
         let mut all = each(&paths, |path| api.get(path)).into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!(ts!("Telepy didn't answer; try again in a moment.")))));
-        let mut next = || all.next().unwrap_or_else(|| Ok(Value::Null));
-        let (free, groups, accounts) = (next()?, next()?, next()?);
+        let mut next = || all.next().unwrap_or_else(|| Ok(json!({ "users": [] })));
+        let (groups, accounts, free) = (next()?, next()?, next()?);
         for (answer, key) in [(&shared, "users"), (&free, "users"), (&groups, "shares"), (&groups, "groups")] {
             listed(answer, key)?;
         }
         // 還不說擁有者是誰的伺服器：只知道是不是我。/ From a server that doesn't say who the owner is yet, only whether it is me is known.
-        let owner = shared.at("owner").at("username").as_str().unwrap_or(if t.at("is_owner") == true { me } else { "" });
+        let owner = shared.at("owner").at("username").as_str().unwrap_or(if t.at("is_owner") == true { &me.name } else { "" });
         let one = |u: &Value| Some((u.at("id").as_i64()?, s(u, "username").to_string()));
+        let mut people = People::of(&shared, &free, &groups, &me.name, owner);
+        people.less_only = !me.may_give;
         Ok(Tunnel {
             device: Device::of(t),
-            people: People::of(&shared, &free, &groups, me, owner),
+            people,
             accounts: listed(&accounts, "usernames")?.iter().filter_map(one).collect(),
             state: shared.at("state").as_str().map(str::to_string),
         })
@@ -155,7 +159,7 @@ struct Reading {
 
 impl Reading {
     /// 全部重讀一次，同一條通道（照編號）。不在了、或不歸我管了，就說清楚，什麼都不做。/ All of it read again, for the same tunnel (by its number). When it is gone, or no longer mine to manage, that is said and nothing is done.
-    fn again(&self, api: &Api, me: &str) -> Result<Reading> {
+    fn again(&self, api: &Api, me: &Me) -> Result<Reading> {
         let tunnels = dashboard(api)?.tunnels;
         let on = open(api, still_mine(&tunnels, &self.on)?, me)?;
         Ok(Reading { tunnels, on })
@@ -167,7 +171,7 @@ impl Reading {
 /// Get to `next`: what is on the command line is taken as typed, the rest is picked. When `next` says that the lists aren't the
 /// latest, all of it is read again and it starts over with the same one; when it says that Esc was pressed, it goes back to
 /// the menu before (by what was read last).
-pub(super) fn walk<T>(api: &Api, d: Dashboard, me: &str, typed: (Option<&str>, Option<&str>), menus: &Menus, mut next: impl FnMut(&Spot) -> Result<Next<T>>) -> Result<T> {
+pub(super) fn walk<T>(api: &Api, d: Dashboard, me: &Me, typed: (Option<&str>, Option<&str>), menus: &Menus, mut next: impl FnMut(&Spot) -> Result<Next<T>>) -> Result<T> {
     let mut tunnels = d.tunnels;
     loop {
         let t = match typed.0 {

@@ -52,7 +52,7 @@ Telepy は、直接つなげないマシンのためのセルフホスト型 Web
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/screenshots/ja/terminal.png" alt="Web ターミナルとファイルマネージャー"><br><sub><b>ターミナルとファイル</b>：タブ、ファイルパネル、区間ごとのレイテンシ。</sub></td>
+    <td width="50%"><img src="./docs/screenshots/ja/terminal.png" alt="Web ターミナルとファイルマネージャー"><br><sub><b>ターミナルとファイル</b>：タブ、ファイルパネル、デバイスまでのレイテンシ。</sub></td>
     <td width="50%"><img src="./docs/screenshots/ja/network.png" alt="ネットワークトポロジー"><br><sub><b>ネットワーク</b>：デバイスの向こうの LAN。メーカーと開いているポート付き。</sub></td>
   </tr>
   <tr>

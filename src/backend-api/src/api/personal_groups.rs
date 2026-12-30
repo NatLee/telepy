@@ -7,9 +7,10 @@
 //! - `POST /api/user/groups/{id}/preview` `{members}` | `{delete: true}` → 誰會多了 / 少了哪些通道
 //! - `DELETE /api/user/groups/{id}/membership` → 退出別人的個人群組（任何人都能把你加進去，所以你一定能自己退出）
 //!
-//! 能加誰：只有至少管得到一條通道分享的人（擁有者或 ADMIN）拿得到帳號清單、能放成員 —— 跟「可分享的人」名單同一道
-//! 門檻；不然誰都能用成員 id 試出有哪些帳號。/ Only people who manage sharing on at least one tunnel get the account
-//! list and may add members — the available-users bar; otherwise anyone could probe member ids to list accounts.
+//! 能加誰：至少管得到一條通道分享的人（擁有者或 ADMIN），而且管理員沒關掉他的「分享通道」，才拿得到帳號清單、放得了成員 —— 跟「可分享的人」名單
+//! 同一道門檻（[`cannot_add`]）；不然誰都能用成員 id 試出有哪些帳號。改名、把人拿掉、刪掉永遠可以。
+//! Who may add people: whoever manages sharing on at least one tunnel and has "Share tunnels" on, which is the available-users bar ([`cannot_add`]), and only they get the
+//! account list; otherwise anyone could probe member ids to list accounts. Renaming, taking people out and deleting always work.
 //!
 //! 分享給個人群組的通道跟著它的成員走，但只在群組主人還管得到那條通道時算（見 `crate::group_shares`）。
 //! 別人的群組一律 404。
@@ -20,7 +21,7 @@
 //! `crate::group_shares`). Someone else's group is a 404.
 
 use crate::util::JsonAt;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -33,6 +34,7 @@ use crate::access_change::{self, Acting, Ask, Asked, Change, MemberEdit};
 use crate::auth::AuthUser;
 use crate::db::{self, access_world::Scope, users::User};
 use crate::error::{ApiError, ApiResult};
+use crate::features::Feature;
 use crate::state::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -50,7 +52,7 @@ pub const MAX_GROUPS: usize = 50;
 pub const MAX_MEMBERS: usize = 200;
 
 async fn list_json(state: &AppState, me: &User) -> ApiResult<Value> {
-    let can_share = state.features.allowed(me, crate::features::Feature::TunnelsShare).await? && db::group_shares::manages_any(&state.db, me.id).await?;
+    let can_share = cannot_add(state, me).await?.is_none();
     let groups = db::features::personal_groups(&state.db, me.id).await?;
     let ids: Vec<i64> = groups.iter().map(|g| g.id).collect();
     let active = access_change::active_shares(state, &Scope { groups: ids.iter().copied().collect(), ..Scope::default() }).await?;
@@ -177,24 +179,52 @@ async fn parse_members(state: &AppState, me: &User, body: &Value, current: &[i64
     if ids.contains(&me.id) {
         return Err(ApiError::field("members", "You don't need to be in your own group."));
     }
-    if !ids.is_empty() {
-        may_add_people(state, me).await?;
-    }
-    let active: std::collections::HashSet<i64> = db::users::all_ordered(&state.db).await?.iter().filter(|u| u.is_active).map(|u| u.id).collect();
-    if let Some(bad) = ids.iter().find(|id| !active.contains(id) && !current.contains(id)) {
-        return Err(ApiError::field("members", format!("User {bad} does not exist or is disabled.")));
-    }
+    may_come(state, me, &ids, current, "members").await?;
     ids.sort_unstable();
     Ok(Some(ids))
 }
 
-/// 管不到任何通道的人不能放成員：不然成員對不對就能試出有哪些帳號，所以要在查任何名字之前問。
-/// Whoever manages no tunnel can't add people: whether a member is right would tell which accounts there are, so this is asked before any name is looked up.
-async fn may_add_people(state: &AppState, me: &User) -> ApiResult<()> {
-    if db::group_shares::manages_any(&state.db, me.id).await? {
+/// 為什麼不能把人放進群組。/ Why somebody can't put people into a group.
+pub(crate) enum CannotAdd {
+    /// 管理員關掉了「分享通道」。/ An administrator turned "Share tunnels" off for them.
+    SharingOff,
+    /// 沒有管得到的通道可以分享。/ They manage no tunnel to share.
+    NoTunnel,
+}
+
+impl From<CannotAdd> for ApiError {
+    fn from(why: CannotAdd) -> Self {
+        match why {
+            CannotAdd::SharingOff => crate::features::disabled_error(Feature::TunnelsShare),
+            CannotAdd::NoTunnel => ApiError::new(StatusCode::FORBIDDEN, json!({ "error": "Add people once you own or administer a tunnel to share.", "code": "no_tunnels" })),
+        }
+    }
+}
+
+/// 這個人現在能不能把人放進自己的群組；None = 能。清單、存檔和 MCP 問的都是這一個。/ Whether this person can put people into their groups now; None = they can. The list, a save and MCP all ask this.
+pub(crate) async fn cannot_add(state: &AppState, me: &User) -> sqlx::Result<Option<CannotAdd>> {
+    if !state.features.allowed(me, Feature::TunnelsShare).await? {
+        return Ok(Some(CannotAdd::SharingOff));
+    }
+    Ok((!db::group_shares::manages_any(&state.db, me.id).await?).then_some(CannotAdd::NoTunnel))
+}
+
+/// `wanted` 裡還不在群組的人進得來嗎；`field` = 錯誤記在哪一欄。先問這個人能不能加人，才看有沒有這些帳號：不能加人的人，不管編號對不對都聽到一樣的話。
+/// Whether those of `wanted` who aren't in the group yet may come in; `field` is where the error goes. Whether this person may add anybody is asked before whether those accounts
+/// exist: somebody who may not hears the same whichever numbers they send.
+async fn may_come(state: &AppState, me: &User, wanted: &[i64], current: &[i64], field: &str) -> ApiResult<()> {
+    let new: Vec<i64> = wanted.iter().copied().filter(|id| !current.contains(id)).collect();
+    if new.is_empty() {
         return Ok(());
     }
-    Err(ApiError::new(StatusCode::FORBIDDEN, json!({ "error": "Add people once you own or administer a tunnel to share.", "code": "no_tunnels" })))
+    if let Some(why) = cannot_add(state, me).await? {
+        return Err(why.into());
+    }
+    let active: HashSet<i64> = db::users::all_ordered(&state.db).await?.iter().filter(|u| u.is_active).map(|u| u.id).collect();
+    match new.iter().find(|id| !active.contains(id)) {
+        Some(bad) => Err(ApiError::field(field, format!("User {bad} does not exist or is disabled."))),
+        None => Ok(()),
+    }
 }
 
 /// 改完之後放不放得下：先拿掉再加（跟 [`MemberEdit::Delta`] 一樣），一個人只算一次。/ Whether it holds everybody afterwards: taken out first, then added (as [`MemberEdit::Delta`] does), each of them counted once.
@@ -212,7 +242,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
     Ok(Json(list_json(&state, &me).await?))
 }
 
-#[utoipa::path(post, path = "/api/user/groups", tag = "Personal Groups", security(("bearer" = [])), params(Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 201, description = "The list, plus `created_id`", body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: `seen` is not the mark of an empty list, and a new group changes nobody's access; nothing was done", body = super::schemas::AccessChanges)))]
+#[utoipa::path(post, path = "/api/user/groups", tag = "Personal Groups", security(("bearer" = [])), params(Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 201, description = "The list, plus `created_id`", body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = super::schemas::NOBODY_ADDED, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: `seen` is not the mark of an empty list, and a new group changes nobody's access; nothing was done", body = super::schemas::AccessChanges)))]
 async fn create(State(state): State<AppState>, Acting(me, _, asked): Acting, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = super::access::parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = super::access::parse_description(&body)?.unwrap_or_default();
@@ -231,7 +261,7 @@ async fn create(State(state): State<AppState>, Acting(me, _, asked): Acting, App
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-#[utoipa::path(patch, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = super::schemas::SHARE_CHANGED, body = super::schemas::AccessChanges)))]
+#[utoipa::path(patch, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = super::schemas::NOBODY_ADDED, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = super::schemas::SHARE_CHANGED, body = super::schemas::AccessChanges)))]
 async fn update(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let name = super::access::parse_name(&body)?;
@@ -262,7 +292,7 @@ async fn remove(State(state): State<AppState>, Acting(me, actor, asked): Acting,
 }
 
 /// 預告：換掉成員或刪掉群組，誰會多了 / 少了哪些通道（什麼都不寫）。/ Preview a member change or a delete (writes nothing).
-#[utoipa::path(post, path = "/api/user/groups/{id}/preview", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::GroupPreviewRequest, responses((status = 200, body = super::schemas::GroupPreview), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/user/groups/{id}/preview", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::GroupPreviewRequest, responses((status = 200, body = super::schemas::GroupPreview), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = super::schemas::NOBODY_ADDED, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn preview(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let current = db::features::members_of(&state.db, id).await?;
@@ -270,20 +300,24 @@ async fn preview(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
     Ok(Json(access_change::preview(&state, change).await?))
 }
 
-/// 增減成員（不會蓋掉同時的修改）。body `{add?, remove?}`：加人照個人群組的規則（還在用的帳號、不能是自己、
-/// 上限、要管得到通道），拿掉永遠可以。/ Add / remove members as a delta. Adding follows the personal rules (active
-/// accounts, not yourself, the limit, managing a tunnel); removing is always allowed.
-#[utoipa::path(post, path = "/api/user/groups/{id}/members", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = super::schemas::SHARE_CHANGED, body = super::schemas::AccessChanges)))]
+/// 增減成員（不會蓋掉同時的修改）。body `{add?, remove?}`：加人照個人群組的規則（還在用的帳號、不能是自己、上限、[`cannot_add`]），拿掉永遠可以；本來就不在
+/// 裡面的，沒有事要做。/ Add / remove members as a delta. Adding follows the personal rules (active accounts, not yourself, the limit, [`cannot_add`]); removing always works, and
+/// for somebody who isn't in it there is nothing to do.
+#[utoipa::path(post, path = "/api/user/groups/{id}/members", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = super::schemas::NOBODY_ADDED, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = super::schemas::SHARE_CHANGED, body = super::schemas::AccessChanges)))]
 async fn members(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
-    let (add, remove) = super::access::parse_delta(&state, &body, true).await?;
+    let (add, remove) = super::access::delta_ids(&body)?;
     if add.contains(&me.id) {
         return Err(ApiError::field("add", "You don't need to be in your own group."));
     }
-    if !add.is_empty() {
-        may_add_people(&state, &me).await?;
-    }
     let current = db::features::members_of(&state.db, id).await?;
+    may_come(&state, &me, &add, &current, "add").await?;
+    // 加得了人的人看得到站上有誰，所以編號不是帳號就說：多半是寫錯了。加不了人的什麼都不說，不然試一試就知道站上有哪些帳號。
+    // Whoever can add people sees who is on the site, so a number that is no account is told: it is most likely a slip. To somebody who can't, nothing is said: trying numbers would tell which accounts there are.
+    let absent: Vec<i64> = remove.iter().copied().filter(|id| !current.contains(id)).collect();
+    if !absent.is_empty() && cannot_add(&state, &me).await?.is_none() {
+        super::access::all_exist(&state, "remove", &absent).await?;
+    }
     if !fits(&current, &add, &remove) {
         return Err(ApiError::field("add", format!("At most {MAX_MEMBERS} people in a group.")));
     }

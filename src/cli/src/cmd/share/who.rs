@@ -185,6 +185,11 @@ pub(crate) struct People {
     all: Vec<Who>,
     me: String,
     owner: String,
+    /// 我不能讓誰得到更多（[`Me::may_give`]）：站上還有誰也就看不到，這裡只有現在有它的人，或在我的群組裡的人。
+    /// I can give nobody more ([`Me::may_give`]), so who else is on the site isn't seen either: here are only those who have it now, or who are in my groups.
+    pub less_only: bool,
+    /// 這些是群組裡可以有的人，不是一條通道上的。/ These are the people a group can have, not those of a tunnel.
+    of_groups: bool,
 }
 
 /// 在 sh、PowerShell 或 cmd 裡，就算加了引號也會變成別的意思的字。/ Characters that mean something else in sh, PowerShell or cmd even inside quotes.
@@ -203,7 +208,7 @@ impl People {
     pub fn persons<'v>(some: impl Iterator<Item = &'v Value>, me: &str) -> People {
         let mut seen = std::collections::BTreeSet::new();
         let all = some.filter_map(|p| Who::of(Kind::Person, ("id", "username"), p, None)).filter(|who| seen.insert(who.id)).collect();
-        People { all, me: me.to_string(), owner: String::new() }
+        People { all, me: me.to_string(), owner: String::new(), less_only: false, of_groups: true }
     }
 
     /// `shared` = `shared-users` 的回答，`free` = `available-users` 的，`groups` = `group-shares` 的。
@@ -227,7 +232,7 @@ impl People {
             let group = if w.kind == Kind::Group { Some(w.id) } else { w.share.as_ref().and_then(|share| share.at("via_group").at("group_id").as_i64()) };
             w.twin = group.is_some_and(several);
         });
-        People { all, me: me.to_string(), owner: owner.to_string() }
+        People { all, me: me.to_string(), owner: owner.to_string(), less_only: false, of_groups: false }
     }
 
     pub fn all(&self) -> &[Who] {
@@ -320,6 +325,9 @@ impl People {
     /// No such person or group: who it looks like. The list is other people's names on the site, so it is not printed whole.
     fn nobody(&self, kind: Kind, name: &str) -> String {
         let what = match kind {
+            // 看不到站上還有誰，就說不了沒有這個人。/ While who else is on the site isn't seen, it can't be said that there is no such person.
+            Kind::Person if self.less_only && self.of_groups => tr!("Nobody in your groups is called '{name}'."),
+            Kind::Person if self.less_only => tr!("This tunnel isn't shared with anybody called '{name}'."),
             Kind::Person => tr!("No person called '{name}'."),
             Kind::Group => tr!("No group called '{name}'."),
         };
@@ -439,6 +447,11 @@ mod tests {
             assert!(says.iter().all(|part| said.contains(part)), "{raw}: {said}");
         }
         assert!(!all.find("nobody-like-this").unwrap_err().contains("bob"), "people are not listed to whoever mistypes");
+        // 分享被關掉的人看不到站上還有誰：不能說沒有這個人。/ Somebody whose sharing is turned off doesn't see who else is on the site: it can't be said that there is no such person.
+        let all = People { less_only: true, ..everyone() };
+        for (raw, says) in [("dave", "This tunnel isn't shared with anybody called 'dave'."), ("carlo", "This tunnel isn't shared with anybody called 'carlo'. Did you mean carol?"), ("group:nope", "No group called 'nope'.")] {
+            assert_eq!(all.find(raw).map(|w| w.id), Err(says.to_string()), "{raw}");
+        }
     }
 
     /// 印出來的寫法照打就是同一個人；在任何一種 shell 裡會變成別的意思的名字，印編號。

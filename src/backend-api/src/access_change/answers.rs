@@ -272,6 +272,7 @@ pub(super) fn refusal(no: &Refusal, before: &World, after: &World, link: &dyn Fn
             coded(StatusCode::FORBIDDEN, "token_scope", msg, vec![("scope", json!(SHARE))])
         }
         Refusal::SwitchedOff => crate::auth::extractor::inactive(),
+        Refusal::SharingOff => crate::features::disabled_error(crate::features::Feature::TunnelsShare),
         Refusal::SayBackToGroup(line) | Refusal::LeavingGivesMore(line) => {
             let look = moment(before, after, line.tunnel, line.person);
             let g = look.as_ref().and_then(|look| given(&look.then, line.tunnel, line.person));
@@ -387,7 +388,7 @@ mod tests {
         let site = |path: &str| Some(format!("https://telepy.example.com{path}"));
         let answer = |by: &Actor, change: &Change, link: &dyn Fn(&str) -> Option<String>| {
             let after = w.apply(std::slice::from_ref(change)).unwrap();
-            let no = judge(&w, &after, &lines(&w, &after), by, std::slice::from_ref(change), false).unwrap();
+            let no = judge(&w, &after, &lines(&w, &after), by, std::slice::from_ref(change), false, true).unwrap();
             let e = refusal(&no, &w, &after, link);
             (e.status, e.body)
         };
@@ -429,6 +430,10 @@ mod tests {
         for ((status, body), want, json) in cases {
             assert_eq!((status, body), (want, json));
         }
+        // 沒說是哪條通道、哪個人：這是這個人自己的事。/ No tunnel and nobody is named: it is about this person alone.
+        let e = refusal(&Refusal::SharingOff, &w, &w, &site);
+        let why = "Sharing tunnels is turned off for your account: you can make a share smaller, stop it, and take people out of your groups, but you can't give anybody more. Ask an administrator if you need it.";
+        assert_eq!((e.status, e.body), (StatusCode::FORBIDDEN, json!({ "code": "feature_disabled", "feature": "tunnels.share", "error": why })));
     }
 
     #[test]
@@ -436,7 +441,7 @@ mod tests {
         let w = nas().with_row(ALICE, own(Admin, &[])).with_row(BOB, own(View, &[])).with_group(DAY, Some(ALICE), "day-shift", &[BOB]).with_share(DAY_SHARE, DAY, ALICE, View, &[PI], None).stored();
         let after = w.apply(&[end(BOB)]).unwrap();
         let bob = Actor::web(BOB, "bob");
-        let no = judge(&w, &after, &lines(&w, &after), &bob, &[end(BOB)], false).unwrap();
+        let no = judge(&w, &after, &lines(&w, &after), &bob, &[end(BOB)], false, true).unwrap();
         let e = refusal(&no, &w, &after, &|_| None);
         assert_eq!((&e.body["personal"], &e.body["now"]["owner"]), (&json!(true), &json!("alice")));
         assert_eq!(e.body["error"], "Leaving would give you more: the group \"day-shift\" gives view, accounts pi. Leave the group instead, or whoever manages \"nas\" can stop sharing it with the group.");
@@ -452,7 +457,7 @@ mod tests {
         assert_eq!((&erin["group"], &erin["accounts"], &erin["more"], &erin["from"]), (&json!("night-shift"), &json!(["pi"]), &json!(true), &noon));
         let alice = Actor::web(ROOT, "root");
         let after = w.apply(&[end(ERIN)]).unwrap();
-        let no = judge(&w, &after, &lines(&w, &after), &alice, &[end(ERIN)], false).unwrap();
+        let no = judge(&w, &after, &lines(&w, &after), &alice, &[end(ERIN)], false, true).unwrap();
         let e = refusal(&no, &w, &after, &|_| None);
         let why = format!("Without a share of their own, erin gets more: the group \"night-shift\" gives view, accounts pi from {}. To do it anyway, add back_to_group=true.", utc_minutes(NOON));
         assert_eq!((&e.body["error"], &e.body["now"]), (&json!(why), &erin));

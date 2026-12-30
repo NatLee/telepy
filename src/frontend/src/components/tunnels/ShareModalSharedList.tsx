@@ -14,6 +14,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
+import { accountsUpTo, LEVEL_LABEL, LEVELS, levelsUpTo } from "@/lib/shareLevels";
 import { SHARED_CONTROLS_FROM, sharedUserActions, sharedUsersView, type SharedBucket } from "@/lib/sharedUsers";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useAuth } from "@/lib/auth";
@@ -23,6 +24,7 @@ import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 import type { UnshareRow } from "@/hooks/useShareModal";
+import type { SharePermission } from "@/types/accessRequest";
 import { afterEndText, heldByRow, heldUntil, parseFallback } from "@/lib/fallback";
 
 export interface SharedUserRow {
@@ -53,8 +55,8 @@ export interface ShareModalSharedListProps {
     loading: boolean;
     sharedUsers: SharedUserRow[];
     readOnly: boolean;
-    /** 「分享隧道」功能被關掉：不能改權限 / 帳號 / 期限，但還是可以取消分享。/ Sharing turned off: no edits, unsharing still works. */
-    locked?: boolean;
+    /** 「分享通道」功能被關掉：權限、帳號、期限只能改少，也可以取消分享。/ Sharing turned off: permission, accounts and end can only become less, and unsharing works. */
+    lessOnly?: boolean;
     tunnelUsernames: ReverseServerUsername[];
     onEditTargetUsers: (payload: { userId: number; username: string; allowedIds: number[] }) => void;
     onUpdatePermission: (userId: number, value: string) => void;
@@ -70,7 +72,7 @@ export function ShareModalSharedList({
     loading,
     sharedUsers,
     readOnly,
-    locked = false,
+    lessOnly = false,
     tunnelUsernames,
     onEditTargetUsers,
     onUpdatePermission,
@@ -148,12 +150,15 @@ export function ShareModalSharedList({
                     const allowedCount = sharedUser.allowed_target_usernames?.length ?? 0;
                     // 經由群組的分享：在群組分頁改，或改成他自己的。/ Through a group: changed on the Groups tab, or made their own.
                     const via = sharedUser.via_group ?? null;
-                    const can = sharedUserActions(sharedUser, { me, readOnly, locked });
+                    const can = sharedUserActions(sharedUser, { me, readOnly, lessOnly });
                     // 今天取消會怎樣，和到期時會怎樣，是兩個不同的時刻。/ What stopping it today leaves and what its end leaves are two different moments.
                     const fallback = parseFallback(sharedUser.without_own);
                     const afterEnd = parseFallback(sharedUser.after_end);
                     const until = heldUntil(sharedUser.expires_at, afterEnd);
-                    const canEditTargets = can.edit && tunnelUsernames.length > 0;
+                    // 分享被關掉的人只能拿掉帳號：一個都沒有就沒有事要做。/ Somebody with sharing turned off can only take accounts away: with none there is nothing to do.
+                    const canEditTargets = can.edit && tunnelUsernames.length > 0 && !(lessOnly && accountsUpTo(sharedUser)?.length === 0);
+                    const permission = (sharedUser.permission_type || (sharedUser.can_admin_tunnel ? "admin" : sharedUser.can_edit_tunnel ? "edit" : "view")) as SharePermission;
+                    const levels = lessOnly ? levelsUpTo(sharedUser) : LEVELS;
                     return (
                         <li key={sharedUser.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 transition-colors hover:bg-surface">
                             {/* 名字與期限至少 14rem：放不下時按鈕整組換到下一行，不會把它們擠成一字一行。
@@ -181,6 +186,7 @@ export function ShareModalSharedList({
                                     <ShareExpiryControl
                                         expiresAt={until}
                                         editable={can.edit}
+                                        noLaterThan={lessOnly ? (sharedUser.expires_at ?? null) : undefined}
                                         onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
                                     />
                                     {/* 到期不等於進不來：還在群組裡的話，之後照群組的。/ The end doesn't lock them out while a group still gives. */}
@@ -212,18 +218,19 @@ export function ShareModalSharedList({
                                     <span className="tabular-nums text-foreground">{allowedCount}</span>
                                     {canEditTargets && <Pencil size={12} aria-hidden />}
                                 </button>
+                                {/* 現在的權限一定在選項裡；沒有別的可以選就不能點。/ The permission it has is always among the choices; with nothing else to choose it can't be opened. */}
                                 <Select
-                                    value={sharedUser.permission_type || (sharedUser.can_admin_tunnel ? "admin" : sharedUser.can_edit_tunnel ? "edit" : "view")}
+                                    value={permission}
                                     onValueChange={(val) => onUpdatePermission(sharedUser.id, val)}
-                                    disabled={!can.edit}
+                                    disabled={!can.edit || levels.every((l) => l === permission)}
                                 >
                                     <SelectTrigger size="sm" className="w-[104px] text-xs" aria-label={t("share.thPermission")}>
                                         <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="view">{t("share.permView")}</SelectItem>
-                                        <SelectItem value="edit">{t("share.permEdit")}</SelectItem>
-                                        <SelectItem value="admin">{t("share.permAdmin")}</SelectItem>
+                                        {LEVELS.filter((l) => l === permission || levels.includes(l)).map((l) => (
+                                            <SelectItem key={l} value={l}>{t(LEVEL_LABEL[l])}</SelectItem>
+                                        ))}
                                     </SelectContent>
                                 </Select>
                                 {can.makeOwn && onOwnShare && (

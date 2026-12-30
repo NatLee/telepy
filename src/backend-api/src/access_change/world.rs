@@ -108,6 +108,11 @@ impl Row {
         self.raise.as_ref().map_or(self.level, |r| r.level.max(self.level))
     }
 
+    /// 這一筆上寫著的每一個期限。/ Every end written down on this row.
+    fn ends(&self) -> impl Iterator<Item = &String> {
+        self.accounts.values().flatten().chain(&self.expires_at).chain(self.raise.as_ref().map(|r| &r.until))
+    }
+
     /// 只有一陣子的那些，到 `moment` 為止結束的都拿掉。/ Without what was given for a while and is over by `moment`.
     fn end_by(&mut self, moment: &str) {
         self.accounts.retain(|_, until| until.as_deref().is_none_or(|end| end > moment));
@@ -119,6 +124,12 @@ impl Row {
         let mut row = self.clone();
         row.end_by(moment);
         row
+    }
+
+    /// 這一筆自己給的，從現在起的每一刻：到它的期限為止，不管群組給什麼。/ What this row gives by itself, from now on: until its own end, whatever the groups give.
+    pub(super) fn by_itself(&self, now: &str, tunnel: &Tunnel) -> Timeline {
+        let over = |at: &str| self.expires_at.as_deref().is_some_and(|end| end <= at);
+        Timeline::build(now, &self.ends().cloned().collect(), |at| if over(at) { Access::none() } else { self.alone(at).access(tunnel) })
     }
 
     pub fn access(&self, tunnel: &Tunnel) -> Access {
@@ -193,9 +204,8 @@ impl World {
     /// What a group share promises whoever is in the group, from now on. Whether anyone is in it, or it is paused, does not
     /// matter: those who join later get it.
     pub fn promised(&self, share: i64) -> Timeline {
-        let Some((s, tunnel)) = self.shares.get(&share).and_then(|s| Some((s, self.tunnels.get(&s.tunnel)?))) else { return Timeline::nothing() };
-        let over = |at: &str| s.expires_at.as_deref().is_some_and(|end| end <= at);
-        Timeline::build(&self.now, &s.expires_at.iter().cloned().collect(), |at| if over(at) { Access::none() } else { s.row().access(tunnel) })
+        let share = self.shares.get(&share).and_then(|s| Some((s, self.tunnels.get(&s.tunnel)?)));
+        share.map_or_else(Timeline::nothing, |(s, tunnel)| s.row().by_itself(&self.now, tunnel))
     }
 
     /// 一筆群組分享真的給出去的，從現在起的每一刻：算數的時候就是它答應的（[`World::promised`]），暫停中或結束了就什麼都沒有。
@@ -282,8 +292,7 @@ struct OnTunnel<'a> {
 impl OnTunnel<'_> {
     /// 寫著的每一個期限；別的時候什麼都不會自己變。/ Every end written down; nothing changes by itself at another time.
     fn ends(&self) -> BTreeSet<String> {
-        let rows = self.rows.values().flat_map(|r| r.accounts.values().flatten().chain(&r.expires_at).chain(r.raise.as_ref().map(|r| &r.until)));
-        rows.chain(self.shares.values().filter_map(|s| s.expires_at.as_ref())).cloned().collect()
+        self.rows.values().flat_map(Row::ends).chain(self.shares.values().filter_map(|s| s.expires_at.as_ref())).cloned().collect()
     }
 
     /// 照順序走過已經過去的每一個期限，所以伺服器停了一陣子再開，結果跟一直開著一樣。

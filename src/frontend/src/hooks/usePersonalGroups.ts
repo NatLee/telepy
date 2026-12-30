@@ -6,6 +6,8 @@
  */
 import { useState } from "react";
 import { useOrderedList } from "@/hooks/useOrderedList";
+import { useNotificationHandlers } from "@/lib/websocket";
+import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
@@ -29,14 +31,13 @@ function validList(data: unknown): boolean {
     return !!data && typeof data === "object" && Array.isArray((data as { groups?: unknown }).groups);
 }
 
-/** `enabled` = 有「分享通道」功能（沒有就不抓：後端會 403）。/ Only with the share feature (the backend answers 403 otherwise). */
+/** `enabled` = 用得到才讀（分享視窗開著群組分頁）。/ Read only while it is needed (the share dialog on its Groups tab). */
 export function usePersonalGroups(enabled: boolean, onChanged?: () => void) {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
     const [busy, setBusy] = useState(false);
 
-    // 有這個功能時才讀；讀不到就留著現有的，下次打開再抓。/ Read only with the feature; a failed read keeps what is
-    // shown, fetched again next time.
+    // 讀不到就留著現有的，下次打開再抓。/ A failed read keeps what is shown, fetched again next time.
     const groups = useOrderedList<PersonalGroupList | null>({
         initial: null,
         auto: enabled,
@@ -49,6 +50,13 @@ export function usePersonalGroups(enabled: boolean, onChanged?: () => void) {
         },
     });
     const { load, write: ordered } = groups;
+
+    // 有人退出我的群組：畫著它的地方都重讀。/ Somebody left a group of mine: read again wherever it is shown.
+    useNotificationHandlers({
+        [NOTIFICATION_ACTIONS.PERSONAL_GROUP_LEFT]: () => {
+            if (enabled) void load();
+        },
+    });
 
     /** 寫入：成功時回答（整份清單）照順序放上去，回傳新建的 id（或 true）；失敗 = null。/ A write: its answer (the whole
      *  list) is applied in order; returns the created id (or true), null on failure. */

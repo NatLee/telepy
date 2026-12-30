@@ -23,13 +23,14 @@ import { durationLabel, higherPermissions, REQUEST_DURATIONS } from "@/lib/acces
 import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { shareEndsIn, shareExpiryState } from "@/lib/shareExpiry";
+import { LEVEL_LABEL } from "@/lib/shareLevels";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
 import type { AccessRequest, SharePermission } from "@/types/accessRequest";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 import { useShareChange } from "@/components/tunnels/ShareChange";
 
-const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
+const PERM_LABEL: Record<string, TranslationKey> = LEVEL_LABEL;
 const REASON_MAX = 500;
 
 function useDurationText() {
@@ -241,11 +242,12 @@ export function RequestAccessDialog({ isOpen, onClose, tunnelId, tunnelName }: {
     );
 }
 
-/** 一筆等待中的申請：內容、理由、時長（可改）、核准 / 拒絕。/ One pending request with approve / decline. */
-function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessRequest; busy: boolean; onApprove: (secs: number) => void; onDeny: () => void }) {
+/** 一筆等待中的申請：內容、理由、時長（可改）、核准 / 拒絕；分享被關掉的人只能拒絕（`lessOnly`）。/ One pending request with approve / decline; somebody with sharing turned off can only decline (`lessOnly`). */
+function PendingRequest({ request, busy, lessOnly, onApprove, onDeny }: { request: AccessRequest; busy: boolean; lessOnly: boolean; onApprove: (secs: number) => void; onDeny: () => void }) {
     const { t, locale } = useI18n();
     const durationText = useDurationText();
     const [secs, setSecs] = useState(request.duration_secs);
+    const canApprove = !request.requester.deleted && !lessOnly;
     const options: { secs: number; label: TranslationKey | null }[] = REQUEST_DURATIONS.some((d) => d.secs === request.duration_secs)
         ? REQUEST_DURATIONS
         : [{ secs: request.duration_secs, label: null }, ...REQUEST_DURATIONS];
@@ -274,7 +276,8 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
             </div>
             {request.reason && <p className="border-l-2 border-border pl-2.5 text-sm text-muted-foreground">{request.reason}</p>}
             <div className="flex flex-wrap items-center gap-2">
-                {!request.requester.deleted && (
+                {lessOnly && !request.requester.deleted && <p className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground">{t("share.request.approveOff")}</p>}
+                {canApprove && (
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Clock size={13} aria-hidden />
                     {t("share.request.grantFor")}
@@ -291,7 +294,7 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
                     <Button variant="ghost" size="sm" disabled={busy} onClick={onDeny}>
                         <X /> {t("share.request.deny")}
                     </Button>
-                    {!request.requester.deleted && (
+                    {canApprove && (
                         <Button size="sm" disabled={busy} onClick={() => onApprove(secs)}>
                             <Check /> {t("share.request.approve")}
                         </Button>
@@ -303,7 +306,7 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
 }
 
 /** 分享視窗最上面：等待中的申請（沒有就不顯示）。/ Top of the share dialog: pending requests (hidden when none). */
-export function AccessRequestsPanel({ tunnelId, enabled, onDecided }: { tunnelId: number | null; enabled: boolean; onDecided?: () => void }) {
+export function AccessRequestsPanel({ tunnelId, enabled, lessOnly = false, onDecided }: { tunnelId: number | null; enabled: boolean; lessOnly?: boolean; onDecided?: () => void }) {
     const { t } = useI18n();
     const { data, busy, approve, deny } = useAccessRequests(tunnelId, enabled);
     const { make, dialog } = useShareChange();
@@ -322,7 +325,7 @@ export function AccessRequestsPanel({ tunnelId, enabled, onDecided }: { tunnelId
                     </h3>
                     <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-warning/40">
                         {pending.map((r) => (
-                            <PendingRequest key={r.id} request={r} busy={busy} onApprove={(secs) => decide(approve(r.id, make, secs))} onDeny={() => decide(deny(r.id))} />
+                            <PendingRequest key={r.id} request={r} busy={busy} lessOnly={lessOnly} onApprove={(secs) => decide(approve(r.id, make, secs))} onDeny={() => decide(deny(r.id))} />
                         ))}
                     </ul>
                 </section>

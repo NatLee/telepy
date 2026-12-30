@@ -30,7 +30,7 @@ pub(super) fn run(api: Api, a: ShareRm) -> Result<i32> {
         nobody: |tunnel| tr!("{tunnel} isn't shared with anybody, so there is nothing to take back."),
     };
     let hands = Live { api: &api, how: &how };
-    let mut stopping = Stopping { api: &api, how: &how, typed: &a, me: &me, ticked: None, printed: false, making: Making::of(&hands, &me) };
+    let mut stopping = Stopping { api: &api, how: &how, typed: &a, me: &me.name, ticked: None, printed: false, making: Making::of(&hands, &me.name) };
     menu::walk(&api, d, &me, typed, &menus, |spot| stopping.round(spot))
 }
 
@@ -277,6 +277,9 @@ impl<'a> Taking<'a> {
     /// 怎麼再給一次一樣的：原本的權限、帳號和期限。暫時的不寫，寫了就變成一直給。/ How to give the same again: the permission, the accounts and the end there were. What was for a while is left out: written, it would be for good.
     fn again(&self, left: bool) -> Vec<String> {
         let (on, spot) = (self.spot.on, self.spot);
+        if on.people.less_only {
+            return vec![ts!("You can't share it again yourself: sharing is turned off for your account").to_string()];
+        }
         // 別人自己的群組，只有對方能分享給它。/ Somebody else's own group: only they can share with it.
         let theirs = spot.who.share.as_ref().filter(|share| spot.who.kind == Kind::Group && share.at("mine") != true).and_then(|share| share.at("owner").as_str());
         if let Some(owner) = theirs {
