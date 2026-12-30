@@ -471,6 +471,26 @@ fn ipv6_is_told_as_it_turned_out() {
     for (ip, leaves) in [("2001:db8::5", true), ("fd77:7465:6c65::2", true), ("fe80::1", false), ("febf::1", false), ("::1", false), ("::", false)] {
         assert_eq!(v6_leaves(ip.parse().unwrap()), leaves, "{ip}");
     }
+    // 只能經 IPv6 連到的伺服器：VPN 把 IPv6 全收進來的話會切斷自己。兩種位址都有的、只有本機位址的、查不到的都不是。
+    // A server reached over IPv6 only: a VPN that takes all of IPv6 in would cut itself off. One with both kinds of address, one with a local address alone and one that isn't found are not that.
+    let at = |host: &str, ips: &[&str]| (host.to_string(), ips.iter().map(|ip| ip.parse().unwrap()).collect::<Vec<std::net::IpAddr>>());
+    for (hosts, want) in [
+        (vec![at("telepy.example", &["203.0.113.9", "2001:db8::9"])], None),
+        (vec![at("telepy.example", &["2001:db8::9"])], Some("telepy.example")),
+        (vec![at("telepy.example", &["203.0.113.9"]), at("ssh.example", &["2001:db8::9", "2001:db8::a"])], Some("ssh.example")),
+        (vec![at("localhost", &["::1"])], None),
+        (vec![at("localhost", &["::1", "127.0.0.1"])], None),
+        (vec![at("gone.example", &[])], None),
+    ] {
+        assert_eq!(only_over_v6(&hosts), want, "{hosts:?}");
+    }
+    // 網卡的 IPv6 MTU 設不上：只有「這張網卡沒有 IPv6 的那一半」（1168）不算錯，別的照樣是錯。
+    // The device's IPv6 MTU can't be set: only "this device has no IPv6 half" (1168) is no error, anything else still is.
+    let os = std::io::Error::from_raw_os_error;
+    for (set, fine) in [(Ok(()), true), (Err(os(1168)), true), (Err(os(5)), false), (Err(os(87)), false), (Err(std::io::Error::other("no such row")), false)] {
+        let said = format!("{set:?}");
+        assert_eq!(v6_mtu_set(set).is_ok(), fine, "{said}");
+    }
     // 舊版服務在收不進來時照樣起來，只說這一句：這一邊認得它，把 VPN 停下來（`vpn_link::drive`）。
     // An older service comes up all the same when it can't take IPv6 in, and says only this: this side knows the line and stops the VPN (`vpn_link::drive`).
     for (line, older) in [(up_line("IPv6", "could not be taken into the VPN (x): sites that support IPv6 may still see this computer's own address"), true), (up_line("IPv6", "refused while it runs, so nothing leaves around the VPN"), false), (up_line("kept", "could not be taken into the VPN"), false)] {

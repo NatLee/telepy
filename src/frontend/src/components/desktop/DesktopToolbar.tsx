@@ -171,7 +171,9 @@ export function DesktopToolbar({ view, note, below, focusPicture, connected, sel
                 {view.full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 {view.full && <span className="hidden sm:inline">{fullLabel}</span>}
             </Button>
-            {endButton("@max-4xl:hidden")}
+            {/* 跟上面那一顆同一個寬度換手（59rem）：用別的數字，中間那一段會兩顆一起出現，或一顆都沒有。
+                It takes over from the one above at the same width (59rem): with another number, both show in between, or neither. */}
+            {endButton("@max-[59rem]:hidden")}
         </ConnectionBar>
     );
 }
