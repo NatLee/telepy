@@ -513,9 +513,9 @@ fn offer_step_up(api: &Api, t: &Target, offered: &Offered, yes: bool) -> Result<
     Ok(Next::GoOn)
 }
 
-/// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（[`Agreed::covers`]）。要連線的說不用，就讓 ssh 試，而且記著：這台不再問。
+/// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（[`Agreed::covers`]）。要連線的說不用，就讓 ssh 試，而且記著：同一把金鑰、同一個帳號、同一台裝置不再問。
 /// The key isn't on the device's list: put it there (this account only) and wait for the install. `yes` = don't ask
-/// ([`Agreed::covers`]). A no when it is about to connect lets ssh try, and is remembered: this device isn't asked about again.
+/// ([`Agreed::covers`]). A no when it is about to connect lets ssh try, and is remembered: the same key, account and device aren't asked about again.
 fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, check_for: For) -> Result<Next> {
     let key = v.at("device").at("key");
     // Telepy 的回答裡沒有可以放的金鑰或帳號。/ Telepy's answer names no key or account to place.
@@ -528,7 +528,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, c
             return Ok(Next::Stop);
         }
         let q = if connecting {
-            tr!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask again for this device)", t.tunnel, t.account)
+            tr!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask this again)", t.tunnel, t.account)
         } else if away {
             tr!("Put \"{name}\" on {}'s key list for {} now? It is offline, so Telepy installs it once it is back.", t.tunnel, t.account)
         } else {

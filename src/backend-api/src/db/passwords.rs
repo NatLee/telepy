@@ -42,7 +42,7 @@ pub struct Pending {
 /// 發一條新連結，同一個帳號還能用的那一條一併撤銷：在呼叫端的交易裡，兩樣一起。回傳有沒有撤銷到。
 /// Issue a new link and revoke the account's live one, both inside the caller's transaction; returns whether there was one.
 pub async fn create_link(conn: &mut SqliteConnection, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<bool> {
-    let replaced = revoke_links_on(&mut *conn, user_id).await?;
+    let replaced = revoke_links(&mut *conn, user_id).await?;
     sqlx::query(&format!("INSERT INTO {LINK} (user_id, token_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"))
         .bind(user_id)
         .bind(token_hash)
@@ -72,12 +72,7 @@ pub async fn live_link(db: &Db, user_id: i64) -> sqlx::Result<Option<LinkRow>> {
 /// 撤銷這個帳號還能用的連結，回傳有沒有。過期的不碰：它已經結束了，連結頁也才說得出「過期了」。
 /// Revoke the account's live link; returns whether there was one. One that ran out is left alone: it is over already, and its
 /// page can go on saying that it expired.
-pub async fn revoke_links(db: &Db, user_id: i64) -> sqlx::Result<bool> {
-    let mut conn = db.write.acquire().await?;
-    revoke_links_on(&mut conn, user_id).await
-}
-
-async fn revoke_links_on(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<bool> {
+pub async fn revoke_links(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<bool> {
     let now = now_db();
     let done = sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
         .bind(&now)
@@ -92,33 +87,32 @@ async fn revoke_links_on(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Res
 //
 // 換密碼從來不只是一個 UPDATE：連結要作廢、「先換密碼」的待辦要結束、臨時密碼還要清掉第二因素並記下待辦。這些分開寫的話，
 // 中間斷掉（磁碟滿、程序被殺）會留下半套：連結用掉了密碼卻沒換；或是臨時密碼已經生效，卻沒有「一定要換」也沒有期限。
-// 所以每一種換法都是一個交易。
+// 所以每一種換法都是一個寫入，而且是呼叫的人的那一個（`LoggedChange`）：登出的瀏覽器和日誌的那一行也在裡面。
 // Changing a password is never one UPDATE: a link is used up, the "replace it first" to-do ends, a temporary password
 // also clears the second factors and files that to-do. Written separately, a stop in between (a full disk, a killed
 // process) left half of it: a spent link and the old password, or a temporary password in force with neither "must be
-// replaced" nor an end date. So each way of changing it is one transaction.
+// replaced" nor an end date. So each way of changing it is one write, and it is the caller's (`LoggedChange`): the browsers that are signed out
+// and the log's line are in it too.
 
 /// 用連結換密碼：用掉連結（compare-and-set：同時兩個請求只有一個成功）、寫新密碼、結束「先換密碼」。連結已經不能用
 /// （用過、撤銷、過期）= None，什麼都沒寫；否則回傳有沒有結束一項待辦。
 /// Redeem a link: use it up (compare-and-set, so one of two racing requests wins), write the password, end "replace it
 /// first". None when the link is no longer usable (nothing written); otherwise whether a to-do ended.
-pub async fn redeem_link(db: &Db, link_id: i64, user_id: i64, password_hash: &str) -> sqlx::Result<Option<bool>> {
+pub async fn redeem_link(conn: &mut SqliteConnection, link_id: i64, user_id: i64, password_hash: &str) -> sqlx::Result<Option<bool>> {
     let now = now_db();
-    let mut tx = db.begin_write().await?;
     let used = sqlx::query(&format!("UPDATE {LINK} SET used_at = ? WHERE id = ? AND user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
         .bind(&now)
         .bind(link_id)
         .bind(user_id)
         .bind(&now)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
     if used != 1 {
         return Ok(None);
     }
-    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
-    let cleared = clear_pending_on(&mut tx, user_id, true, false).await?;
-    tx.commit().await?;
+    super::users::set_password_on(conn, user_id, password_hash).await?;
+    let cleared = clear_pending_on(conn, user_id, true, false).await?;
     Ok(Some(cleared))
 }
 
@@ -135,12 +129,10 @@ pub struct Ended {
 
 /// 本人換密碼：寫新密碼、舊的重設連結作廢、結束「先換密碼」。
 /// The person changes their own password: write it, revoke older reset links, end "replace it first".
-pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx::Result<Ended> {
-    let mut tx = db.begin_write().await?;
-    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
-    let link = revoke_links_on(&mut tx, user_id).await?;
-    let to_do = clear_pending_on(&mut tx, user_id, true, false).await?;
-    tx.commit().await?;
+pub async fn change_password(conn: &mut SqliteConnection, user_id: i64, password_hash: &str) -> sqlx::Result<Ended> {
+    super::users::set_password_on(conn, user_id, password_hash).await?;
+    let link = revoke_links(conn, user_id).await?;
+    let to_do = clear_pending_on(conn, user_id, true, false).await?;
     Ok(Ended { to_do, link, factors: false })
 }
 
@@ -149,13 +141,11 @@ pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx
 /// A temporary password: write it, clear every second factor, revoke links, file the to-do (replace it first; an account that
 /// had a second factor sets one up again afterwards). The to-do's `set_at` is also where the 7 days count from, so it never
 /// exists without the password or the other way round.
-pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, set_by: Option<i64>) -> sqlx::Result<Ended> {
-    let mut tx = db.begin_write().await?;
-    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
-    let factors = super::mfa::reset_on(&mut tx, user_id).await?.any();
-    let link = revoke_links_on(&mut tx, user_id).await?;
-    set_pending_on(&mut tx, user_id, Pending { must_change_password: true, reenroll_factor: factors }, set_by).await?;
-    tx.commit().await?;
+pub async fn set_temporary_password(conn: &mut SqliteConnection, user_id: i64, password_hash: &str, set_by: Option<i64>) -> sqlx::Result<Ended> {
+    super::users::set_password_on(conn, user_id, password_hash).await?;
+    let factors = super::mfa::reset_on(conn, user_id).await?.any();
+    let link = revoke_links(conn, user_id).await?;
+    set_pending_on(conn, user_id, Pending { must_change_password: true, reenroll_factor: factors }, set_by).await?;
     Ok(Ended { to_do: false, link, factors })
 }
 
