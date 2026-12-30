@@ -729,6 +729,44 @@ async fn exec_on_more_devices_than_the_session_limit_runs_them_all() {
     assert_eq!((r.status.as_u16(), r.json["code"].as_str()), (400, Some("session_limit")), "{}", r.text);
 }
 
+/// 裝置從檔案以外的地方認得這把金鑰（像 `AuthorizedKeysCommand`：這裡是 lab 的 sshd 直接記得它）。Telepy 讀得到的只有檔案，說「不在」；`telepy ssh`
+/// 照樣讓 ssh 試，就進去了。
+/// A device that knows the key from somewhere else than a file (as with `AuthorizedKeysCommand`; here the lab's sshd simply remembers it). All Telepy can
+/// read is the file, so it says "not there"; `telepy ssh` lets ssh try all the same, and it gets in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_takes_keys_from_elsewhere_lets_ssh_in() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let carol = lab.user("carol").await;
+    // 她的金鑰只有 sshd 自己記得；檔案裡是 Telepy 登入用的那一把。/ Her key is known to the sshd alone; the file holds the one Telepy signs in with.
+    let m = lab.machine_with("box", &[("pi", &[&carol.key])], MachineOpts { shell: true, ..Default::default() }).await;
+    m.account_home("pi");
+    let dev = lab.device(&carol, "box", &m).await;
+    lab.username(&carol, &dev, "pi").await;
+    lab.trust_tunnel_key(&dev, "pi").await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let r = lab.app.post("/api/auth/tokens", Some(&carol.token), json!({"name": "laptop cli", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": "2099-01-01T00:00:00Z"})).await;
+    let secret = r.json["secret"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string();
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", &secret]).await.code, 0);
+    let r = lab.app.post(&format!("/api/reverse/server/{}/device-keys/sync", dev.tunnel_id), Some(&carol.token), json!({})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    // 這台電腦自己的金鑰：`keys check` 看的就是它。/ This computer's own key, the one `keys check` goes by.
+    let key_file = h.join(".ssh").join("id_ed25519");
+    std::fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+    std::fs::copy(&carol.key.path, &key_file).unwrap();
+    std::fs::write(key_file.with_extension("pub"), format!("{}\n", carol.key.public)).unwrap();
+    let o = telepy(h, &["ssh", "box@pi", "-i", key_file.to_str().unwrap(), "--via", "ssh", "--ssh-opt", "-o BatchMode=yes", "--", "echo", "let-in"]).await;
+    assert!(o.code == 0 && o.stdout.contains("let-in") && o.stderr.contains("isn't in pi's authorized_keys on box"), "{}\n{}", o.stdout, o.stderr);
+    // `keys check` 不連線：說的還是檔案裡沒有。/ `keys check` doesn't connect: it still says that the file hasn't got it.
+    let o = telepy(h, &["keys", "check", "box@pi"]).await;
+    assert!(o.code == 1 && o.stdout.contains("knows your key") && o.stdout.contains("your key isn't in authorized_keys"), "{} {}\n{}", o.code, o.stdout, o.stderr);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ssh_explains_and_fixes_a_missing_key() {
     let Some(lab) = Lab::start().await else { return };
@@ -809,17 +847,17 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     let o = telepy(h, &["keys", "add"]).await;
     assert!(o.code == 0 && o.stderr.contains("is already in Telepy as \"carol-mac\""), "{}", o.stderr);
 
-    // 4) Telepy 認得了，但裝置的清單上沒有、那個帳號的檔案裡也沒有（先同步一次，讓 Telepy 讀過檔）：確定會被拒絕，
-    // 沒有終端機可問 → 說明，不交給 OpenSSH。（沒讀過檔的「不確定」那條路在後端的 tests/ssh_check.rs。）
-    // Telepy knows it, but neither the device's list nor the account's file has it (synced first, so the file was
-    // read): certainly refused, no terminal to ask → explained, OpenSSH never runs. (The uncertain path, file not read,
-    // is in the backend's tests/ssh_check.rs.)
+    // 4) Telepy 認得了，但裝置的清單上沒有、那個帳號的檔案裡也沒有（先同步一次，讓 Telepy 讀過檔）。沒有終端機可問 → 說明，然後照樣讓 ssh 試：
+    // 裝置還是可能從別的地方認得它（見 `a_device_that_takes_keys_from_elsewhere_lets_ssh_in`）。這一台不認得，所以說明的後面是 OpenSSH 的拒絕。
+    // Telepy knows it, but neither the device's list nor the account's file has it (synced first, so the file was read). No terminal to ask →
+    // explained, and ssh gets its try all the same: the device may know the key from elsewhere (`a_device_that_takes_keys_from_elsewhere_lets_ssh_in`).
+    // This one doesn't, so OpenSSH's refusal comes after the explanation.
     let r = lab.app.post(&format!("/api/reverse/server/{}/device-keys/sync", dev.tunnel_id), Some(&carol.token), json!({})).await;
     assert!(r.status.is_success(), "{}", r.text);
     let o = telepy(h, &ssh).await;
-    assert_eq!(o.code, 1, "{}", o.stderr);
-    assert!(o.stderr.contains("box won't let your key \"carol-mac\"") && o.stderr.contains(&format!("Fix: telepy keys add {key_arg} --device box@pi ")), "{}", o.stderr);
-    assert!(!o.stderr.contains("Permission denied"), "{}", o.stderr);
+    let (why, refused) = (o.stderr.find("Your key \"carol-mac\""), o.stderr.find("Permission denied"));
+    assert!(o.code == 255 && why.is_some() && why < refused, "{}", o.stderr);
+    assert!(o.stderr.contains("isn't in pi's authorized_keys on box") && o.stderr.contains(&format!("Fix: telepy keys add {key_arg} --device box@pi ")), "{}", o.stderr);
 
     // 5) `keys check --yes`：一關一關列出，放上清單（只到 pi），等裝好。/ Hop by hop, placed (pi only), installed.
     let o = telepy(h, &["keys", "check", "box@pi", "--yes"]).await;
@@ -947,7 +985,7 @@ async fn a_new_key_goes_all_the_way_in_after_one_yes() {
     let said = rig::strip(&output);
     assert_eq!((code, said.matches("[Y/n]").count()), (0, 1), "one question, then in: {said}");
     assert!(said.contains("Added \"carol-mac\" to Telepy.") && said.contains("\"carol-mac\" is installed on box for pi.") && said.contains("in-pi"), "{said}");
-    assert!(!said.contains("won't let your key") && !said.contains("Telepy hasn't put your key"), "what comes next is not a second refusal: {said}");
+    assert!(!said.contains("isn't in pi's authorized_keys") && !said.contains("Telepy hasn't put your key"), "what comes next is not a second refusal: {said}");
     assert!(m.authorized_keys("pi").contains(public.split_whitespace().nth(1).unwrap()), "the key is in pi's authorized_keys");
 }
 

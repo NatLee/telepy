@@ -309,9 +309,10 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
             }
             .into(),
         ]),
-        "not_on_device" => e(Tone::Bad, vec![
-            tr!("{t} won't let your key {} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.", key_label(dev_key)),
-            tr!("  Fix: {fix}   (puts it on the list; Telepy installs it within seconds)"),
+        // 要連線的只是提醒：[`certain`]。/ Only a warning to what connects: [`certain`].
+        "not_on_device" => e(if matches!(c.ran, Ran::Connect { .. }) { Tone::Warn } else { Tone::Bad }, vec![
+            tr!("Your key {} isn't in {a}'s authorized_keys on {t}, and it isn't on {t}'s key list for {a}.", key_label(dev_key)),
+            tr!("  Unless {t} takes keys from somewhere else as well, it will refuse this one. Fix: {fix}   (puts it on the list; Telepy installs it within seconds)"),
         ]),
         "not_listed" => {
             let mut lines = vec![tr!("Telepy hasn't put your key {} on {t} for {a} (it isn't on the device's key list).", key_label(dev_key))];
@@ -335,14 +336,14 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
     }
 }
 
-/// 檢查的答案能不能確定 ssh 會失敗（這時就不交給 OpenSSH，免得多一句看不懂的錯誤）。
-/// `not_listed`、`unverified` 不確定（金鑰檔說不準）；說「這幾把進不去」的，在還有一把讀不到的私鑰時也不確定。
-/// Whether the answer means ssh will certainly fail (then OpenSSH isn't started for another cryptic error).
-/// `not_listed` and `unverified` are uncertain (the key file couldn't tell); so is a refusal of the keys it was asked about when
-/// there is one more private key, which couldn't be read.
+/// 檢查的答案能不能確定 ssh 會失敗（這時就不交給 OpenSSH，免得多一句看不懂的錯誤）。擋在 Telepy 這一關的才算。裝置收不收由裝置決定：金鑰不在檔案裡，
+/// 它也可能從別的地方認得（`AuthorizedKeysCommand`、只有 root 讀得到的檔），連了才知道。說「這幾把進不去」的，在還有一把讀不到的私鑰時也不確定。
+/// Whether the answer means ssh will certainly fail (then OpenSSH isn't started for another cryptic error). Only what Telepy itself stops does. What
+/// the device takes is up to the device: a key that isn't in the file may be known to it from elsewhere (`AuthorizedKeysCommand`, a file only root can
+/// read), and trying is how to find out. Nor is a refusal of the keys it was asked about certain when there is one more private key, which couldn't be read.
 pub fn certain(problem: &str, offered: &Offered) -> bool {
     match problem {
-        "no_key" | "key_expired" | "not_on_device" => offered.unreadable.is_empty(),
+        "no_key" | "key_expired" => offered.unreadable.is_empty(),
         "keys_off" | "no_access" | "account_not_allowed" | "step_up" | "offline" => true,
         _ => false,
     }
@@ -534,8 +535,13 @@ mod tests {
         assert!(l.contains("~/.ssh/id_rsa") && l.contains("--no-check"), "{l}");
 
         let dev = json!({"device": {"key": {"name": "laptop", "fingerprint": ED_FP}, "error": "permission denied"}});
-        let n = explain("not_on_device", &dev, &offered, &ctx(home)).unwrap();
-        assert!(n.lines[0].contains("box won't let your key \"laptop\"") && n.lines[1].contains("telepy keys check box@pi --yes"), "{n:?}");
+        // 不在那個帳號的檔案裡：`keys check` 是壞消息；要連線的，裝置還是可能從別的地方認得它，只是提醒。
+        // Not in that account's file: bad news to `keys check`; to what connects it is a warning, since the device may still know it from elsewhere.
+        for (ran, tone) in [(Ran::Check, Tone::Bad), (Ran::Connect { own_key: false }, Tone::Warn)] {
+            let n = explain("not_on_device", &dev, &offered, &Ctx { ran, ..ctx(home) }).unwrap();
+            assert_eq!(n.tone, tone, "{ran:?}");
+            assert!(n.lines[0].starts_with("Your key \"laptop\"") && n.lines[0].contains("isn't in pi's authorized_keys on box") && n.lines[1].contains("telepy keys check box@pi --yes"), "{n:?}");
+        }
         assert_eq!(explain("not_listed", &dev, &offered, &ctx(home)).unwrap().tone, Tone::Warn);
         assert!(explain("sync_error", &dev, &offered, &ctx(home)).unwrap().lines[0].ends_with(": permission denied"));
         // 紀錄說裝好了，剛剛卻沒能確認：為什麼，還有被拒絕時該看哪裡。/ Installed by the records, which couldn't be checked just now: why, and where to look when it is refused.
@@ -614,11 +620,14 @@ mod tests {
         assert!(odd.last().unwrap().contains(if cfg!(windows) { "check \"box@Al Smith\" --yes" } else { "check 'box@Al Smith' --yes" }), "{odd:?}");
     }
 
+    /// 確定進不去的，都是擋在 Telepy 這一關的；裝置收不收，連了才知道。/ What is certain to be refused is what Telepy itself stops; what the device takes shows when it is tried.
     #[test]
     fn which_answers_are_certain() {
         let offered = Offered::default();
-        assert!(certain("no_key", &offered) && certain("not_on_device", &offered) && certain("offline", &offered));
-        assert!(!certain("not_listed", &offered) && !certain("unverified", &offered) && !certain("pending", &offered) && !certain("sync_error", &offered));
+        assert!(certain("no_key", &offered) && certain("offline", &offered));
+        for up_to_the_device in ["not_on_device", "not_listed", "unverified", "pending", "sync_error", "something a newer server says"] {
+            assert!(!certain(up_to_the_device, &offered), "{up_to_the_device}");
+        }
         // 有一把讀不到的：ssh 還是會送它，也許登記過、沒到期、就在裝置上。換哪一把都一樣的照樣確定。
         // One that couldn't be read: ssh offers it all the same, and it may be registered, unexpired and on the device. What no
         // key changes stays certain.
@@ -626,7 +635,7 @@ mod tests {
         for keys in [vec![], vec![read]] {
             let offered = Offered { keys, unreadable: vec![] };
             let locked = Offered { unreadable: vec![PathBuf::from("/k")], ..offered.clone() };
-            for (problem, still) in [("no_key", false), ("key_expired", false), ("not_on_device", false), ("keys_off", true), ("account_not_allowed", true), ("offline", true)] {
+            for (problem, still) in [("no_key", false), ("key_expired", false), ("keys_off", true), ("account_not_allowed", true), ("offline", true)] {
                 assert_eq!((certain(problem, &offered), certain(problem, &locked)), (true, still), "{problem}");
             }
         }

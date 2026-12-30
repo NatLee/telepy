@@ -323,7 +323,7 @@ Your system's `sftp` still runs, exactly as before, when the commands come from 
 `ssh`, `scp`, `sftp` and `forward` need a personal SSH key that Telepy knows and that the device accepts for that account. Before OpenSSH starts, telepy asks Telepy what happens to the keys this computer offers (the default key files, `-i`, and your ssh-agent), one hop at a time. When something is in the way, it says which hop and how to fix it, instead of leaving you with OpenSSH's `Permission denied (publickey)` and a `Connection closed by UNKNOWN port 65535` for good measure. In a terminal it offers to fix it on the spot:
 
 - **Telepy doesn't know your key**: the web's Keys page opens with the key filled in, you confirm it there, and telepy waits until it shows up. No key on this computer yet? It makes one with `ssh-keygen` first. When nothing else is in the way it asks once, for the whole way in: after your click in the web it puts the key on the device for that account and connects, so there is no second question waiting when you come back to the terminal. (A tunnel that asks for step-up still wants its confirmation in the web; the page opens by itself.)
-- **The key isn't on the device**: telepy puts it on the device's key list for that account only, and waits until Telepy has installed it.
+- **The key isn't on the device**: telepy puts it on the device's key list for that account only, and waits until Telepy has installed it. Say no, and ssh gets its try all the same: a device can take keys from somewhere else than that account's `authorized_keys`, where Telepy can't look. telepy doesn't ask about the same key, account and device again.
 - **The tunnel asks for step-up**: the tunnel page opens and asks you to confirm it's you; telepy waits for that.
 
 The same check and fixes are there on their own:
@@ -345,7 +345,7 @@ telepy keys check box@pi --yes             # …and put your key on box's list f
 
 **Why the browser for adding a key**: a key keeps working after the sign-in that added it is gone, so a token or a CLI sign-in may read your keys and place one you already added, but never add a new one. That stays one click in the web, next to the fingerprint telepy printed. Placing a key needs the `ssh:exec` scope, which the browser sign-in has: whoever can run commands as that account could add the key there themselves anyway.
 
-Without a terminal telepy only explains. It stops before OpenSSH when ssh would certainly be refused, and connects anyway when it can't be sure (a key added to the device by hand, a key file it can't read). `--no-check` or `TELEPY_NO_KEY_CHECK=1` skips the check, for example for a hardware token Telepy can't see.
+Without a terminal telepy only explains. It stops before OpenSSH when Telepy itself would turn ssh away: a key it doesn't know, a confirmation it waits for, a device that is offline. What the device thinks of your key is up to the device, so when telepy doesn't find the key there it says so and lets ssh try. `--no-check` or `TELEPY_NO_KEY_CHECK=1` skips the check, for example for a hardware token Telepy can't see.
 
 ### Web port or SSH port
 
