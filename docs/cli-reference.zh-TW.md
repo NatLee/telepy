@@ -62,7 +62,7 @@
 | `telepy api tokens` | 你的 token 與呼叫摘要 | — |
 | `telepy api activity` | 你的 token 與 CLI 登入發出的呼叫（見[呼叫紀錄](cli-tokens.zh-TW.md#呼叫紀錄)） | — |
 | `telepy keys` | 你在 Telepy 的 SSH 金鑰，以及這台電腦有哪幾把；`--json` | — |
-| `telepy keys add [file]` | 加入這台電腦的金鑰：打開已填好的金鑰頁，在網頁上確認；`--name`、`--device <target>`（裝置離線也可以） | — |
+| `telepy keys add [file]` | 加入這台電腦的金鑰：打開已填好的金鑰頁，在網頁上確認；`--name`、`--device <target>`（裝置離線也可以） | —（`--device`：`tunnels:read`、`ssh:exec`） |
 | `telepy keys check <target>` | 一關一關檢查 `telepy ssh` 進不進得去；`--yes` 把你的金鑰放上裝置那個帳號的清單，`--json` | `tunnels:read`（`--yes`：`ssh:exec`） |
 | `telepy join` | 加入執行它的這台電腦；先問過你（`--yes` 跳過），需要時才用 sudo；`--name`、`--via auto\|ssh\|web`、`--no-sudo`。只會新增：這個帳號在這裡已有的通道不會動 | `tunnels:join` |
 | `telepy join --print` | 發一個加入裝置的一次性指令，單獨印在標準輸出；`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose`、`--windows` 或 `--openwrt`、`--wait`、`--json` | `tunnels:join` |
@@ -97,6 +97,7 @@
 - 對單一目標執行的 `exec` 和 `run`，會以遠端指令的結束碼結束。逾時並被終止時是 124，Telepy 拒絕或無法執行時是 255。
 - 有多個目標時，只要其中一個失敗，`exec` 就以 1 結束。
 - `ssh`、`scp`、`sftp` 以 OpenSSH 的結束碼結束；金鑰檢查在 OpenSSH 之前就擋下時是 1（會印出原因）。
+- `keys check` 在 Telepy 看到 ssh 現在進得去時以 0 結束，有東西擋著是 1。`keys add --device` 在裝置離線、金鑰已經在它的清單上、也沒有別的擋著時也是 0。要把金鑰放上裝置，而這個登入不能放（沒有 `ssh:exec`）時，腳本不等待，直接得到 4；在終端機裡，telepy 會打開可以自己放的那一頁，等你放好。
 - `telepy scp` 自己複製時（在終端機上），有東西沒複製成功是 1，連線中斷是 255，按 Ctrl+C 是 130。
 - `telepy sftp` 用自己的提示字元時（在終端機上），離開就是 0，不管裡面的指令成不成功；登不進去或連線中斷是 255。
 - `rsync` 不管有沒有顯示 telepy 的進度，一律以 rsync 自己的結束碼結束（按 Ctrl+C 是 20）。

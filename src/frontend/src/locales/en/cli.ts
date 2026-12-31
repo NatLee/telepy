@@ -76,7 +76,7 @@ export const cli = {
     "cli.topic.vpnIntro": "telepy vpn reaches the network behind a device by its own addresses: every host and every port, without one forward per port. It needs admin rights on this computer for the network device and its routes; --check tries it first, without admin rights.",
     "cli.topic.setup": "Sign-in & upkeep",
     "cli.need.sshKey": "your SSH key",
-    "cli.need.sshKeyHint": "Runs your system's OpenSSH, which logs in with your personal SSH key — it must be on that device's key list.",
+    "cli.need.sshKeyHint": "Runs your system's OpenSSH, which logs in with your personal SSH key: the device has to accept it for that account (put it on the device's key list and Telepy installs it).",
     "cli.need.join": "tick it when signing in",
     "cli.need.joinHint": "telepy login asks for tunnels:join, but the approval page leaves it unticked: tick it there (or sign in again with it ticked).",
     "cli.need.delete": "tick it when signing in; it warns first",
@@ -569,7 +569,7 @@ export const cli = {
     "cli.flow.sshDevice": "its sshd checks your key",
     "cli.flow.p1": "A CLI sign-in is you: your tunnels, the accounts you may use on them, your feature switches and command rules — never more.",
     "cli.flow.p2": "Commands that run on a device (exec, cp, run) go through Telepy: command rules apply and every call is recorded.",
-    "cli.flow.p3": "ssh, scp and sftp are your system's OpenSSH: telepy only writes their config and Telepy's host key into ~/.ssh/telepy; the login uses your personal SSH key, which must be on that device's key list.",
+    "cli.flow.p3": "ssh, scp and sftp are your system's OpenSSH: telepy only writes their config and Telepy's host key into ~/.ssh/telepy; the login uses your personal SSH key, which the device has to accept for that account (put it on the device's key list and Telepy installs it).",
     "cli.flow.p4": "Nothing is installed on the devices. telepy logout, or signing it out on the API page, cuts only the CLI.",
 
     "cli.ex.configTidy": "Simplify your ~/.ssh/config",

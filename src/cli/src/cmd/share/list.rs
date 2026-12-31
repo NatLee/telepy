@@ -648,9 +648,10 @@ mod tests {
     /// 都在很久以後：今天的時刻只寫幾點，寫法會跟著日子變。/ Both far off: a moment of today is written as the time alone, so what is written would change with the day.
     const NOON: &str = "2126-12-25T04:00:00Z";
     const NIGHT: &str = "2126-12-25T12:00:00Z";
+    const SOON: &str = "2126-12-18T15:59:00Z";
 
     fn people() -> Reader {
-        Reader { human: true, columns: 80, now: table::parse_iso("2026-12-25T08:00:00Z").unwrap(), unknown: "?" }
+        Reader { human: true, columns: 80, now: table::parse_iso("2126-12-12T08:00:00Z").unwrap(), unknown: "?" }
     }
 
     /// 伺服器對一條通道的兩份回答：四個人（一個停用、一個暫時提高、一個只從群組來）、兩個群組（一個暫停中）。
@@ -677,7 +678,7 @@ mod tests {
             tunnel: json!({ "id": 4, "host_friendly_name": "nas", "can_share": true, "access_requests": 1 }),
             users: vec![
                 person(7, "alice", "view", pi.clone(), json!({})),
-                person(8, "carol", "edit", json!([]), json!({ "expires_at": "2026-12-31T15:59:00Z", "is_active": false, "after_end": admin })),
+                person(8, "carol", "edit", json!([]), json!({ "expires_at": SOON, "is_active": false, "after_end": admin })),
                 person(9, "dave", "admin", json!([{ "id": 1, "username": "pi", "until": null }, { "id": 2, "username": "root", "until": NIGHT }]), json!({ "permission_until": NOON, "base_permission": "view" })),
                 person(10, "erin", "admin", json!([]), json!({ "via_group": ops })),
             ],
@@ -724,7 +725,7 @@ mod tests {
     fn a_script_gets_a_line_for_each_person_and_group() {
         let mine = [
             "alice | view | pi | never | - | - | -",
-            "carol | edit | - | 2026-12-31T15:59:00Z | - | - | account disabled; from 2026-12-31T15:59:00Z on, through group:ops: admin, every account",
+            "carol | edit | - | 2126-12-18T15:59:00Z | - | - | account disabled; from 2126-12-18T15:59:00Z on, through group:ops: admin, every account",
             "dave | admin | * | never | - | - | from 2126-12-25T04:00:00Z on: view, pi, root; from 2126-12-25T12:00:00Z on: view, pi",
             "group:ops | admin | * | never | - | 5 | 2 with settings of their own; 1 through another group",
             "group:night-shift | view | pi | never | - | 1 | paused",
@@ -766,7 +767,7 @@ mod tests {
         );
         // 期限寫多少看視窗多寬：哪一天、幾點、還有多久。/ How much of an end is written goes by the window: the day, the time, how far off it is.
         let day = |columns| rows(Lang::En, true, Reader { columns, ..people() })[1].split(" | ").nth(3).unwrap().to_string();
-        assert!(said[1].starts_with("carol (disabled) | edit | can't sign in | ") && said[1].ends_with(&format!(" |  |  |  ||  / now: edit, can't sign in / {}: admin, every account (through group:ops)", at("2026-12-31T15:59:00Z"))), "{}", said[1]);
+        assert!(said[1].starts_with("carol (disabled) | edit | can't sign in | ") && said[1].ends_with(&format!(" |  |  |  ||  / now: edit, can't sign in / {}: admin, every account (through group:ops)", at(SOON))), "{}", said[1]);
         let (narrow, usual, wide) = (day(60), day(80), day(100));
         assert!(narrow.len() == 10 && usual.starts_with(&format!("{narrow} ")) && usual.len() == 16 && wide == format!("{usual} (in 6 days)"), "{narrow} / {usual} / {wide}");
         // 不是我管的，不說「你移除」。/ On a tunnel I don't manage it isn't "you" who removes it.
@@ -774,7 +775,7 @@ mod tests {
         assert_eq!(rows(Lang::ZhTw, true, people())[0], "alice | 檢視 | pi | 直到你移除 |  |  |  || ");
         assert_eq!(rows(Lang::Ja, true, people())[3], "group:ops | 管理 | すべてのアカウント | 取り消すまで |  | 5 |  || 2 人は個別の設定あり、1 人は別のグループ経由");
         assert!(rows(Lang::ZhTw, true, people())[2].ends_with(&format!(" ||  / 現在: 管理，每一個帳號 / {}: 檢視，pi、root / {}: 檢視，pi", at(NOON), at(NIGHT))), "{}", rows(Lang::ZhTw, true, people())[2]);
-        assert!(rows(Lang::Ja, true, people())[1].ends_with(&format!(" / {}: 管理、すべてのアカウント（group:ops 経由）", at("2026-12-31T15:59:00Z"))), "{}", rows(Lang::Ja, true, people())[1]);
+        assert!(rows(Lang::Ja, true, people())[1].ends_with(&format!(" / {}: 管理、すべてのアカウント（group:ops 経由）", at(SOON))), "{}", rows(Lang::Ja, true, people())[1]);
         // 暫時的帳號：給人看的寫在那一格裡，給腳本的那一格只有名字，到什麼時候寫在備註。那之後的樣子兩種都看得出來了，不再說一次。
         // A temporary account: people read its end in that cell; a script's cell has the bare names, and the note says until when. What comes after it shows from either, and isn't told once more.
         let mut lent = nas();
@@ -834,7 +835,7 @@ mod tests {
         let bob = |who: &str, to| by_tunnel(&only_of(who, vec![two.clone()]), to).iter().map(|(e, mine)| printed(e, *mine, to)).collect::<Vec<_>>();
         assert_eq!(bob("erin", people()), ["nas | admin | every account | you remove it | group:ops (group-id:11) |  |  || "]);
         assert_eq!(bob("erin", SCRIPT), ["nas | admin | * | never | group:ops | - | group-id:11 || group-id:11"]);
-        let ends = access::short_moment("2026-12-31T15:59:00Z", access::MINUTES);
+        let ends = access::short_moment(SOON, access::MINUTES);
         assert!(bob("carol", people())[0].ends_with(&format!(" || account disabled / now: edit, can't sign in / {ends}: admin, every account (through group:ops (group-id:11))")), "{:?}", bob("carol", people()));
         let first = |to| entries(&two, false, to)[3..].iter().map(|e| cells(e, true, to)).map(|c| (c[0].clone(), c[6].clone())).collect::<Vec<_>>();
         assert_eq!(first(people()), [("group:ops (group-id:11)".to_string(), String::new()), ("group:ops (group-id:14) (paused)".into(), String::new())]);

@@ -62,7 +62,7 @@ Whatever the last column says, finding a tunnel in your list, whether you name i
 | `telepy api tokens` | Your tokens with their call summary | — |
 | `telepy api activity` | Calls made with your tokens and CLI sign-ins (see [The call log](cli-tokens.md#the-call-log)) | — |
 | `telepy keys` | Your SSH keys in Telepy and which of them this computer has; `--json` | — |
-| `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` (the device may be offline) | — |
+| `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` (the device may be offline) | — (`--device`: `tunnels:read`, `ssh:exec`) |
 | `telepy keys check <target>` | Hop by hop, whether `telepy ssh` gets in; `--yes` puts your key on the device's list for that account, `--json` | `tunnels:read` (`--yes`: `ssh:exec`) |
 | `telepy join` | Add the computer it runs on; asks first (`--yes` skips it), uses sudo where it has to; `--name`, `--via auto\|ssh\|web`, `--no-sudo`. Only adds: a tunnel this account already has here is left alone | `tunnels:join` |
 | `telepy join --print` | Make a one-time command that adds a device and print it alone on standard output; `--name`, `--via auto\|ssh\|web`, `--no-sudo`, `--docker`, `--compose`, `--windows` or `--openwrt`, `--wait`, `--json` | `tunnels:join` |
@@ -97,6 +97,7 @@ Whatever the last column says, finding a tunnel in your list, whether you name i
 - `exec` and `run` on a single target exit with the remote command's code. It is 124 when the command timed out and was killed, and 255 when Telepy refused it or couldn't run it.
 - With several targets, `exec` exits 1 when any of them failed.
 - `ssh`, `scp` and `sftp` exit with OpenSSH's code, or 1 when the key check stopped them before OpenSSH started (the reason is printed).
+- `keys check` exits 0 when Telepy finds that ssh gets in now, and 1 when something is in the way. `keys add --device` also exits 0 when the device is offline, the key is on its list and nothing else is in the way. When a key has to be put on a device and the sign-in may not do that (no `ssh:exec`), a script gets 4 without waiting; in a terminal, telepy opens the page where you can do it yourself and waits.
 - When `telepy scp` does the copying itself (on a terminal), it exits 1 when something was not copied, 255 when the connection was lost, and 130 after Ctrl+C.
 - `telepy sftp` with its own prompt (on a terminal) exits 0 when you leave it, whatever became of the commands in it, and 255 when it couldn't sign in or the connection was lost.
 - `rsync` exits with rsync's own code, with or without telepy's progress (20 after Ctrl+C).

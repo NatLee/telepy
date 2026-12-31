@@ -62,7 +62,7 @@
 | `telepy api tokens` | 自分のトークンと呼び出しの集計 | — |
 | `telepy api activity` | トークンと CLI のサインインによる呼び出し（[呼び出しログ](cli-tokens.ja.md#呼び出しログ)を参照） | — |
 | `telepy keys` | Telepy にある自分の SSH 鍵と、このコンピューターにあるのはどれか。`--json` | — |
-| `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>`（オフラインのデバイスでも可） | — |
+| `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>`（オフラインのデバイスでも可） | —（`--device` は `tunnels:read`、`ssh:exec`） |
 | `telepy keys check <target>` | `telepy ssh` が入れるかを段階ごとに確認。`--yes` でそのアカウント向けにデバイスのリストへ鍵を載せる。`--json` | `tunnels:read`（`--yes` は `ssh:exec`） |
 | `telepy join` | 実行したコンピューターを追加。先に確認し（`--yes` で省略）、必要なときだけ sudo を使う。`--name`、`--via auto\|ssh\|web`、`--no-sudo`。追加だけを行い、このアカウントのトンネルがすでにあれば触れない | `tunnels:join` |
 | `telepy join --print` | デバイスを追加する 1 回限りのコマンドを作り、標準出力にそれだけを出力。`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
@@ -97,6 +97,7 @@
 - 1 つのターゲットに対する `exec` と `run` は、リモートコマンドの終了コードで終了します。タイムアウトして強制終了された場合は 124、Telepy が拒否したか実行できなかった場合は 255 です。
 - ターゲットが複数あるときは、どれかが失敗すると `exec` は 1 で終了します。
 - `ssh`・`scp`・`sftp` は OpenSSH の終了コードで終了します。鍵の確認で OpenSSH の前に止まった場合は 1 です（理由が表示されます）。
+- `keys check` は、ssh が今入れると Telepy が確認できれば 0、何かが妨げていれば 1 で終了します。`keys add --device` は、デバイスがオフラインでも、鍵がそのリストに載っていてほかに妨げがなければ 0 です。デバイスに鍵を置く必要があり、サインインにその権限がない（`ssh:exec` なし）場合、スクリプトは待たずに 4 で終わります。ターミナルでは、自分で置けるページを telepy が開いて待ちます。
 - `telepy scp` が自分でコピーするとき（ターミナル上）は、コピーできなかったものがあれば 1、接続が切れたら 255、Ctrl+C で止めたら 130 で終了します。
 - `telepy sftp` が自分のプロンプトを使うとき（ターミナル上）は、中のコマンドの成否にかかわらず、離れれば 0、ログインできなかったか接続が切れたら 255 で終了します。
 - `rsync` は、telepy の進み具合を表示してもしなくても、rsync 自身の終了コードで終了します（Ctrl+C で止めたら 20）。

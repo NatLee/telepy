@@ -77,7 +77,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.topic.vpnIntro": "telepy vpn は、デバイスの向こうのネットワークにそのままのアドレスで届きます。どのホストのどのポートにも、ポートごとの転送なしで。このコンピューターにネットワークデバイスと経路を追加するため管理者権限が要ります。--check なら管理者権限なしで先に試せます。",
     "cli.topic.setup": "サインインとメンテナンス",
     "cli.need.sshKey": "SSH キー",
-    "cli.need.sshKeyHint": "システムの OpenSSH を使い、個人 SSH キーでログインします。キーはそのデバイスのキーリストに入っている必要があります。",
+    "cli.need.sshKeyHint": "システムの OpenSSH を使い、個人 SSH キーでログインします。デバイスのそのアカウントがキーを受け入れる必要があります（デバイスのキーリストに入れると Telepy がインストールします）。",
     "cli.need.join": "サインイン時に自分でチェック",
     "cli.need.joinHint": "telepy login は tunnels:join を求めますが、承認ページでは最初チェックされていません。そこでチェックしてください（またはチェックしてサインインし直してください）。",
     "cli.need.delete": "サインイン時に自分でチェック（先に警告が出ます）",
@@ -570,7 +570,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.flow.sshDevice": "sshd がキーを確認",
     "cli.flow.p1": "CLI のサインインはあなた自身です。あなたのトンネル、そこで使えるアカウント、機能の設定、コマンドルール。それ以上にはなりません。",
     "cli.flow.p2": "デバイスで動くコマンド（exec・cp・run）は Telepy を通ります。コマンドルールが適用され、呼び出しはすべて記録されます。",
-    "cli.flow.p3": "ssh・scp・sftp はシステムの OpenSSH です。telepy は設定と Telepy のホストキーを ~/.ssh/telepy に書くだけで、ログインには個人 SSH キーを使います。キーはそのデバイスのキーリストに入っている必要があります。",
+    "cli.flow.p3": "ssh・scp・sftp はシステムの OpenSSH です。telepy は設定と Telepy のホストキーを ~/.ssh/telepy に書くだけで、ログインには個人 SSH キーを使います。デバイスのそのアカウントがキーを受け入れる必要があります（デバイスのキーリストに入れると Telepy がインストールします）。",
     "cli.flow.p4": "デバイスには何もインストールしません。telepy logout、または API ページでのサインアウトは、CLI だけを切ります。",
 
     "cli.ex.configTidy": "~/.ssh/config を簡潔にする",

@@ -859,6 +859,18 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     assert!(o.code == 255 && why.is_some() && why < refused, "{}", o.stderr);
     assert!(o.stderr.contains("isn't in pi's authorized_keys on box") && o.stderr.contains(&format!("Fix: telepy keys add {key_arg} --device box@pi ")), "{}", o.stderr);
 
+    // 這次的登入不能改金鑰清單，又沒有終端機（腳本）：沒有人會去網頁勾，馬上以 4 結束、說缺了什麼，不開網頁等。裝置在線或離線都一樣。
+    // The sign-in can't change key lists and there is no terminal (a script): nobody will tick it in the web, so it ends with 4 at once and says what is missing, instead of opening a page and waiting. The same with the device on line or not.
+    let r = lab.app.post("/api/auth/tokens", Some(&carol.token), json!({"name": "reads only", "scopes": ["tunnels:read"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let reads = r.json["secret"].as_str().unwrap().to_string();
+    let refused = async |what: &str, args: &[&str]| {
+        let o = tokio::time::timeout(std::time::Duration::from_secs(20), telepy(h, args)).await.unwrap_or_else(|_| panic!("keys {what}: it waits for somebody"));
+        assert!(o.code == 4 && o.stderr.contains("ssh:exec") && !o.stderr.contains("in the browser") && !o.stderr.contains("Waiting"), "keys {what}: {} {}\n{}", o.code, o.stdout, o.stderr);
+    };
+    refused("check", &["--token", &reads, "keys", "check", "box@pi", "--yes"]).await;
+    refused("add", &["--token", &reads, "keys", "add", &key_arg, "--device", "box@pi"]).await;
+
     // 5) `keys check --yes`：一關一關列出，放上清單（只到 pi），等裝好。/ Hop by hop, placed (pi only), installed.
     let o = telepy(h, &["keys", "check", "box@pi", "--yes"]).await;
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
@@ -922,6 +934,7 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     assert!(r.status.is_success(), "{}", r.text);
     let add = ["keys", "add", tablet.to_str().unwrap(), "--device", "box@pi"];
     lab.disconnect_device(&dev).await;
+    refused("add, with the device offline", &[&["--token", &reads], &add[..]].concat()).await;
     let o = telepy(h, &add).await;
     let body = public.split_whitespace().nth(1).unwrap();
     assert!(o.code == 0 && o.stderr.contains("On the list; box is offline, so Telepy installs it once the device is back."), "{} {}\n{}", o.code, o.stdout, o.stderr);

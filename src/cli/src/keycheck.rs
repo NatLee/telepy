@@ -552,8 +552,9 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool, c
             waiting(&tr!("On the list; waiting for Telepy to install it on {} for {}…", t.tunnel, t.account));
             false
         }
-        // 這次的登入不能改金鑰清單（沒有 ssh:exec）：到網頁放。/ This sign-in can't change key lists: do it in the web.
-        Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 403) => {
+        // 這次的登入不能改金鑰清單（沒有 ssh:exec）：到網頁放。沒有終端機就沒有人會去放，照伺服器說的馬上結束，不打開網頁空等。
+        // This sign-in can't change key lists: do it in the web. Without a terminal there is nobody to do that, so it ends at once with what the server said, instead of opening a page and waiting.
+        Err(e) if interactive() && e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 403) => {
             ui::tell(color::PLAIN, &tr!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body.at("code").as_str()).unwrap_or("forbidden")));
             ui::tell(color::PLAIN, &tr!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel));
             open(&keys::device_url(&api.server, t.tunnel_id));
