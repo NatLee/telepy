@@ -379,6 +379,10 @@
     "ja": "以前の一覧にあるもの：{before}",
     "zh-TW": "以前存的名單上有：{before}"
   },
+  "Once their own settings end, a group takes over and gives more than if you change nothing:": {
+    "ja": "個別の設定が終わるとグループの設定に変わり、変更しない場合よりできることが増えます：",
+    "zh-TW": "自己的設定結束之後改照群組的，比不改還多："
+  },
   "Only the accounts that are ticked. With none, they see the tunnel and can't sign in to it.": {
     "ja": "チェックしたアカウントだけ使えます。1 つもなければ、トンネルを見られるだけです。",
     "zh-TW": "只有勾選的帳號能登入；都沒勾就只看得到通道。"
@@ -1322,6 +1326,14 @@
   "{called} still gets into {name}, through {groups}: {has}": {
     "ja": "{called} は引き続き {name} を使えます（{groups} 経由）：{has}",
     "zh-TW": "{called} 還進得了 {name}，經由 {groups}：{has}"
+  },
+  "{group} (from {0} on: {what})": {
+    "ja": "{group}（{0} から：{what}）",
+    "zh-TW": "{group}（{0} 起：{what}）"
+  },
+  "{group} ({what})": {
+    "ja": "{group}（{what}）",
+    "zh-TW": "{group}（{what}）"
   },
   "{list} and {more} more": {
     "ja": "{list} ほか {more} 件",

@@ -103,13 +103,13 @@ impl Adding<'_> {
         let giving = Giving::at(spot, self.api, self.now);
         let terms = giving.terms(self.chosen.as_ref().unwrap_or(self.typed), true)?;
         let will = terms.over(&Access::NOTHING);
-        let asks = Asks { yes: self.how.yes, keepable: None, ask: tr!("Share {} with {} all the same?", on.name(), who.text()) };
+        let asks = Asks { yes: self.how.yes, keepable: None, over: None, ask: tr!("Share {} with {} all the same?", on.name(), who.text()) };
         let change = Change { on: on.into(), request: &request(on, who, &terms), doing: &tr!("Sharing {} with {}", on.name(), who.text()), see: &spot.see() };
-        let made = self.making.make(&change, |told| giving.statement(&will, told), |told, stale| asks.first(told, stale, || giving.now_and_then(&will)))?;
+        let made = self.making.make(&change, |told| giving.statement(&will, told), |told, stale| asks.first(told, stale, || giving.now_and_then(&will, Some(told))))?;
         let Some(made) = made else { return Ok(self.making.again()) };
         let code = made.said(self.api, on, self.how.json, |did| {
             // 暫停中、有幾個人照自己的：給了之後的那一筆才準，v2.52.0 也只在那裡說。/ Whether it is paused, and how many go by settings of their own: as it stands once it is given, and v2.52.0 says so nowhere else.
-            change::done(Giving { who: &who.after(&did.answer), ..giving }.says(&who.called(), &will, None));
+            change::done(Giving { who: &who.after(&did.answer), ..giving }.says(&who.called(), &will, None, Some(&did.told)));
             if on.accounts.is_empty() && will.permission != Permission::Admin {
                 ui::hint(&tr!("{} has no accounts to sign in to yet. Once you have added one in the web app: {} --account <name>", on.name(), spot.command("edit")));
             }

@@ -12,7 +12,7 @@ import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
-import { goesBackTo, type GoesBack } from "@/lib/alsoReached";
+import { goesBackTo, type GoesBack, type Look } from "@/lib/alsoReached";
 import { ownShareBody, unshareQuery } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
@@ -201,10 +201,23 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         });
     };
 
-    /** 改某人的期限；成功回 true（浮層才關）。/ Change when someone's access ends; true on success. */
-    const handleUpdateExpiry = async (userId: number, expiresAt: string | null): Promise<boolean> => {
+    /** 改某人的期限；成功回 true（浮層才關）。改早了、那之後群組給得更多的話先問，`ask` 寫出問句：看起來是收回，其實是給更多。
+     * Change when someone's access ends; true on success. Where it ends sooner and a group gives more after that it is asked about first, worded by `ask`: it looks like taking away and gives more. */
+    const handleUpdateExpiry = async (userId: number, expiresAt: string | null, ask: (back: GoesBack) => ShareQuestion): Promise<boolean> => {
         if (!tunnelId) return false;
-        const what: ShareChange = { method: "PATCH", request: () => ({ path: `/tunnels/share/${tunnelId}/${userId}/expiry`, body: { expires_at: expiresAt } }) };
+        const more = (look: Look) => {
+            const back = goesBackTo(look, userId);
+            return back?.more ? back : null;
+        };
+        const what: ShareChange = {
+            method: "PATCH",
+            always: (look) => more(look) !== null,
+            request: () => ({ path: `/tunnels/share/${tunnelId}/${userId}/expiry`, body: { expires_at: expiresAt } }),
+            question: (look) => {
+                const back = more(look);
+                return back && ask(back);
+            },
+        };
         return change(what, t("share.expiry.updateFailed"), () => showSuccess(t("share.expiry.updated")));
     };
 

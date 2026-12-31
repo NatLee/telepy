@@ -10,6 +10,8 @@ const held = { permission_type: "view", every_account: false, accounts: ["pi"], 
 const loses = (id: number, username: string, named: boolean): Raw => ({ tunnel: { id: 1, name: "nas" }, person: { id, username }, group: null, named, more: false, before: held, after: null, later: null });
 const dave = loses(5, "dave", true);
 const erin = loses(6, "erin", false);
+/** 自己的設定變了，能做的沒變。/ Their own settings change, and what they can do doesn't. */
+const same = { ...dave, after: held };
 const list = (seen: string, changes: Raw[], refused: string | null = null): Raw => ({ seen, changes, tokens: [], refused: refused && { error: "…", code: refused } });
 
 const reply = (status: number, data: Raw): ShareAnswer => ({ res: new Response(null, { status }), data });
@@ -54,16 +56,26 @@ test("a change is asked about only when there is something to say, once, and mad
     const no = reply(403, { error: "…" });
     const more = reply(409, { error: "…", code: "leave_gives_more" });
     const again = changed("c", [dave], "leave_gives_more");
+    const nothing = changed("c", [same]);
     type Case = [string, Partial<ShareChange>, ShareAnswer[], (number[] | null)[], { sent: string[]; stale: boolean[]; result: ShareAnswer | null }];
     const cases: Case[] = [
         ["nobody but the one it names", {}, [look("a", [dave]), done], [], { sent: [ask, make("a")], stale: [], result: done }],
         ["somebody else: yes", {}, [look("a", [dave, erin]), done], [[]], { sent: [ask, make("a")], stale: [false], result: done }],
         ["somebody else: no", {}, [look("a", [dave, erin])], [null], { sent: [ask], stale: [false], result: null }],
         ["always asked", { always: true }, [look("a", [dave]), done], [[]], { sent: [ask, make("a")], stale: [false], result: done }],
+        ["the list says to ask", { always: (l) => l.seen === "a" }, [look("a", [dave]), done], [[]], { sent: [ask, make("a")], stale: [false], result: done }],
+        ["the list says there is nothing to ask", { always: (l) => l.seen !== "a" }, [look("a", [dave]), done], [], { sent: [ask, make("a")], stale: [], result: done }],
+        ["the list says to ask, and it would be refused", { always: () => true }, [look("a", [dave], "leave_gives_more"), more], [], { sent: [ask, make("a")], stale: [], result: more }],
         ["kept tokens go along", { always: true }, [look("a", [dave]), done], [[3, 4]], { sent: [ask, "DELETE /unshare/1/5?keep=3,4&seen=a"], stale: [false], result: done }],
         ["refused outright", { always: true }, [no], [], { sent: [ask], stale: [], result: no }],
         ["it changed meanwhile: the new list is asked about", {}, [look("a", [dave]), changed("b", [dave, erin]), done], [[]], { sent: [ask, make("a"), make("b")], stale: [true], result: done }],
         ["it changed twice", {}, [look("a", [dave, erin]), changed("b", [dave]), changed("c", [dave]), done], [[], [], []], { sent: [ask, make("a"), make("b"), make("c")], stale: [false, true, true], result: done }],
+        // 到現在誰能做的都一樣：沒有東西好看，不拿空的問句來問。/ By now nobody can do anything else: there is nothing to read, and no empty question is asked.
+        ["it changed meanwhile: by now it makes no difference to anybody", {}, [look("a", [dave, erin]), changed("b", [same]), done], [[]], { sent: [ask, make("a"), make("b")], stale: [false], result: done }],
+        ["it changed meanwhile: by now it makes no difference, and it is always asked", { always: true }, [look("a", [dave]), changed("b", [same]), done], [[], []], { sent: [ask, make("a"), make("b")], stale: [false, true], result: done }],
+        // 自己再試的那一次又撞到，而這次有東西要看：問，不是說做不成。/ The try made with nothing to read meets another change, and this time there is something: it is asked about, not given up.
+        ["it changed twice: nothing to read at first, then somebody else", {}, [look("a", [dave, erin]), changed("b", [same]), changed("c", [dave, erin]), done], [[], []], { sent: [ask, make("a"), make("b"), make("c")], stale: [false, true], result: done }],
+        ["it changed twice with nothing to read: tried once more, not on and on", {}, [look("a", [dave]), changed("b", [same]), nothing], [], { sent: [ask, make("a"), make("b")], stale: [], result: nothing }],
         ["it changed meanwhile: no", { always: true }, [look("a", [dave]), changed("b", [dave, erin])], [[], null], { sent: [ask, make("a")], stale: [false, true], result: null }],
         // 反正會被擋下來的：不問，讓拒絕自己說為什麼。/ It would be refused anyway: not asked, the refusal says why.
         ["it would be refused", { always: true }, [look("a", [dave, erin], "leave_gives_more"), more], [], { sent: [ask, make("a")], stale: [], result: more }],

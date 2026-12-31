@@ -333,6 +333,12 @@ impl Told {
         self.names.lines(self.called(self.list("changes").filter(|c| c.at("named") == true && of(c) != me)), Names::moves)
     }
 
+    /// 點名的人自己的設定到 `end` 就結束，那之後有的都是群組給的：有沒有哪一刻比不改的時候還多。
+    /// The settings of the one named end at `end`, and all there is from then on comes from groups: whether at any moment of it there is more than without the change.
+    fn more_once_over(&self, end: &str) -> bool {
+        self.list("changes").filter(|c| c.at("named") == true && of(c).is_some()).any(|c| moments::more_from(c, end))
+    }
+
     /// 後面接上它是哪個群組給的；自己的設定就不必說。/ With the group that gives it after it; nothing for settings of their own.
     pub fn by_group(&self, what: String, held: &Value) -> String {
         self.names.by_group(what, held)
@@ -422,7 +428,8 @@ impl Names {
     fn moved(&self, before: &Value, after: &Value, until: Option<&str>) -> Option<String> {
         let held = |v: &Value| Access::of(v).map_or_else(|| ts!("no access").to_string(), |a| a.in_short());
         let (was, will) = (held(before), held(after));
-        if was == will {
+        // 寫出來一樣，能做的也一樣才算沒變：帳號的名字裡可以有逗號。/ The same only when it reads the same and allows the same: the name of an account may have a comma in it.
+        if was == will && moments::rights(before) == moments::rights(after) {
             return None;
         }
         let what = format!("{was} → {will}");
@@ -516,31 +523,36 @@ impl Question {
     }
 }
 
-/// 什麼時候要先問：會動到沒點名的人、會讓 token 失效；說過的不算數了。
-/// When it has to be asked about first: it reaches somebody who wasn't named, or ends a token; what was said no longer counts.
+/// 什麼時候要先問：點名的人之後照群組的反而更多（看起來是收回，其實是給更多）；會動到沒點名的人、會讓 token 失效；說過的不算數了。
+/// When it has to be asked about first: the one named has more by a group later on (it looks like taking away and gives more); it reaches somebody who wasn't named, or ends a token; what was said no longer counts.
 pub(super) struct Asks<'a> {
     /// `--yes`：照列出來的做，不問。/ `--yes`: do what is listed, without asking.
     pub yes: bool,
     /// 這個指令的 `--keep-token` 留得下誰建的 token。/ Whose tokens this command's `--keep-token` can keep.
     pub keepable: Option<&'a str>,
+    /// 改的是一個人自己的設定，而它到這一刻結束：那之後照群組的反而比不改多的話，也要先問。None = 沒有結束，或說的是一個群組：多出來的就是要給的。
+    /// What is changed are somebody's own settings, which end at this moment: when groups then give more than without the change, that is asked about as well. None = there is no end, or it is a group's share: what is more is the very thing that is given.
+    pub over: Option<&'a str>,
     pub ask: String,
 }
 
 impl Asks<'_> {
-    /// `stale` = 說過、而為什麼不算數了；None = 還沒說過。`about` = 點名的那一個現在有什麼、之後會怎樣：說過的不算數了，就從頭到尾再說
-    /// 一次，看得出差在哪裡。
-    /// `stale` = it was said, and why that no longer counts; None = nothing was said yet. `about` = what the one named has now and how it will be: once what was said no longer counts, all of it is told again, so the difference is in sight.
+    /// `stale` = 說過、而為什麼不算數了；None = 還沒說過。`about` = 點名的那一個現在有什麼、之後會怎樣：那之後反而有更多的時候要說；說過的不算數了，
+    /// 也從頭到尾再說一次，看得出差在哪裡。
+    /// `stale` = it was said, and why that no longer counts; None = nothing was said yet. `about` = what the one named has now and how it will be: told when they have more later on, and all over again once what was said no longer counts, so the difference is in sight.
     pub fn first(&self, told: &Told, stale: Option<Stale>, about: impl FnOnce() -> Vec<String>) -> Option<Question> {
         let others = told.others(self.keepable);
+        let more = self.over.is_some_and(|end| told.more_once_over(end));
         let heading = match stale {
             Some(why) => why.heading(),
+            None if more => ts!("Once their own settings end, a group takes over and gives more than if you change nothing:"),
             None if others.is_empty() => return None,
             None => ts!("Others change with it:"),
         };
         if self.yes {
             return None;
         }
-        let about = if stale.is_some() { about() } else { Vec::new() };
+        let about = if stale.is_some() || more { about() } else { Vec::new() };
         Some(Question { lines: std::iter::once(heading.to_string()).chain(about).chain(texts(others)).collect(), ask: self.ask.clone(), flag: "--yes" })
     }
 }
@@ -639,6 +651,9 @@ pub(super) struct Making<'a> {
     said: Option<(Statement, bool)>,
     /// 說過之後，名單又重讀過。/ The lists were read again since that was said.
     reread: bool,
+    /// 人答應過說的那些：在設定頁按了 Enter，或問了說好。那時沒有東西要問的不算：重來的時候有了，就要問。
+    /// The person agreed to what was said: Enter on the page, or a yes to the question. Not where there was nothing to ask about: when there is by the time it starts over, it is asked.
+    agreed: bool,
     asked: bool,
     declined: Option<Declined>,
 }
@@ -664,7 +679,7 @@ pub(super) enum Made {
 
 impl<'a> Making<'a> {
     pub fn of(hands: &'a dyn Hands, me: &'a str) -> Making<'a> {
-        Making { hands, me, said: None, reread: false, asked: false, declined: None }
+        Making { hands, me, said: None, reread: false, agreed: false, asked: false, declined: None }
     }
 
     /// 名單要重讀，從頭再來。/ The lists have to be read again, and it starts over.
@@ -675,6 +690,11 @@ impl<'a> Making<'a> {
 
     /// 設定頁說了這些，按了 Enter：那就是答應。`whole` = 整份都看得到。/ The page said this and Enter was pressed, which agrees to it. `whole` = all of it was in sight.
     pub fn shown(&mut self, all: Statement, whole: bool) {
+        self.agreed = true;
+        self.say(all, whole);
+    }
+
+    fn say(&mut self, all: Statement, whole: bool) {
         (self.said, self.reread) = (Some((all, whole)), false);
     }
 
@@ -725,16 +745,16 @@ impl<'a> Making<'a> {
         }
         let all = all(&told);
         let stale = self.stale(&all);
-        let settled = self.said.is_some() && stale.is_none();
+        let settled = self.agreed && stale.is_none();
         if let Some(question) = if settled { None } else { question(&told, stale) } {
             match self.hands.ask(&question) {
-                Some(true) => self.asked = true,
+                Some(true) => (self.asked, self.agreed) = (true, true),
                 Some(false) => return Ok(Some(Made::Kept)),
                 None => return Ok(Some(Made::Unasked(told, question))),
             }
         }
         // 沒有什麼要問的也算說過：別人改的不相干的話，接著做，不停下來。/ With nothing to ask about it counts as said: when somebody changes something that makes no difference it goes on, and doesn't stop.
-        self.shown(all, true);
+        self.say(all, true);
         match self.hands.send(doing, request, Marks { seen: told.seen(), state: on.state() }) {
             Ok(answer) => Ok(Some(Made::Done(Did { told, answer, asked: self.asked }))),
             Err(e) if anew(&e) => Ok(None),
@@ -1110,28 +1130,66 @@ mod tests {
         assert_eq!(refusal(&api, &nas(None, "online"), &no).to_string(), says);
     }
 
-    /// 什麼時候先問：還沒說過的，會動到別人才問；說過而不算數了（沒寫完、不一樣、有人改了）就連點名的一起整份再說；`--yes` 不問。
-    /// When it asks first: with nothing said yet, when others are reached; once what was said no longer counts (not all of it in sight, something else than the page said, changed by somebody) the whole of it is told again, the one named included; never with `--yes`.
+    /// 什麼時候先問：還沒說過的，會動到別人、或那之後群組給得更多才問；說過而不算數了（沒寫完、不一樣、有人改了）就連點名的一起整份再說；`--yes` 不問。
+    /// When it asks first: with nothing said yet, when others are reached or a group gives more later on; once what was said no longer counts (not all of it in sight, something else than the page said, changed by somebody) the whole of it is told again, the one named included; never with `--yes`.
     #[test]
-    fn it_asks_when_others_are_reached() {
+    fn it_asks_when_others_are_reached_or_a_group_gives_more() {
         let _said = Speaking::now(Lang::En);
-        let (bob, frank) = (person("bob", true, Value::Null, held("admin", &[], None)), person("frank", false, Value::Null, held("view", &[], None)));
-        let (alone, both) = (told(vec![bob.clone()], json!([])), told(vec![bob, with(frank, json!({ "until": "someday" }))], json!([])));
+        let (bob, frank) = (person("bob", true, Value::Null, held("admin", &[], None)), with(person("frank", false, Value::Null, held("view", &[], None)), json!({ "until": "someday" })));
+        let (alone, both) = (told(vec![bob.clone()], json!([])), told(vec![bob, frank.clone()], json!([])));
+        // erin 自己的設定到中午。/ erin's own settings end at noon.
+        let (noon, two) = ("2026-12-31T12:00:00Z", "2026-12-31T14:00:00Z");
+        let (view, edit, admin, none) = (held("view", &["pi"], None), held("edit", &["pi"], None), held("admin", &[], None), Value::Null);
+        let ops = |level: &str| held(level, &["pi"], Some(("ops", Some("carol"))));
+        let erin = |more: Value| with(person("erin", true, view.clone(), view.clone()), more);
+        // 每一刻：從什麼時候起、不改有什麼、改了有什麼、改了的是不是比較多。/ Every moment: from when, what there is without it and with it, and whether it is more.
+        let steps = |all: &[(Option<&str>, &Value, &Value, bool)]| {
+            let steps: Vec<Value> = all.iter().map(|(from, before, after, more)| json!({ "from": from, "before": before, "after": after, "more": more })).collect();
+            told(vec![erin(json!({ "steps": steps }))], json!([]))
+        };
+        let same = (None, &view, &view, false);
+        let sooner = steps(&[same, (Some(noon), &view, &ops("admin"), true)]);
+        let older = |more: Value| told(vec![erin(more)], json!([]));
+        let raised = json!({ "more": true, "after": admin });
+        let gives = "Once their own settings end, a group takes over and gives more than if you change nothing:";
         let other = "frank: no access → view, can't sign in, until someday";
         let (has, will) = ("bob has now: no access", "bob can do everything");
-        for (what, told, stale, yes, want) in [
-            ("only the ones named", &alone, None, false, vec![]),
-            ("others too", &both, None, false, vec!["Others change with it:", other]),
-            ("the page said something else", &both, Some(Stale::Differs), false, vec!["This is not what the page said, so nothing was done yet. What it would do:", has, will, other]),
-            ("not all of the page was in sight", &alone, Some(Stale::Cut), false, vec!["The window was too small to show all of this, so nothing was done yet:", has, will]),
-            ("changed meanwhile", &alone, Some(Stale::Changed), false, vec!["Somebody changed this just now, so nothing was done yet. What it would do by now:", has, will]),
-            ("told not to ask", &both, None, true, vec![]),
-            ("changed meanwhile, and told not to ask", &both, Some(Stale::Changed), true, vec![]),
+        for (what, told, over, stale, yes, want) in [
+            ("only the ones named", &alone, None, None, false, vec![]),
+            ("others too", &both, None, None, false, vec!["Others change with it:", other]),
+            ("a group gives more once their own are over", &sooner, Some(noon), None, false, vec![gives, has, will]),
+            ("the same, and then nothing any more", &steps(&[same, (Some(noon), &view, &ops("admin"), true), (Some(two), &view, &none, false)]), Some(noon), None, false, vec![gives, has, will]),
+            ("less right after, and more later on", &steps(&[(None, &admin, &admin, false), (Some(noon), &admin, &ops("edit"), false), (Some(two), &view, &ops("edit"), true)]), Some(noon), None, false, vec![gives, has, will]),
+            ("more at once, and a group goes on giving it", &steps(&[(None, &view, &admin, true)]), Some(noon), None, false, vec![gives, has, will]),
+            ("the same, told by a server up to 3.2", &older(raised.clone()), Some(noon), None, false, vec![gives, has, will]),
+            ("later on, told by a server up to 3.2", &older(json!({ "more": true, "later": { "from": noon, "before": view, "after": ops("admin") } })), Some(noon), None, false, vec![gives, has, will]),
+            ("a group gives more, and others change too", &told(vec![erin(sooner.answer.at("changes").at(0).clone()), frank], json!([])), Some(noon), None, false, vec![gives, has, will, other]),
+            ("a group gives more, and told not to ask", &sooner, Some(noon), None, true, vec![]),
+            // 沒有結束，或說的是一個群組：多出來的就是要給的。/ No end to it, or it is a group's share: what is more is the very thing that is given.
+            ("more later on by what is given itself", &sooner, None, None, false, vec![]),
+            ("a group gives the same once their own are over", &steps(&[same, (Some(noon), &view, &ops("view"), false)]), Some(noon), None, false, vec![]),
+            ("more only until their own are over", &steps(&[(None, &view, &edit, true), (Some(noon), &view, &none, false)]), Some(noon), None, false, vec![]),
+            ("the same, told by a server up to 3.2", &older(with(raised, json!({ "until": noon }))), Some(noon), None, false, vec![]),
+            ("the page said something else", &both, None, Some(Stale::Differs), false, vec!["This is not what the page said, so nothing was done yet. What it would do:", has, will, other]),
+            ("not all of the page was in sight", &alone, None, Some(Stale::Cut), false, vec!["The window was too small to show all of this, so nothing was done yet:", has, will]),
+            ("changed meanwhile", &alone, None, Some(Stale::Changed), false, vec!["Somebody changed this just now, so nothing was done yet. What it would do by now:", has, will]),
+            ("changed meanwhile, and a group gives more", &sooner, Some(noon), Some(Stale::Changed), false, vec!["Somebody changed this just now, so nothing was done yet. What it would do by now:", has, will]),
+            ("told not to ask", &both, None, None, true, vec![]),
+            ("changed meanwhile, and told not to ask", &both, None, Some(Stale::Changed), true, vec![]),
         ] {
-            let asks = Asks { yes, keepable: None, ask: "Go on?".into() };
+            let asks = Asks { yes, keepable: None, over, ask: "Go on?".into() };
             let about = || vec![has.to_string(), will.to_string()];
             assert_eq!(asks.first(told, stale, about).map(|q| q.lines).unwrap_or_default(), want, "{what}");
         }
+    }
+
+    /// 名字裡有逗號的帳號：寫出來一樣，能用的不一樣，就還是變了。/ An account with a comma in its name: written the same, yet something else can be used, so it is a change.
+    #[test]
+    fn what_only_looks_the_same_is_a_change() {
+        let _said = Speaking::now(Lang::En);
+        let moves = |after: &[&str]| said(told(vec![person("bob", true, held("view", &["pi, root"], None), held("view", after, Some(("ops", None))))], json!([])).named());
+        assert_eq!(moves(&["pi", "root"]), ["bob: view, pi, root → view, pi, root (in group:ops)"]);
+        assert_eq!(moves(&["pi, root"]), [""; 0]);
     }
 
     /// 名單和伺服器說的是不是同一刻：照兩邊的記號，和改動裡通道的名稱（它是從另一份名單來的）。沒有記號的伺服器當作是。
@@ -1213,6 +1271,12 @@ mod tests {
             let others: Vec<Value> = others.iter().map(|name| person(name, false, Value::Null, held("view", &[], None))).collect();
             Ok(json!({ "dry_run": true, "seen": seen, "states": if state.is_empty() { json!(null) } else { json!({ "7": state }) }, "changes": others, "tokens": [], "refused": null }))
         };
+        // 說的還是一樣（`told.others`），而現在點名的人之後有更多：要問的是這個。/ It reads the same (`told.others`), and by now the one named has more later on: that is what is asked about.
+        let more = |state: &str, seen: &str| {
+            let mut dave = person("dave", true, held("view", &["pi"], None), held("view", &["pi"], None));
+            dave["more"] = json!(true);
+            Ok(json!({ "dry_run": true, "seen": seen, "states": { "7": state }, "changes": [dave], "tokens": [], "refused": null }))
+        };
         let done = || Ok(json!({ "message": "shared" }));
         let changed = || Err((409, json!({ "code": "share_changed", "error": "no longer so" })));
         let no = |status: u16| Err((status, json!({ "error": "no" })));
@@ -1237,6 +1301,10 @@ mod tests {
             ("changed in between, and it says the same", &["s1", "s2"], None, vec![says("s1", "a", &[]), changed(), says("s2", "b", &[]), done()], &[], "- a@s1 read - b@s2", "Done shared"),
             ("changed in between, and others change now", &["s1", "s2"], None, vec![says("s1", "a", &[]), changed(), says("s2", "b", FRANK), done()], &[true], "- a@s1 read - ?Changed b@s2", "Done asked shared"),
             ("changed in between, and nobody is there", &["s1", "s2"], None, vec![says("s1", "a", &[]), changed(), says("s2", "b", FRANK)], &[], "- a@s1 read - ?Changed", "Unasked --yes"),
+            // 沒有東西要問的不算答應過：重來的時候有了，就要問。/ Nothing to ask about is no yes: when there is something once it starts over, it is asked.
+            ("changed in between, reads the same, and has to be asked about by now", &["s1", "s2"], None, vec![says("s1", "a", &[]), changed(), more("s2", "b"), done()], &[true], "- a@s1 read - ? b@s2", "Done asked shared"),
+            ("the same, and nobody is there", &["s1", "s2"], None, vec![says("s1", "a", &[]), changed(), more("s2", "b")], &[], "- a@s1 read - ?", "Unasked --yes"),
+            ("asked about that, changed since, and it says the same", &["s1", "s2"], None, vec![more("s1", "a"), changed(), more("s2", "b"), done()], &[true], "- ? a@s1 read - b@s2", "Done asked shared"),
             ("asked, changed since, and it says the same", &["s1", "s2"], None, vec![says("s1", "a", FRANK), changed(), says("s2", "b", FRANK), done()], &[true], "- ? a@s1 read - b@s2", "Done asked shared"),
             ("asked, changed since, and fine by the new one", &["s1", "s2"], None, vec![says("s1", "a", FRANK), changed(), says("s2", "b", &["frank", "grace"]), done()], &[true, true], "- ? a@s1 read - ?Changed b@s2", "Done asked shared"),
             ("asked, changed since, and no longer wanted", &["s1", "s2"], None, vec![says("s1", "a", FRANK), changed(), says("s2", "b", &[])], &[true, false], "- ? a@s1 read - ?Changed", "Kept"),
@@ -1291,7 +1359,7 @@ mod tests {
                 let change = Change { on: (&at.1).into(), request: &request, doing: "", see: "telepy share ls nas" };
                 let question = |told: &Told, stale: Option<Stale>| {
                     let why = stale.map(|why| format!("{why:?}")).unwrap_or_default();
-                    (stale.is_some() || !told.others(None).is_empty()).then(|| Question { lines: vec![], ask: why, flag: "--yes" })
+                    (stale.is_some() || !told.others(None).is_empty() || told.more_once_over("2026-12-25T04:00:00Z")).then(|| Question { lines: vec![], ask: why, flag: "--yes" })
                 };
                 Ok(match making.make(&change, |told| statement(told.others(None)), question)? {
                     Some(made) => Next::Done(made),

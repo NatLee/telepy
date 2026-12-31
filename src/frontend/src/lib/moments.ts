@@ -68,7 +68,7 @@ export function parseStep(raw: unknown): Step {
 const sameAccounts = (a: Held, b: Held) => a.everyAccount === b.everyAccount && [...a.accounts].sort().join("\n") === [...b.accounts].sort().join("\n");
 
 /** 能做的一不一樣；經由哪個群組不算。/ Whether the same can be done; through which group makes no difference. */
-const same = (a: Held, b: Held) => a.permission === b.permission && sameAccounts(a, b);
+export const same = (a: Held, b: Held) => a.permission === b.permission && sameAccounts(a, b);
 
 /** 一個改動從現在起的每一刻 → 不一樣的那幾段，照先後；每一段就是它開始的那一刻，多了到什麼時候為止。/ Every moment of a change from now on → the stretches that differ, in turn; each is the moment it starts at, with until when. */
 export function movesOf<S extends Step>(steps: S[]): (S & Move)[] {
