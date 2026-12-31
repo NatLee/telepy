@@ -3,10 +3,13 @@
 //! PowerShell JSON（同一條池子連線上的 exec channel）。
 //! Actions: `shell_detect`、`list_files {path}`；回 `{action, data}`；錯誤 `{action:"error", data:{status:"error", message}}`。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value};
+use tokio::sync::{mpsc, RwLock, Semaphore};
 
 use super::{auth, close, close_with, device_offline, is_ping, send_json, Heartbeat, CLOSE_ENDED};
 use crate::client_ip::ClientMeta;
@@ -18,6 +21,8 @@ use crate::state::AppState;
 use crate::util::{JsonAt, Locked};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// 一個檔案管理同時最多問裝置幾件事；再多的排隊。/ How many things one file manager asks its device at a time; more wait in line.
+const AT_A_TIME: usize = 3;
 /// 區網主機的檔案 session 已經關了（閒置、權限沒了、被新的取代）：重新從網路頁打開。
 /// The LAN host's file session has ended (idle, access lost, replaced): open it again from the Network page.
 pub const CLOSE_LAN_FILES_GONE: u16 = 4017;
@@ -195,7 +200,8 @@ impl ExecSession {
 }
 
 enum Backend {
-    Sftp { sftp: Shared, home: String, shell: &'static str },
+    /// 列目錄的一起用（讀），channel 壞了才由一個人換掉（寫）。/ Listings use it side by side (read); a broken channel is replaced by one of them (write).
+    Sftp { sftp: RwLock<Shared>, home: String, shell: &'static str },
     Exec(ExecSession),
 }
 
@@ -208,22 +214,29 @@ impl Backend {
     }
 
     /// 回 (path, files) 或錯誤（訊息 + 前端認得的代碼）。/ (path, files), or the error (message + a code the UI maps).
-    async fn list(&mut self, state: &AppState, requested: Option<String>) -> Result<(String, Vec<Value>), Failure> {
+    async fn list(&self, state: &AppState, requested: Option<String>) -> Result<(String, Vec<Value>), Failure> {
         match self {
             Backend::Sftp { sftp, home, shell, .. } => {
                 let raw = requested.unwrap_or_else(|| if *shell == "powershell" { "C:\\".into() } else { "~/".into() });
                 let path = sftp::resolve_path(&raw, home);
-                let entries = match sftp::list_dir(sftp, &path).await {
+                let mut open = sftp.read().await;
+                let entries = match sftp::list_dir(&open, &path).await {
                     Ok(entries) => entries,
                     // 共用的 sftp channel 關了或卡住：換連線池現在那條再試一次。/ The shared channel broke: renew, retry once.
-                    Err(e) if !sftp.healthy() => {
+                    Err(e) if !open.healthy() => {
                         tracing::info!(error = %e, "FileManager: shared SFTP channel broke; renewing");
-                        sftp.renew(state).await.map_err(|e| Failure::of(&e, "Failed to list files"))?;
-                        sftp::list_dir(sftp, &path).await.map_err(|e| format!("Failed to list files: {e}"))?
+                        drop(open);
+                        let mut broken = sftp.write().await;
+                        // 等的時候另一個列目錄的可能已經換好了。/ Another listing may have replaced it while this one waited.
+                        if !broken.healthy() {
+                            broken.renew(state).await.map_err(|e| Failure::of(&e, "Failed to list files"))?;
+                        }
+                        open = broken.downgrade();
+                        sftp::list_dir(&open, &path).await.map_err(|e| format!("Failed to list files: {e}"))?
                     }
                     Err(e) => return Err(format!("Failed to list files: {e}").into()),
                 };
-                Ok((path.clone(), sftp::ws_listing(sftp, &path, &entries).await))
+                Ok((path.clone(), sftp::ws_listing(&open, &path, &entries).await))
             }
             Backend::Exec(s) => {
                 let is_ps = s.is_powershell().await?;
@@ -241,7 +254,64 @@ impl Backend {
             }
         }
     }
+}
 
+/// 一個動作做完了：要回什麼。/ An action is done: what to answer.
+struct Answer {
+    action: &'static str,
+    said: Result<Value, Failure>,
+    /// 問的時候帶的，跟著回去（[`with_id`]）。/ What came with the question goes back with the answer ([`with_id`]).
+    id: Option<Value>,
+}
+
+/// 問裝置的事都在各自的工作裡等，讀瀏覽器的那個迴圈不等它們：列一個大資料夾要好幾十秒，這期間心跳照樣要馬上回，不然
+/// 瀏覽器當連線斷了，重連、再問同一個資料夾，永遠列不完。/ What the device is asked waits in tasks of its own, and the loop
+/// that reads the browser does not wait with them: a big folder takes tens of seconds to list, and a ping has to be answered
+/// meanwhile, or the browser takes the connection for dead, reconnects and asks for the same folder again, for ever.
+struct Asking {
+    state: AppState,
+    backend: Arc<Backend>,
+    /// 最後問的是第幾次列目錄：之前的列完了也不說，畫面留在最後點的那個。/ Which listing was asked for last: an earlier one is not told once it is done, so
+    /// the view stays with the folder opened last.
+    newest: Arc<AtomicU64>,
+    turns: Arc<Semaphore>,
+    answers: mpsc::Sender<Answer>,
+}
+
+impl Asking {
+    fn new(state: &AppState, backend: Backend) -> (Self, mpsc::Receiver<Answer>) {
+        let (answers, heard) = mpsc::channel(AT_A_TIME);
+        (Self { state: state.clone(), backend: Arc::new(backend), newest: Arc::default(), turns: Arc::new(Semaphore::new(AT_A_TIME)), answers }, heard)
+    }
+
+    /// 開始讀了就讀完，沒人要聽了也一樣（後來又點了別的資料夾、分頁關了）：讀到一半丟下的話，那個資料夾在裝置上會一直開著，
+    /// 直到共用的 channel 關掉。/ Once begun it reads to the end, also when nobody wants to hear of it any more (another folder was
+    /// opened since, the tab is gone): dropped half-way, the folder would stay open on the device for as long as the shared
+    /// channel does.
+    fn list(&self, requested: Option<String>, id: Option<Value>) {
+        let mine = self.newest.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        let (state, backend, newest, turns, answers) = (self.state.clone(), self.backend.clone(), self.newest.clone(), self.turns.clone(), self.answers.clone());
+        tokio::spawn(async move {
+            let wanted = || newest.load(Ordering::Relaxed) == mine && !answers.is_closed();
+            let Ok(_turn) = turns.acquire().await else { return };
+            if !wanted() {
+                return;
+            }
+            let said = backend.list(&state, requested).await.map(|(path, files)| json!({ "status": "success", "path": path, "files": files }));
+            if wanted() {
+                let _ = answers.send(Answer { action: "list_files", said, id }).await;
+            }
+        });
+    }
+
+    fn detect_shell(&self) {
+        let (backend, turns, answers) = (self.backend.clone(), self.turns.clone(), self.answers.clone());
+        tokio::spawn(async move {
+            let Ok(_turn) = turns.acquire().await else { return };
+            let said = backend.shell().await.map(|shell| json!({ "status": "success", "shell": shell }));
+            let _ = answers.send(Answer { action: "shell_detect", said, id: None }).await;
+        });
+    }
 }
 
 /// 一個失敗：給人看的訊息，和前端翻譯用的代碼（`files.err.<code>`；沒有就顯示訊息）。
@@ -274,17 +344,26 @@ impl From<String> for Failure {
     }
 }
 
-async fn send_error(socket: &mut WebSocket, failure: Failure) -> bool {
+/// 問的時候帶了 `id` 就帶回去：列完的那一刻又點了別的資料夾時，瀏覽器才認得出這是哪一次的回答。/ An `id` that came with the question goes back
+/// with its answer: when another folder is opened just as one is done, the browser can tell which of them an answer is for.
+fn with_id(mut answer: Value, id: Option<Value>) -> Value {
+    if let Some(id) = id {
+        answer.put("id", id);
+    }
+    answer
+}
+
+async fn send_error(socket: &mut WebSocket, failure: Failure, id: Option<Value>) -> bool {
     let Failure { message, code, .. } = failure;
     let mut data = json!({ "status": "error", "message": message });
     if let Some(code) = code {
         data.put("code", Value::from(code));
     }
-    send_json(socket, &json!({ "action": "error", "data": data })).await
+    send_json(socket, &with_id(json!({ "action": "error", "data": data }), id)).await
 }
 
-async fn send_response(socket: &mut WebSocket, action: &str, data: Value) -> bool {
-    send_json(socket, &json!({ "action": action, "data": data })).await
+async fn send_response(socket: &mut WebSocket, action: &str, data: Value, id: Option<Value>) -> bool {
+    send_json(socket, &with_id(json!({ "action": action, "data": data }), id)).await
 }
 
 /// 裝置的檔案管理：通道的裝置換掉時回來；區網主機的不看（它的 session 自己會結束）。/ For a device's files: returns when the
@@ -307,7 +386,7 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
         let sftp = target.sftp(state).await.map_err(|_| CLOSE_LAN_FILES_GONE)?;
         let home = sftp::home(&sftp).await;
         let shell = if sftp::is_windows_home(&home) { "powershell" } else { "unix" };
-        return Ok(Backend::Sftp { sftp, home, shell });
+        return Ok(Backend::Sftp { sftp: RwLock::new(sftp), home, shell });
     }
     let Target::Device { dev, username } = target else { return Err(4005) };
     let (dev, username) = (*dev, username.as_str());
@@ -318,7 +397,7 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
             let home = sftp::home(&sftp).await;
             let shell = if sftp::is_windows_home(&home) { "powershell" } else { "unix" };
             tracing::info!(%username, reverse_port, home, "FileManager: native SFTP session ready");
-            return Ok(Backend::Sftp { sftp, home, shell });
+            return Ok(Backend::Sftp { sftp: RwLock::new(sftp), home, shell });
         }
         Err(e) if crate::ssh::open::unanswered(&e) => {
             tracing::warn!(error = format!("{e:#}"), "FileManager: the device did not answer the session open");
@@ -416,7 +495,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
         close(&mut socket, 4005).await;
         return;
     }
-    let mut backend = match open_backend(&state, &target).await {
+    let backend = match open_backend(&state, &target).await {
         Ok(b) => b,
         Err(code) => {
             tracing::error!(code, "Failed to initialize SSH session");
@@ -435,6 +514,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
     let audit = crate::session_audit::ConsoleSession::open_for_with(&state, crate::session_audit::ConsoleKind::Files, tunnel.id, (user.id, &user.username), Some(&account), lan_note.as_deref()).await;
     crate::session_audit::webhook_started(&state, tunnel.id, user.id, &user.username, "files", Some(&account)).await;
     let mut heartbeat = Heartbeat::new(&state.config);
+    let (asking, mut answers) = Asking::new(&state, backend);
     // 被結束時寫進 `files_close` 的那句（誰、為什麼）。/ Who ended it and why, for `files_close`.
     let mut ended_note: Option<String> = None;
 
@@ -444,6 +524,31 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
                 Some(Ok(frame)) => frame,
                 _ => break,
             },
+            // `asking` 也拿著一個發送端，所以不會收到 None。/ `asking` holds a sender as well, so this never ends.
+            Some(Answer { action, said, id }) = answers.recv() => {
+                let ok = match said {
+                    Ok(data) => send_response(&mut socket, action, data, id).await,
+                    // 裝置沒回答（換共用 SFTP、exec 後備都算）：說一聲，再用 4019 關掉，跟一開始就沒回答一樣。
+                    // The device did not answer (a renewal or the exec fallback): say so, then close with 4019, as at the start.
+                    Err(f) if f.unanswered() => {
+                        send_error(&mut socket, f, id).await;
+                        close_with(&mut socket, crate::ssh::open::CLOSE_CODE, crate::ssh::open::ERROR_CODE).await;
+                        false
+                    }
+                    // 這個 port 換了主人（換共用 SFTP、exec 後備都算）：說一聲，再用 4005 關掉，跟一開始就遇到一樣。
+                    // The port changed hands (a renewal or the exec fallback): say so, then close with 4005, as at the start.
+                    Err(f) if f.superseded => {
+                        send_error(&mut socket, f, id).await;
+                        close(&mut socket, 4005).await;
+                        false
+                    }
+                    Err(f) => send_error(&mut socket, f, id).await,
+                };
+                if !ok {
+                    break;
+                }
+                continue;
+            }
             // 有人從即時 session 頁結束了它。/ Someone ended it from the live sessions page.
             by = presence.ended() => {
                 ended_note = Some(presence.ended_note(&by));
@@ -454,7 +559,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             // device changed: what is listed belongs to the old one, and the next action must not land on the new one.
             // Close; the browser reconnects and lists the new one.
             () = device_left(&state, &target) => {
-                send_error(&mut socket, crate::ports::Superseded.to_string().into()).await;
+                send_error(&mut socket, crate::ports::Superseded.to_string().into(), None).await;
                 close(&mut socket, 4005).await;
                 break;
             }
@@ -478,7 +583,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
         let data: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(_) => {
-                if !send_error(&mut socket, String::from("Invalid JSON data").into()).await {
+                if !send_error(&mut socket, String::from("Invalid JSON data").into(), None).await {
                     break;
                 }
                 continue;
@@ -491,34 +596,14 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             close_with(&mut socket, CLOSE_LAN_FILES_GONE, "lan_files_gone").await;
             break;
         }
-        let answered = match action.as_str() {
-            "list_files" => {
-                let requested = payload.get("path").and_then(|p| p.as_str()).map(str::to_string);
-                backend.list(&state, requested).await.map(|(path, files)| ("list_files", json!({ "status": "success", "path": path, "files": files })))
+        match action.as_str() {
+            "list_files" => asking.list(payload.get("path").and_then(|p| p.as_str()).map(str::to_string), data.get("id").filter(|id| id.is_number()).cloned()),
+            "shell_detect" => asking.detect_shell(),
+            other => {
+                if !send_error(&mut socket, format!("Unknown action: {other}").into(), None).await {
+                    break;
+                }
             }
-            "shell_detect" => backend.shell().await.map(|shell| ("shell_detect", json!({ "status": "success", "shell": shell }))),
-            other => Err(format!("Unknown action: {other}").into()),
-        };
-        let ok = match answered {
-            Ok((action, data)) => send_response(&mut socket, action, data).await,
-            // 裝置沒回答（換共用 SFTP、exec 後備都算）：說一聲，再用 4019 關掉，跟一開始就沒回答一樣。
-            // The device did not answer (a renewal or the exec fallback): say so, then close with 4019, as at the start.
-            Err(f) if f.unanswered() => {
-                send_error(&mut socket, f).await;
-                close_with(&mut socket, crate::ssh::open::CLOSE_CODE, crate::ssh::open::ERROR_CODE).await;
-                false
-            }
-            // 這個 port 換了主人（換共用 SFTP、exec 後備都算）：說一聲，再用 4005 關掉，跟一開始就遇到一樣。
-            // The port changed hands (a renewal or the exec fallback): say so, then close with 4005, as at the start.
-            Err(f) if f.superseded => {
-                send_error(&mut socket, f).await;
-                close(&mut socket, 4005).await;
-                false
-            }
-            Err(f) => send_error(&mut socket, f).await,
-        };
-        if !ok {
-            break;
         }
     }
     audit.close_with(&state, ended_note.as_deref()).await;

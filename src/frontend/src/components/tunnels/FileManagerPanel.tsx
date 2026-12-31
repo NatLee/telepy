@@ -39,6 +39,7 @@ import {
 import { ChmodDialog, DeleteDialog, DestinationDialog, DetailsDialog, NameDialog, type NameKind } from "@/components/files/FileDialogs";
 import { FileViewerDialog, type ViewerTarget } from "@/components/files/FileViewerDialog";
 import { FileFlowDialog, type LanFlowContext } from "@/components/files/FileFlowDialog";
+import { WaitLine } from "@/components/flow/WaitLine";
 import { readDropped } from "@/lib/droppedFiles";
 import { hideKnownParts, hoursLeft, uploadClashes, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
 
@@ -117,7 +118,7 @@ function FileIcon({ item }: { item: FileItem }) {
 }
 
 export function FileManagerPanel({ serverId, username, accessToken, initialPath, deviceName, lan, fill }: FileManagerPanelProps) {
-    const { t, locale } = useI18n();
+    const { t, tn, locale } = useI18n();
     const { showError } = useToast();
     // 選取與游標屬於某個目錄：換目錄就清掉，重新列表後拿掉已經不在的（render 時推導，不用 effect）。
     // Selection and cursor belong to one folder: cleared on a folder change, pruned after a relist (derived in render).
@@ -151,7 +152,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
     // closes, so it never acts on a same-named file in another folder.
     const asking = !!(nameDlg || deleteNames || dest || chmodNames || detailsName || replace);
     const { state, actions, disconnect, reconnect } = useFileManager(serverId, username, accessToken, asking ? undefined : initialPath);
-    const { connected, connecting, link, currentPath, setCurrentPath, listedPath, items, loading, shellType, error, setError } = state;
+    const { connected, connecting, link, currentPath, setCurrentPath, listedPath, items, reading, shellType, error, setError } = state;
     const { refresh, handlePathSubmit, navigateTo, goUp, goHome } = actions;
     const ops = useFileOps(serverId, username, listedPath, refresh, link !== "closed");
     const [askedIn, setAskedIn] = useState(listedPath);
@@ -410,7 +411,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                         <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setFlowOpen(true)} title={t("files.flow.button")} aria-label={t("files.flow.button")}>
                             {ops.busy ? <Loader2 size={14} className="animate-spin" /> : <Info size={14} />}
                         </Button>
-                        <RefreshButton variant="ghost" size="icon" className="h-7 w-7" iconSize={14} onRefresh={() => { void ops.loadUnfinished(); return refresh(); }} busy={loading} failed={!!error} disabled={!enabled} title={t("files.refresh")} aria-label={t("files.refresh")} />
+                        <RefreshButton variant="ghost" size="icon" className="h-7 w-7" iconSize={14} onRefresh={() => { void ops.loadUnfinished(); return refresh(); }} busy={!!reading} failed={!!error} disabled={!enabled} title={t("files.refresh")} aria-label={t("files.refresh")} />
                         {/* 佔滿視窗時這兩顆帶文字：它們是離開這個畫面的路。/ Labelled while filling the window: they are the ways out. */}
                         {fill && (filled ? (
                             <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => fill.set(false)}>
@@ -633,8 +634,16 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                 )}
             </div>
 
+            {/* 資料夾讀得久：說在讀哪一個、多久了；可以先開別的（只有最後要的那個算）。/ A folder that takes long: which one is being
+                read and for how long; another may be opened meanwhile (only the last one asked for counts). */}
+            {reading && (
+                <WaitLine since={reading.since} hint={t("files.reading.hint")} className="shrink-0 border-b border-border/50 bg-surface px-3 py-2">
+                    {tn("files.reading.what", { path: <span className="break-all font-mono">{reading.path}</span> })}
+                </WaitLine>
+            )}
+
             <div className="flex-1 overflow-y-auto min-h-0 bg-background">
-                {loading && items.length === 0 ? (
+                {reading && items.length === 0 ? (
                     <div className="flex justify-center p-8">
                         <RefreshCw className="animate-spin text-muted-foreground" size={24} />
                     </div>
@@ -849,7 +858,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
             <FileFlowDialog
                 isOpen={flowOpen}
                 onClose={() => setFlowOpen(false)}
-                ctx={{ link, busy: ops.busy ?? (loading ? { kind: "listing" } : null), account: lan ? lan.account : username, deviceName: deviceName || t("files.flow.device"), path: listedPath, shell: shellType, lan }}
+                ctx={{ link, busy: ops.busy ?? (reading ? { kind: "listing" } : null), account: lan ? lan.account : username, deviceName: deviceName || t("files.flow.device"), path: listedPath, shell: shellType, lan }}
             />
             <ConfirmDialog
                 isOpen={!!replace}

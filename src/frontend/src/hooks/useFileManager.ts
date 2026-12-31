@@ -28,7 +28,8 @@ export function useFileManager(serverId: string, username: string, accessToken: 
     /** 上一次列成功的目錄（輸入框可以被改，操作用這個）。/ The last listed folder (the input may be edited). */
     const [listedPath, setListedPath] = useState("~/");
     const [items, setItems] = useState<FileItem[]>([]);
-    const [loading, setLoading] = useState(false);
+    /** 正在讀的資料夾（最後要的那個），與什麼時候開始的。/ The folder being read (the last one asked for), and since when. */
+    const [reading, setReading] = useState<{ path: string; since: number } | null>(null);
     const [shellType, setShellType] = useState<"unix" | "powershell">("unix");
     const [error, setError] = useState<string | null>(null);
 
@@ -39,11 +40,19 @@ export function useFileManager(serverId: string, username: string, accessToken: 
     const tRef = useRef(t);
     useEffect(() => { tRef.current = t; }, [t]);
 
+    /**
+     * 要過幾次、回答到第幾次。只有最後那次的回答算：上一個資料夾列完的那一刻又點了別的，它的回答已經在路上，不能把畫面拉回去。
+     * How many times a folder was asked for, and up to which one it was answered. Only the last one's answer counts: when another folder is
+     * opened just as one is done, that answer is already on its way and must not pull the view back.
+     */
+    const asked = useRef(0);
+    const answered = useRef(0);
     const loadDirectory = useCallback((path: string) => {
         const s = socketRef.current;
         if (!s || !s.isOpen) return;
-        setLoading(true);
-        s.send(JSON.stringify({ action: "list_files", payload: { path: path || currentPath } }));
+        asked.current += 1;
+        setReading({ path: path || currentPath, since: Date.now() });
+        s.send(JSON.stringify({ action: "list_files", id: asked.current, payload: { path: path || currentPath } }));
     }, [currentPath]);
 
     /** 上一次跟著終端機去的目錄（同一個目錄只跟一次，重新連線才會回到你自己的位置）。/ The synced path followed last. */
@@ -63,6 +72,7 @@ export function useFileManager(serverId: string, username: string, accessToken: 
             path: "/ws/filemanager/",
             authFields: () => ({ server_id: serverId, username }),
             heartbeat: true,
+            answerAwaited: () => asked.current !== answered.current,
             // 第一次列目錄有回覆（成功或一般錯誤）才算連上（`readyAfter`）：裝置不回答時（4019）照退避等，說明一直留著；
             // 偵測失敗也離開「連線中」，看得到錯誤、可以重新整理。/ Connected after the first listing reply (`readyAfter`):
             // a device that does not answer (4019) backs off with its explanation kept; a failed detection leaves
@@ -83,10 +93,15 @@ export function useFileManager(serverId: string, username: string, accessToken: 
                 });
             },
             // 一次不正常的斷線（1006）不蓋掉「裝置離線 / 沒回答 / 要 step-up」的說明。/ A stray 1006 keeps that story.
-            onClose: (code) => setLink((prev) => {
-                const next = linkFromClose(code);
-                return next === "retrying" && STICKY_LINKS.includes(prev) ? prev : next;
-            }),
+            onClose: (code) => {
+                // 沒人會回答這一次了；連回來會再要一次。/ Nobody answers this one any more; reconnecting asks again.
+                answered.current = asked.current;
+                setReading(null);
+                setLink((prev) => {
+                    const next = linkFromClose(code);
+                    return next === "retrying" && STICKY_LINKS.includes(prev) ? prev : next;
+                });
+            },
             onOpen: (s) => {
                 s.send(JSON.stringify({ action: "shell_detect" }));
             },
@@ -97,6 +112,8 @@ export function useFileManager(serverId: string, username: string, accessToken: 
                     const d = parsed.data || {};
                     // 先標「連上」（它會清掉錯誤），下面再放這則的錯誤。/ Ready first (it clears the error), then this reply's error.
                     if (readyAfter(action, d)) socketRef.current?.ready();
+                    if (typeof parsed.id === "number" && parsed.id !== asked.current) return;
+                    if (action === "list_files" || action === "error") answered.current = asked.current;
 
                     if (action === "shell_detect" && d.status === "success") {
                         setShellType(d.shell);
@@ -113,12 +130,12 @@ export function useFileManager(serverId: string, username: string, accessToken: 
                         } else {
                             setError(d.error || tRef.current("files.listFailed"));
                         }
-                        setLoading(false);
+                        setReading(null);
                     } else if (action === "error") {
                         // 有代碼就用翻譯（例如 `device_not_answering`），否則後端的原文。/ A code gets its translation, else the backend text.
                         const key = fileErrorKey(d.code);
                         setError(key ? tRef.current(key) : d.message || tRef.current("files.genericError"));
-                        setLoading(false);
+                        setReading(null);
                     }
                 } catch (e) {
                     console.error("Error parsing WS message", e);
@@ -179,7 +196,7 @@ export function useFileManager(serverId: string, username: string, accessToken: 
             currentPath, setCurrentPath,
             listedPath,
             items,
-            loading,
+            reading,
             shellType,
             error,
             setError,
@@ -197,7 +214,7 @@ export function useFileManager(serverId: string, username: string, accessToken: 
             socketRef.current?.close();
             setConnected(false);
             setConnecting(false);
-            setLoading(false);
+            setReading(null);
             setError(null);
             setLink("closed");
         },

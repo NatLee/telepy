@@ -52,6 +52,8 @@ export const files = {
     "files.select": "Select {name}",
     "files.open": "Open",
     "files.preview": "Preview",
+    "files.reading.what": "Reading {path}",
+    "files.reading.hint": "A folder with very many files, or a slow device, takes a while. Telepy waits for it; you can open another folder meanwhile.",
     "files.refresh": "Refresh",
     "files.downloadZip": "Download as zip",
     "files.name": "Name",
