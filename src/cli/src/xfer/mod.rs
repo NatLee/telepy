@@ -27,7 +27,7 @@ pub mod list;
 mod one;
 pub mod paths;
 #[cfg(windows)]
-mod pipes;
+pub mod pipes;
 pub mod report;
 pub mod route;
 pub mod screen;
