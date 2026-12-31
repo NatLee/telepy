@@ -692,6 +692,7 @@ async fn waking_a_host_and_its_notes_and_labels() {
     let events = app.get(&format!("/api/log/ssh/events?tunnel_id={id}"), Some(&alice.token)).await.json;
     let woke = events.as_array().unwrap().iter().filter(|e| e["event"] == "lan_wake").count();
     assert_eq!(woke, 2, "{events}");
+    assert_eq!(common::log::about(app, &["lan_wake"]).await, ["lan_wake bob"]);
 
     // 備註與標籤：EDIT 才能改；標籤小寫、排序、去重，壞的回欄位錯誤。/ Notes and labels: EDIT only; labels normalised.
     let host = format!("/api/reverse/server/{id}/lan/hosts/{hid}");
@@ -914,6 +915,7 @@ async fn web_terminal_to_a_lan_host() {
     t.expect("login:backup@nas").await;
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={id}"), Some(&alice.token)).await;
     assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == "lan_terminal" && e["message"].as_str().unwrap().contains("backup@127.0.0.1")), "{}", r.text);
+    assert_eq!(common::log::about(app, &["lan_terminal"]).await, ["lan_terminal alice"]);
 
     // 不安全的帳號、沒有帳號 → 4003；不是這條隧道的主機 → 4004。/ Unsafe or missing login → 4003; foreign host → 4004.
     // 存進資料庫前就擋過了，這裡模擬舊資料。/ The API rejects these already; simulate a legacy row.

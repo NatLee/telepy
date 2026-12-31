@@ -310,9 +310,13 @@ async fn the_web_terminal_blocks_and_holds_commands() {
     own.expect_notice("blocked").await;
 
     let kinds = events(&lab, &alice.token, dev.tunnel_id).await;
-    for k in ["command_blocked", "command_held", "command_approved", "command_denied", "command_cancelled"] {
+    let of_a_command = ["command_blocked", "command_held", "command_approved", "command_denied", "command_cancelled"];
+    for k in of_a_command {
         assert!(kinds.iter().any(|e| e == k), "missing {k}: {kinds:?}");
     }
+    // 說的是下指令的人，不是決定的人。/ About whoever gave the command, not about who decided.
+    let about = common::log::about(&lab.app, &of_a_command).await;
+    assert_eq!(about, ["command_approved bob", "command_blocked alice", "command_blocked bob", "command_cancelled bob", "command_denied bob", "command_held bob"]);
     // Logs 不寫指令本身（只有核准的人看得到完整指令）。/ The Logs leave the command itself out.
     let r = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}&limit=500", dev.tunnel_id), Some(&bob.token)).await;
     assert!(!r.text.contains("apt update"), "{}", r.text);
@@ -360,6 +364,11 @@ async fn requests_expire_and_end_with_the_terminal() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(status, "cancelled");
+    // 狀態先寫，那一行在通知了大家之後。/ The status is written first, the line only once everybody has been told.
+    common::wait::until_async("both requests in the log, about whoever made them", common::wait::LIMIT, async || {
+        common::log::about(&lab.app, &["command_expired", "command_cancelled"]).await == ["command_cancelled bob", "command_expired bob"]
+    })
+    .await;
     assert!(!m.commands().iter().any(|c| c.contains("stop")), "{:?}", m.commands());
 }
 

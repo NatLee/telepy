@@ -658,6 +658,7 @@ async fn a_change_leaves_one_line_that_says_who_and_with_what() {
     let r = s.lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}&limit=500", s.nas), Some(&s.alice.token)).await;
     let shown: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "share").filter_map(|e| e["message"].as_str()).collect();
     assert_eq!(shown, want, "{}", r.text);
+    assert_eq!(common::log::about(&s.lab.app, &["share"]).await, ["share bob"]);
 }
 
 /// 權限、帳號、期限一次改完：一行紀錄、一個通知。沒寫的不動；有一樣不對，就一樣都不改。
@@ -1019,6 +1020,10 @@ async fn the_log_says_whose_change_reached_the_people_in_a_group() {
     says(&erin, (Method::DELETE, format!("{own}/membership"), Value::Null), &["erin left alice's personal group \"night-shift\"", "erin can no longer use \"nas\" through the group \"night-shift\": they left the group"]).await;
     let share = format!("{}/{}", s.group_shares(), s.share_of(night).await);
     says(&s.alice, (Method::DELETE, share, Value::Null), &["alice stopped sharing \"nas\" with the personal group \"night-shift\""]).await;
+
+    // 群組裡的人各讀得到自己的那一行；群組那一行只給管理通道的人，除非是不管理它的人自己做的（退出的 erin、刪掉站台群組的管理員）。
+    // People in a group each read their own line; the group's is for who manages the tunnel, unless somebody who doesn't did it themselves (erin, who left; the administrator, who deleted the site's group).
+    assert_eq!(common::log::about(&s.lab.app, &["share", "group_share"]).await, ["group_share -", "group_share admin", "group_share erin", "share bob", "share dave", "share erin"]);
 
     // 給管理員看的：群組本身。/ For the admins: the group itself.
     let admins: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'share_group' ORDER BY id").fetch_all(&s.lab.app.state.db.read).await.unwrap();

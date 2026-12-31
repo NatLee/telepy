@@ -353,6 +353,7 @@ async fn remote_browser_ends_when_access_is_lost() {
     }
     let msg = msg.expect("browser_close");
     assert!(msg.contains("the login account is no longer allowed"), "{msg}");
+    assert_eq!(common::log::about(app, &["browser_open", "browser_close"]).await, ["browser_close bob", "browser_open bob"]);
     assert!(log.0.lock().unwrap().iter().any(|l| l == "delete kasm-1"), "the kasm session is stopped: {:?}", log.0.lock().unwrap());
 }
 

@@ -5,6 +5,8 @@ use std::future::Future;
 use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
+use crate::gateway::kinds;
+use crate::gateway::readers::Reader;
 use crate::util::now_db;
 
 #[derive(Debug, Clone, FromRow)]
@@ -576,14 +578,11 @@ async fn insert_username(writer: impl sqlx::SqliteExecutor<'_>, user_id: i64, tu
     Ok(r.last_insert_rowid())
 }
 
-/// 某隧道最近的 gateway 事件 (at, event, message)，新到舊，給 MCP 工具用。說到別人金鑰的不在裡面，不管是誰在問：token 讀不到面板上的
-/// 清單，也就不從這裡讀到。
-/// Latest gateway events of a tunnel, newest first, for the MCP tools. Without what is said about other people's keys, whoever asks: a
-/// token can't read the list on the panel, so it doesn't read about it here either.
-pub async fn recent_gateway_events(db: &Db, tunnel_id: i64, limit: i64) -> sqlx::Result<Vec<(String, String, String)>> {
-    let not_these = crate::gateway::kinds::managers_only();
-    sqlx::query_as(&format!("SELECT at, event, message FROM telepy_gateway_event WHERE tunnel_id = ? AND event NOT IN ({not_these}) ORDER BY id DESC LIMIT ?"))
-        .bind(tunnel_id)
+/// 這個人讀得到的最近幾筆 gateway 事件 (at, event, message)，新到舊，給 MCP 工具用；`kinds::NOT_FOR_A_TOKEN` 不在裡面，不管是誰在問。
+/// The latest gateway events this person may read, newest first, for the MCP tools; without `kinds::NOT_FOR_A_TOKEN`, whoever asks.
+pub async fn recent_gateway_events(db: &Db, reader: &Reader, limit: i64) -> sqlx::Result<Vec<(String, String, String)>> {
+    let (may_read, not_these) = (reader.may_read(), kinds::sql(kinds::NOT_FOR_A_TOKEN));
+    sqlx::query_as(&format!("SELECT e.at, e.event, e.message FROM telepy_gateway_event e WHERE {may_read} AND e.event NOT IN ({not_these}) ORDER BY e.id DESC LIMIT ?"))
         .bind(limit)
         .fetch_all(&db.read)
         .await

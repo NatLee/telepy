@@ -15,7 +15,7 @@ use common::wait::{self, LIMIT};
 use common::{lines_of, share, TestApp};
 use telepy_server::db;
 use telepy_server::device_keys::authorized_keys::parse_public_key;
-use telepy_server::gateway::kinds::MANAGERS_ONLY;
+use telepy_server::gateway::kinds::NOT_FOR_A_TOKEN;
 use telepy_server::permissions::Permission;
 use telepy_server::state::AppState;
 
@@ -384,7 +384,7 @@ async fn only_those_who_manage_the_device_read_what_was_changed_about_it() {
     for (who, level) in [("kim", Permission::View), ("lee", Permission::Admin)] {
         share(&app.state, nas, bob, rig.user_id(who).await, level, &[]).await;
     }
-    app.state.gateway.event("disconnect", None, None, Some(nas), "nas went away".into()).await;
+    app.state.gateway.event("forward_released", None, None, Some(nas), "nas went away".into()).await;
     rig.made(&format!("/api/reverse/server/{nas}/device-keys"), json!({"user_key_ids": [laptop.id]})).await;
     // kim 自己的通道，自己的金鑰。/ kim's own tunnel, with kim's own key.
     let public = common::device_key("kims");
@@ -402,7 +402,7 @@ async fn only_those_who_manage_the_device_read_what_was_changed_about_it() {
     let last = format!("tunnel_id={nas}&limit=1");
     for (who, token, reads) in [("bob", &rig.bob, true), ("lee", &lee, true), ("nat", &rig.nat, true), ("kim", &kim, false)] {
         let newest = events(token, &last).await;
-        assert_eq!(newest, [if reads { told("nas") } else { ("nas".to_string(), "disconnect".to_string()) }], "{who}");
+        assert_eq!(newest, [if reads { told("nas") } else { ("nas".to_string(), "forward_released".to_string()) }], "{who}");
         let text = app.get(if who == "nat" { "/api/log/ssh?scope=all" } else { "/api/log/ssh" }, Some(token)).await.json;
         assert_eq!(text.as_str().unwrap().contains("changed the key list of nas"), reads, "{who}");
     }
@@ -411,10 +411,10 @@ async fn only_those_who_manage_the_device_read_what_was_changed_about_it() {
     assert!(all.contains(&told("den")) && !all.contains(&told("nas")), "{all:?}");
     // 不只金鑰：這樣的每一種都是，kim 讀到的還是它們前面那一行。/ Not only the keys: each kind of this sort; what kim reads is still the line before them.
     let for_managers = ["device_keys", "tunnel_created", "tunnel_changed", "tunnel_deleted", "login_account", "lan_host"];
-    assert_eq!(MANAGERS_ONLY, for_managers);
+    assert_eq!(NOT_FOR_A_TOKEN, for_managers);
     for kind in for_managers {
         app.state.gateway.event(kind, None, None, Some(nas), "for its managers".into()).await;
-        for (token, newest) in [(&lee, kind), (&kim, "disconnect")] {
+        for (token, newest) in [(&lee, kind), (&kim, "forward_released")] {
             assert_eq!(events(token, &last).await, [("nas".to_string(), newest.to_string())], "{kind}");
         }
     }

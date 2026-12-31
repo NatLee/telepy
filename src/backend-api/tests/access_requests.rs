@@ -144,6 +144,8 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     assert_eq!(db::access_requests::get(db, rid).await.unwrap().unwrap().status, "cancelled");
     let r = lab.app.get(&list, Some(&alice.token)).await;
     assert!(r.json["requests"].as_array().unwrap().iter().all(|q| q["status"] != "pending"), "{}", r.text);
+    // 問的、給的、拒絕的、收回的：說的都是申請的人，不是決定的人。/ Asked, granted, declined, taken back: all of it about whoever asked, not about who decided.
+    assert_eq!(common::log::about(&lab.app, &["access_request", "share"]).await, ["access_request bob", "share bob", "share carol"]);
 }
 
 /// 要告訴誰、說什麼，讀好了才寫下去：讀不到就還沒拒絕，再按一次就好；不會拒絕了卻沒有人知道，也沒有記。

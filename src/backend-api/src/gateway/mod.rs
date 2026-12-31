@@ -24,6 +24,7 @@ pub mod logfile;
 pub mod peers;
 pub mod preauth;
 pub mod proxy_protocol;
+pub mod readers;
 mod records;
 
 use crate::util::Locked;
@@ -489,6 +490,11 @@ impl Gateway {
     /// 稽核日誌的一筆（[`event_log::EventLog::event`]）。/ One event of the audit log ([`event_log::EventLog::event`]).
     pub async fn event(&self, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) {
         self.event_log.event(kind, peer, port, tunnel_id, message).await;
+    }
+
+    /// 稽核日誌的一筆，說的是一個人（[`event_log::EventLog::event_about`]）。/ One event of the audit log, about a person ([`event_log::EventLog::event_about`]).
+    pub async fn event_about(&self, about: Option<i64>, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) {
+        self.event_log.event_about(about, kind, peer, port, tunnel_id, message).await;
     }
 
     /// 稽核日誌（沒有 gateway 在手上的，拿這個寫）。/ The audit log, for what has no gateway in hand.
@@ -1017,9 +1023,10 @@ impl Gateway {
                 continue;
             }
             let who = db::users::by_id(&self.db, uid).await.ok().flatten().map_or_else(|| format!("user {uid}"), |u| u.username);
-            self.event("session_ended", Some(peer), None, None, format!("Gateway connection of {who} from {} port {} closed: {}", peer.ip(), peer.port(), no.why())).await;
+            self.event_about(Some(uid), "session_ended", Some(peer), None, None, format!("Gateway connection of {who} from {} port {} closed: {}", peer.ip(), peer.port(), no.why())).await;
+            // 為什麼放掉的，是這個人的金鑰或帳號的事，不是裝置自己的：所以說的是他。/ Why it is let go is about this person's key or account and not the device's own doing, so the line is about them.
             for (p, tunnel) in released {
-                self.event("forward_released", Some(peer), Some(p), Some(tunnel), format!("Remote forward on port {p} released ({} port {}: {})", peer.ip(), peer.port(), no.why())).await;
+                self.event_about(Some(uid), "forward_released", Some(peer), Some(p), Some(tunnel), format!("Remote forward on port {p} released ({} port {}: {})", peer.ip(), peer.port(), no.why())).await;
             }
             for p in passed_on {
                 self.event("handover", Some(peer), Some(p), None, format!("Remote forward on port {p} moved to the next connection in line ({} port {}: {})", peer.ip(), peer.port(), no.why())).await;
@@ -1608,7 +1615,7 @@ impl Handler for GatewayHandler {
         let Some((tunnel, user_id, fwd)) = reached else {
             // 記在那條隧道上（有的話）：擁有者在 Logs 看得到誰敲過門。/ On the tunnel when there is one, so its owner sees it in Logs.
             let port = tunnel.as_ref().map(|t| t.reverse_port).or(loopback.then_some(i64::from(port_to_connect)));
-            self.gw.event("refused_direct", Some(self.peer), port.and_then(|p| u16::try_from(p).ok()), tunnel.map(|t| t.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
+            self.gw.event_about(person, "refused_direct", Some(self.peer), port.and_then(|p| u16::try_from(p).ok()), tunnel.map(|t| t.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         };
@@ -1616,7 +1623,7 @@ impl Handler for GatewayHandler {
         // Sensitive tunnel: only after a web confirmation within the window; otherwise refuse and ask in the web.
         if self.gw.step_up_blocks(user_id, tunnel) {
             let msg = format!("Refused direct-tcpip to tunnel {} for user {user_id}: confirm it's you in Telepy first (step-up) from {} port {}", tunnel.host_friendly_name, self.peer.ip(), self.peer.port());
-            self.gw.event("step_up_required", Some(self.peer), Some(fwd.port), Some(tunnel.id), msg).await;
+            self.gw.event_about(Some(user_id), "step_up_required", Some(self.peer), Some(fwd.port), Some(tunnel.id), msg).await;
             self.gw.hub.notify_user(
                 user_id,
                 &serde_json::json!({ "action": "STEP-UP-REQUIRED", "tunnel_id": tunnel.id, "tunnel_name": tunnel.host_friendly_name,
@@ -1633,14 +1640,14 @@ impl Handler for GatewayHandler {
         // and before it is listed would be ended by nobody (the recheck a deletion starts cannot see it). Not listed
         // (the person could not be read) = not let in: nothing can end a session that is on no list.
         let Some(mut presence) = self.gw.ssh_presence(user_id, tunnel.id, self.peer, self.transport, self.offered.as_deref()).await else {
-            self.gw.event("refused_direct", Some(self.peer), Some(fwd.port), Some(tunnel.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
+            self.gw.event_about(Some(user_id), "refused_direct", Some(self.peer), Some(fwd.port), Some(tunnel.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         };
         if let Some(no) = self.not_person().await {
             drop(presence);
             let msg = format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}: {}", self.peer.ip(), self.peer.port(), no.why());
-            self.gw.event("refused_direct", Some(self.peer), Some(fwd.port), Some(tunnel.id), msg).await;
+            self.gw.event_about(Some(user_id), "refused_direct", Some(self.peer), Some(fwd.port), Some(tunnel.id), msg).await;
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
@@ -1666,7 +1673,7 @@ impl Handler for GatewayHandler {
                     if presence.why().is_some() {
                         if let Some(e) = gw.presence.get(presence.id()) {
                             let msg = format!("Laptop SSH by {} from {} {}", e.username, peer.ip(), presence.ended_note(&by));
-                            gw.event("session_ended", Some(peer), Some(fwd_port), Some(e.tunnel_id), msg).await;
+                            gw.event_about(Some(e.user_id), "session_ended", Some(peer), Some(fwd_port), Some(e.tunnel_id), msg).await;
                         }
                     }
                     Ok(())

@@ -208,7 +208,7 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     let r = db::access_requests::create(change.conn(), t.id, me.id, &ids, permission.map(Permission::as_str), duration, &reason).await?;
     let asked = words::asked(&ids.iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), 0, permission);
     let how_long = human_duration(duration);
-    change.tell("access_request", Some(t.id), &format!("access request #{}: {} asks for {asked} on {} for {how_long}", r.id, me.username, t.host_friendly_name)).await?;
+    change.tell_about(Some(me.id), "access_request", Some(t.id), &format!("access request #{}: {} asks for {asked} on {} for {how_long}", r.id, me.username, t.host_friendly_name)).await?;
     change.commit().await?;
     let details = format!("{} asks for {asked} on \"{}\" for {how_long}", me.username, t.host_friendly_name);
     state.hub.notify_users(
@@ -327,7 +327,7 @@ pub(crate) async fn decline(state: &AppState, me: &User, actor: &Actor, r: &Acce
     if !db::access_requests::decide(change.conn(), r.id, "denied", Some(me.id), None).await? {
         return Ok(false);
     }
-    change.tell("access_request", Some(t.id), &format!("access request #{}: {actor} declined {requester}'s request for {asked}", r.id)).await?;
+    change.tell_about(Some(r.requester_id), "access_request", Some(t.id), &format!("access request #{}: {actor} declined {requester}'s request for {asked}", r.id)).await?;
     change.commit().await?;
     state.hub.notify_user(
         r.requester_id,
@@ -370,7 +370,7 @@ async fn cancel(State(state): State<AppState>, Doer(me, by): Doer, Path(rid): Pa
     if !db::access_requests::decide(change.conn(), r.id, "cancelled", Some(me.id), None).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", format!("This request was already {}.", r.status)));
     }
-    change.tell("access_request", Some(t.id), &format!("access request #{}: {by} took back the request for {asked}", r.id)).await?;
+    change.tell_about(Some(me.id), "access_request", Some(t.id), &format!("access request #{}: {by} took back the request for {asked}", r.id)).await?;
     change.commit().await?;
     state.hub.notify_users(deciders, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
     Ok(StatusCode::NO_CONTENT)

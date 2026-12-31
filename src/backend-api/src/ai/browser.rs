@@ -177,7 +177,7 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenBrowserRequest) -
     let rb_session_id = started.get("session_id").and_then(Value::as_str).unwrap_or_default().to_string();
     let now = Instant::now();
     let what = format!("Remote browser by {} as {}@{}", Actor::delegated(p), bare_or_quoted(&username), tunnel.host_friendly_name);
-    let console = ConsoleSession::open(state, ConsoleKind::Browser, tunnel.id, what).await;
+    let console = ConsoleSession::open(state, ConsoleKind::Browser, tunnel.id, p.user.id, what).await;
     crate::session_audit::webhook_started(state, tunnel.id, p.user.id, &p.user.username, "browser", Some(&username)).await;
     let browser = Arc::new(AiBrowser {
         id: format!("aib_{}", crate::util::uuid_hex()),

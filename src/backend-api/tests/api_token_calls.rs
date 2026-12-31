@@ -231,6 +231,9 @@ async fn the_line_says_what_the_call_was_made_with() {
         let line: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'token_call' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
         assert_eq!(line, format!("{who}: POST {path} → {}", r.status.as_u16()));
     }
+    // 自己的 token 做的，自己讀得到；通道的 token 是通道的身分，不是誰。/ What one's own token did, one may read; a tunnel's token is an identity of the tunnel and nobody in person.
+    let about = common::log::about(&app, &["token_call"]).await;
+    assert!(about.len() == 3 && about.contains(&"token_call bob".to_string()) && !about.contains(&"token_call -".to_string()), "{about:?}");
 }
 
 #[tokio::test]

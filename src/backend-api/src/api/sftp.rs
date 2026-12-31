@@ -400,7 +400,7 @@ async fn upload(
     let sftp = connect(&state, &target).await?;
     let home = sftp::home(&sftp).await;
     let dest = sftp::resolve_path(&destination, &home);
-    let op = Op { t, username: username.clone(), sftp, home, target };
+    let op = Op { t, user_id: user.id, username: username.clone(), sftp, home, target };
     // multipart 的 Field 借用 Multipart，所以在迴圈內直接串流寫入。/ Stream the field inside the loop.
     // 先寫到旁邊的暫存檔、完成才改名：上傳失敗不會弄壞原本的檔案。/ Write next to it, rename when complete.
     while let Ok(Some(mut field)) = multipart.next_field().await {
@@ -833,6 +833,8 @@ fn sftp_error(e: &SftpError, what: &str) -> ApiError {
 /// What one operation needs. `username` = the URL's account segment (the upload ledger's key; `~<id>` for a LAN host).
 struct Op {
     t: Tunnel,
+    /// 誰在做。/ Who does it.
+    user_id: i64,
     username: String,
     sftp: Shared,
     home: String,
@@ -844,7 +846,7 @@ impl Op {
         let (t, target) = access(state, user, id, username, headers).await?;
         let sftp = target.sftp(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| coded(StatusCode::BAD_GATEWAY, "device", format!("{e:#}"))))?;
         let home = sftp::home(&sftp).await;
-        Ok(Self { t, username: username.to_string(), sftp, home, target })
+        Ok(Self { t, user_id: user.id, username: username.to_string(), sftp, home, target })
     }
 
     /// 前端送來的路徑 → SFTP 路徑；空的回 400。/ Resolve a client path; empty = 400.
@@ -873,7 +875,7 @@ impl Op {
     }
 
     async fn event(&self, state: &AppState, kind: &str, message: String) {
-        state.gateway.event(kind, None, u16::try_from(self.t.reverse_port).ok(), Some(self.t.id), message).await;
+        state.gateway.event_about(Some(self.user_id), kind, None, u16::try_from(self.t.reverse_port).ok(), Some(self.t.id), message).await;
     }
 }
 

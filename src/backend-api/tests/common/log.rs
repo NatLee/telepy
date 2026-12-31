@@ -36,6 +36,15 @@ pub async fn steps(app: &TestApp, token: &str, kind: &str, steps: &[(Method, &st
     }
 }
 
+/// 這幾種的紀錄說的是誰（`about_user_id`）：「種類 帳號」，一樣的算一個，照字母排；誰也沒說到的是 `-`。那個人讀得到，通道不歸他管也一樣（`tests/log_reads.rs`）。
+/// Whom the lines of these kinds are about (`about_user_id`), as "kind account", each once and in alphabetical order; `-` for nobody. That person reads them, on a tunnel
+/// they don't manage too (`tests/log_reads.rs`).
+pub async fn about(app: &TestApp, kinds: &[&str]) -> Vec<String> {
+    let sql = "SELECT DISTINCT e.event || ' ' || COALESCE(u.username, '-') FROM telepy_gateway_event e LEFT JOIN auth_user u ON u.id = e.about_user_id \
+               WHERE e.event IN (SELECT value FROM json_each(?)) ORDER BY 1";
+    sqlx::query_scalar(sql).bind(json!(kinds).to_string()).fetch_all(&app.state.db.read).await.unwrap()
+}
+
 /// 整個資料庫現在的樣子，一張表一段。「什麼都沒變」就是這個沒變。登入上次用的時間不算：每個請求都可能更新它。
 /// The whole database as it is now, table by table: nothing changed means this didn't. When a sign-in was last used doesn't count: any request may update that.
 pub async fn everything(app: &TestApp) -> BTreeMap<String, Vec<String>> {

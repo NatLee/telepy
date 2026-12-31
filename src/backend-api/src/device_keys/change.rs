@@ -66,7 +66,7 @@ impl KeyChange {
         for (id, what) in &lists {
             let Some(tunnel) = tunnels.get(id) else { continue };
             for what in what {
-                change.tell(KIND, Some(*id), &line(by, tunnel, what)).await?;
+                change.tell_about(by.id(), KIND, Some(*id), &line(by, tunnel, what)).await?;
             }
         }
         change.commit().await

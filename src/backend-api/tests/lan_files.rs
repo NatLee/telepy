@@ -303,6 +303,8 @@ async fn a_lan_hosts_files_are_managed_through_the_device() {
     assert_eq!((live["kind"].as_str(), live["client"].as_str()), (Some("files"), Some("backup@127.0.0.1")), "{live}");
     let told = said_of(app, &alice.token, "session_ended", Method::DELETE, &format!("/api/sessions/{}", live["id"]), json!({})).await;
     assert_eq!(told, ["alice ended bob's files session on box"]);
+    let about = common::log::about(app, &["lan_files", "lan_files_close", "session_ended"]).await;
+    assert_eq!(about, ["lan_files alice", "lan_files bob", "lan_files_close alice", "session_ended bob"]);
     let cut = wait::some("bob's to be cut", LIMIT, async || match bobs.next().await {
         Some(Ok(Message::Close(frame))) => Some(frame.map(|f| u16::from(f.code))),
         Some(Ok(_)) => None,

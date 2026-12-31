@@ -398,7 +398,7 @@ impl Shell {
 
     async fn audit_change(&self, state: &AppState, change: &Change) {
         if let Some((kind, msg)) = watching::change_event(change, &self.requester.username, &self.id) {
-            state.gateway.event(kind, None, self.port, Some(self.requester.tunnel_id), msg).await;
+            state.gateway.event_about(Some(self.requester.user_id), kind, None, self.port, Some(self.requester.tunnel_id), msg).await;
         }
     }
 
@@ -1069,7 +1069,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                 Some(h) => format!("{what} ({})", h.audit_note()),
                 None => what,
             };
-            ConsoleSession::open(state, ConsoleKind::LanTerminal, tunnel_id, what).await
+            ConsoleSession::open(state, ConsoleKind::LanTerminal, tunnel_id, user.id, what).await
         }
         None => {
             let name = tunnel_row.as_ref().map(|t| t.host_friendly_name.clone()).unwrap_or_else(|| format!("#{tunnel_id}"));
@@ -1077,7 +1077,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
             if let Some(h) = &history {
                 what = format!("{what} ({})", h.audit_note());
             }
-            ConsoleSession::open(state, ConsoleKind::Terminal, tunnel_id, what).await
+            ConsoleSession::open(state, ConsoleKind::Terminal, tunnel_id, user.id, what).await
         }
     };
     let session_kind = if lan_label.is_some() { "lan_terminal" } else { "terminal" };

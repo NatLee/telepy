@@ -133,6 +133,9 @@ async fn watch_ask_to_type_and_take_back() {
     assert_eq!(w.wait_closed_reason().await, Some((4015, "ended".to_string())));
     let end = wait_event(&lab, &alice.token, dev.tunnel_id, "terminal_watch_end").await;
     assert!(end["message"].as_str().unwrap().contains("alice stopped watching bob's web terminal"), "{end}");
+    // 說的都是 bob：看的是他的終端機。/ All of it about bob: it is his terminal that is watched.
+    let kinds = ["terminal_watch", "terminal_control_granted", "terminal_control_revoked", "terminal_watch_end"];
+    assert_eq!(common::log::about(&lab.app, &kinds).await, ["terminal_control_granted bob", "terminal_control_revoked bob", "terminal_watch bob", "terminal_watch_end bob"]);
     for _ in 0..100 {
         if lab.app.state.presence.for_tunnel(dev.tunnel_id).is_empty() {
             break;

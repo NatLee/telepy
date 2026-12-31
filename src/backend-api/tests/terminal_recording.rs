@@ -91,6 +91,7 @@ async fn terminal_sessions_can_be_recorded() {
     assert_eq!(lab.app.delete(&format!("/api/recordings/{id}"), Some(&bob.token)).await.status, StatusCode::FORBIDDEN);
     let deleted = common::log::said_of(&lab.app, &alice.token, "recording_deleted", Method::DELETE, &format!("/api/recordings/{id}"), json!({})).await;
     assert!(deleted.len() == 1 && deleted[0].starts_with("alice deleted the recording of bob's terminal on box ("), "{deleted:?}");
+    assert_eq!(common::log::about(&lab.app, &["recording_deleted"]).await, ["recording_deleted bob"], "whose terminal it was");
     assert!(recordings(&lab, &alice).await.is_empty());
     let dir = recording::root(&lab.app.state).join(dev.tunnel_id.to_string());
     assert_eq!(std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0), 0, "the file is gone too");

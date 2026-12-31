@@ -36,7 +36,8 @@ async fn item(lab: &Lab, token: &str, tunnel_id: i64) -> Value {
 }
 
 async fn events(lab: &Lab, tunnel_id: i64) -> Vec<String> {
-    db::tunnels::recent_gateway_events(&lab.app.state.db, tunnel_id, 50).await.unwrap().into_iter().map(|(_, e, _)| e).collect()
+    let sql = "SELECT event FROM telepy_gateway_event WHERE tunnel_id = ? ORDER BY id DESC LIMIT 50";
+    sqlx::query_scalar(sql).bind(tunnel_id).fetch_all(&lab.app.state.db.read).await.unwrap()
 }
 
 #[tokio::test]

@@ -227,6 +227,7 @@ async fn a_token_proxies_through_a_device_only_while_everything_allows_it() {
     assert_eq!(say(&mut ws, "spare").await, "SPARE");
     let who = "alice via telepy CLI (mbp, sign-in 1): proxy through the device as ubuntu";
     assert_eq!(events(app, spare.tunnel_id, "proxy_open").await, [format!("{who} opened")]);
+    assert_eq!(common::log::about(app, &["proxy_open", "proxy_close"]).await, ["proxy_close alice", "proxy_open alice"]);
     let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"proxy_enabled": false})).await;
     assert_eq!(r.json["values"]["proxy_enabled"], false, "{}", r.text);
     assert_eq!(telepy_server::proxy::reap_once(&app.state).await, 1);

@@ -458,7 +458,7 @@ async fn apply_update(state: &AppState, Doer(user, by): &Doer, headers: &HeaderM
                 async |conn: &mut SqliteConnection, was: &Seen, is: &Seen| {
                     let mut lines = state.gateway.event_log().lines();
                     for (kind, line) in tunnel_log::changed(&by, was, is) {
-                        lines.tell(&mut *conn, kind, Some(id), &line).await?;
+                        lines.tell_about(&mut *conn, by.id(), kind, Some(id), &line).await?;
                     }
                     Ok(lines)
                 },

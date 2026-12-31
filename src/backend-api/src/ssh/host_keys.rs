@@ -216,9 +216,9 @@ pub async fn confirm(state: &AppState, tunnel_id: i64, reverse_port: u16, key: &
     Ok(Decision::Trust)
 }
 
-/// 主人還有幾條通道通到這台。只說幾條：這一行跟這條通道分享到的人都看得到，那些人不一定看得到其他幾條（管得到的人在頁面上看得到是哪幾條）。
-/// How many more of its owner's tunnels lead to this machine. The number only: whoever this one is shared with reads the line, and may not see
-/// the others (who manages it finds them named on the page).
+/// 主人還有幾條通道通到這台。只說幾條：這條通道的 ADMIN 也讀得到這一行，他不一定看得到其他幾條（看得到的人在頁面上看得到是哪幾條）。
+/// How many more of its owner's tunnels lead to this machine. The number only: an ADMIN of this one reads the line too, and may not see the
+/// others (who sees them finds them named on the page).
 pub fn same_machine_note(same: &[Claimant]) -> String {
     if same.is_empty() {
         return String::new();

@@ -432,7 +432,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
     entry.lan_host = target.lan().map(|_| target.label());
     let lan_note = entry.lan_host.as_ref().map(|host| format!("on the LAN host {host}"));
     let mut presence = state.presence.join(entry);
-    let audit = crate::session_audit::ConsoleSession::open_for_with(&state, crate::session_audit::ConsoleKind::Files, tunnel.id, &user.username, Some(&account), lan_note.as_deref()).await;
+    let audit = crate::session_audit::ConsoleSession::open_for_with(&state, crate::session_audit::ConsoleKind::Files, tunnel.id, (user.id, &user.username), Some(&account), lan_note.as_deref()).await;
     crate::session_audit::webhook_started(&state, tunnel.id, user.id, &user.username, "files", Some(&account)).await;
     let mut heartbeat = Heartbeat::new(&state.config);
     // 被結束時寫進 `files_close` 的那句（誰、為什麼）。/ Who ended it and why, for `files_close`.

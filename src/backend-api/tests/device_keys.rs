@@ -792,6 +792,7 @@ async fn a_disabled_owners_removal_is_logged_when_tidying_the_record_fails() {
         events.as_array().unwrap().iter().filter(|e| e["event"] == "device_key_owner_disabled").count()
     };
     assert_eq!(logged().await, 1, "the removal is logged although the record could not be deleted");
+    assert_eq!(common::log::about(&lab.app, &["device_key_owner_disabled"]).await, ["device_key_owner_disabled bob"], "theirs to read once the account is back");
 
     // 資料庫恢復：紀錄收掉，不再記一次。/ The database recovers: the record goes, nothing is logged twice.
     sqlx::query("DROP TRIGGER test_keep_installed").execute(&lab.app.state.db.write).await.unwrap();

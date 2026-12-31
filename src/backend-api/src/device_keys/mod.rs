@@ -925,7 +925,8 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
         let list = accounts.iter().map(|a| crate::util::bare_or_quoted(a)).collect::<Vec<_>>().join(", ");
         state
             .gateway
-            .event(
+            .event_about(
+                Some(uid),
                 "device_key_owner_disabled",
                 None,
                 u16::try_from(tunnel.reverse_port).ok(),

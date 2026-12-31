@@ -119,7 +119,7 @@ async fn destroy(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Pa
     }
     let name = managed.get(&rec.tunnel_id).map_or("", |t| t.host_friendly_name.as_str());
     let line = format!("{by} deleted the recording of {}'s terminal on {name} ({})", bare_or_quoted(&rec.username), utc_minutes(&rec.started_at));
-    change.tell("recording_deleted", Some(rec.tunnel_id), &line).await?;
+    change.tell_about(Some(rec.user_id), "recording_deleted", Some(rec.tunnel_id), &line).await?;
     change.commit().await?;
     recording::unlink(&state, &rec).await;
     Ok(StatusCode::NO_CONTENT)
