@@ -2,22 +2,28 @@
 //! Nginx Proxy Manager 約 90 s、Cloudflare 100 s）會先放棄這個請求回 504。axum 在連線斷掉時直接丟掉 handler 的 future，
 //! 做到一半的刪除或交接就停在半路。這裡把工作交給 `tokio::spawn`：請求斷了工作照樣做完。
 //! 瀏覽器在 `X-Telepy-Request` 帶一個自己產生的代號時，做完會送 `REQUEST-FINISHED {request, what, tunnel_id, status,
-//! body}` 給發出請求的人（body 就是原本的回應），前端 `lib/longRequest.ts` 在請求被切斷時等它。命令列沒有通知可收：它可以讓
-//! 每一步與結果直接在回應裡送來（[`run_with_steps`]）。
+//! body}` 給發出請求的人（body 就是原本的回應），前端 `lib/longRequest.ts` 在請求被切斷時等它。做的途中也可以一直說做到哪：網頁聽
+//! `REQUEST-PROGRESS`（[`run_telling`]），請求被切斷了也還聽得到；命令列沒有通知可收，每一步與結果直接在回應裡送來
+//! （[`run_with_steps`]）。這裡的每個回應都帶著請求的代號（[`signed`]）：代理自己回的 502 / 504 沒有，頁面憑它分得出來。
 //!
 //! Long requests run to the end in their own task: deleting a tunnel and surveying / renaming / switching a device's
 //! service take a minute or two, and a proxy in front gives up first with a 504 (Nginx 60 s by default, Nginx Proxy
 //! Manager ~90 s, Cloudflare 100 s). axum drops the handler's future when the connection goes, which stopped a delete or
 //! a handover halfway. The work is spawned instead, so a cut request still finishes. When the browser sent its own id in
 //! `X-Telepy-Request`, the person gets `REQUEST-FINISHED {request, what, tunnel_id, status, body}` (body = the response
-//! it would have had); the frontend's `lib/longRequest.ts` waits for it when its request was cut. A command line has no
-//! such notifications: it can have the steps and the result in the answer itself ([`run_with_steps`]).
+//! it would have had); the frontend's `lib/longRequest.ts` waits for it when its request was cut. The work can also say how
+//! far it is all along: a page hears `REQUEST-PROGRESS` ([`run_telling`]), and goes on hearing it once its request was cut. A
+//! command line has no such notifications: it can have the steps and the result in the answer itself ([`run_with_steps`]).
+//! Every answer from here carries the request's id ([`signed`]): a proxy's own 502 / 504 does not, which is how a page tells them apart.
 
 use std::convert::Infallible;
 use std::future::Future;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -27,7 +33,9 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::error::{ApiError, ApiResult};
+use crate::hub::Hub;
 use crate::state::AppState;
+use crate::util::Locked;
 
 /// 瀏覽器給這個請求的代號。/ The header with the browser's id for this request.
 pub const REQUEST_HEADER: &str = "x-telepy-request";
@@ -37,6 +45,17 @@ pub fn request_id(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(REQUEST_HEADER)?.to_str().ok()?.trim();
     let ok = !raw.is_empty() && raw.len() <= 64 && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     ok.then(|| raw.to_string())
+}
+
+/// 請求帶了代號，回應就帶著同一個：看到它就知道是 Telepy 回的，不是前面的代理。
+/// A request with an id gets it back on its answer: whoever sees it knows that Telepy answered, not a proxy in front.
+pub async fn signed(req: Request, next: Next) -> Response {
+    let id = request_id(req.headers()).and_then(|id| HeaderValue::from_str(&id).ok());
+    let mut answer = next.run(req).await;
+    if let Some(id) = id {
+        answer.headers_mut().insert(REQUEST_HEADER, id);
+    }
+    answer
 }
 
 /// 回應本來的狀態碼與 body。/ The status and body the response would have had.
@@ -86,18 +105,91 @@ fn ended(what: &str, task: Result<ApiResult<Json<Value>>, JoinError>) -> ApiResu
     })
 }
 
-/// 工作邊做邊說做到哪（[`run_with_steps`]）；沒有人要聽就什麼都不送。/ Lets the work say how far it is while it runs
-/// ([`run_with_steps`]); with nobody listening nothing is sent.
+/// 數字最密多久說一次（[`Told::count`]）。/ How often numbers are said at most ([`Told::count`]).
+const COUNT_EVERY: Duration = Duration::from_millis(250);
+
+/// 工作邊做邊說做到哪（[`run_telling`]、[`run_with_steps`]）；沒有人要聽就什麼都不送。說的是「現在在做什麼」：下一句蓋掉這一句，
+/// 漏了一句也沒關係。/ Lets the work say how far it is while it runs ([`run_telling`], [`run_with_steps`]); with nobody listening
+/// nothing is sent. What it says is what is being done now: the next takes the place of the last, and one that gets lost does no harm.
 #[derive(Default)]
-pub struct Told(Option<mpsc::UnboundedSender<Value>>);
+pub struct Told {
+    to: Option<Listener>,
+    /// 不說的欄位（[`Told::without`]）。/ Fields that are not said ([`Told::without`]).
+    kept_back: &'static [&'static str],
+    /// 上一次說的。/ What was said last.
+    said: Mutex<Value>,
+    /// 上次說數字是什麼時候。/ When numbers were last said.
+    counted: Mutex<Option<Instant>>,
+}
+
+enum Listener {
+    /// 這個請求自己的回應。/ The request's own answer.
+    Answer(mpsc::UnboundedSender<Value>),
+    /// 發出請求的人的網頁，憑它給這個請求的代號認。/ The pages of whoever asked; the page that did knows it by the id it gave.
+    Page { hub: Arc<Hub>, user: i64, request: String },
+}
 
 impl Told {
+    fn to(listener: Listener) -> Self {
+        Self { to: Some(listener), ..Self::default() }
+    }
+
+    /// 聽的人不該知道的欄位：之後的每一步都不說。/ Fields that are not for whoever listens: no step says them from here on.
+    pub fn without(self, fields: &'static [&'static str]) -> Self {
+        Self { kept_back: fields, ..self }
+    }
+
+    /// 現在在做什麼。跟上一句一樣就不再說：拿掉名字和數目之後（[`Self::without`]），說了幾次本身就是數目。
+    /// What is being done now. Not said again when it is what was said last: with the names and numbers kept back
+    /// ([`Self::without`]), how often it is said would be the number.
     pub fn say(&self, step: &Value) {
-        if let Some(to) = &self.0 {
+        let Some(to) = &self.to else { return };
+        let mut step = step.clone();
+        if let Some(fields) = step.as_object_mut() {
+            fields.retain(|field, _| !self.kept_back.contains(&field.as_str()));
+        }
+        if std::mem::replace(&mut *self.said.locked(), step.clone()) == step {
+            return;
+        }
+        match to {
             // 請求走了：沒有人聽，工作照做。/ The request went away: nobody listens, the work goes on.
-            let _ = to.send(step.clone());
+            Listener::Answer(to) => drop(to.send(step)),
+            Listener::Page { hub, user, request } => hub.notify_user(*user, &json!({ "action": "REQUEST-PROGRESS", "request": request, "told": step })),
         }
     }
+
+    /// [`Self::say`]，給一直在變的數字：剛說過就不說，免得一個大資料夾送出幾萬則。
+    /// [`Self::say`] for numbers that keep changing: not again right after the last, or a large folder would send tens of thousands.
+    pub fn count(&self, step: &Value) {
+        if self.to.is_none() {
+            return;
+        }
+        let mut counted = self.counted.locked();
+        if counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
+            *counted = Some(Instant::now());
+            drop(counted);
+            self.say(step);
+        }
+    }
+}
+
+/// 開工的那一步：[`run_telling`] 自己先說，不管那件事多久之後才有得說。頁面聽到了就知道請求送到了，之後被切斷也等結果。
+/// The step that says the work has begun. [`run_telling`] says it itself, however long it takes until the work has something to say: a page that
+/// heard it knows that its request arrived, and waits for the result when it is cut after that.
+pub const BEGUN: &str = "begun";
+
+/// [`run`]，做的途中說的每一步都送給發出請求的人（`REQUEST-PROGRESS {request, told}`，請求帶了代號時），第一步是 [`BEGUN`]。會被拒絕、頁面會再問
+/// 一次的事（看不看得到、確認是你、參數不對）要在呼叫它**之前**做完：在裡面拒絕，頁面拿同一個代號再送一次時會把那次拒絕當成結果。
+/// [`run`], with every step the work says while it runs sent to whoever asked (`REQUEST-PROGRESS {request, told}`, when the request
+/// has an id), [`BEGUN`] first. What can be refused and asked again (access, confirming it is you, a bad request) has to be settled
+/// **before** this is called: refused inside, a page that sends the request again under the same id would take that refusal for the result.
+pub async fn run_telling<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, work: impl FnOnce(Told) -> F) -> ApiResult<Json<Value>>
+where
+    F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
+{
+    let told = request_id(headers).map_or_else(Told::default, |request| Told::to(Listener::Page { hub: state.hub.clone(), user: user_id, request }));
+    told.say(&json!({ "step": BEGUN }));
+    run(state, user_id, headers, what, tunnel_id, work(told)).await
 }
 
 /// 請求要邊做邊聽嗎：`Accept` 裡有 `text/event-stream`。/ Whether the request wants to hear the steps: `text/event-stream`
@@ -123,7 +215,7 @@ where
         return plain(run(state, user_id, headers, what, tunnel_id, work(Told::default())).await);
     }
     let (to, mut steps) = mpsc::unbounded_channel();
-    let task = begin(state, user_id, headers, what, tunnel_id, work(Told(Some(to))));
+    let task = begin(state, user_id, headers, what, tunnel_id, work(Told::to(Listener::Answer(to))));
     let Some(first) = steps.recv().await else { return plain(ended(what, task.await)) };
     let told = futures::stream::unfold((Some(first), steps, Some(task)), move |(first, mut steps, mut task)| async move {
         let next = match first {
@@ -189,6 +281,35 @@ mod tests {
         assert_eq!(request_id(&headers("<script>")), None);
         assert_eq!(request_id(&headers(&"x".repeat(65))), None);
         assert_eq!(request_id(&HeaderMap::new()), None);
+    }
+
+    /// 一直在變的數字：第一個馬上說，剛說過的不說，隔一會兒又說；說「在做什麼」的每一句都說，除非跟上一句一樣（不說的欄位拿掉之後）。
+    /// Numbers that keep changing: the first is said at once, not again right after it, and again a little later; what is being done is said every
+    /// time, unless it is what was said last (without the fields that are kept back).
+    #[test]
+    fn numbers_are_said_now_and_then_and_each_step_once() {
+        let hub = Arc::new(Hub::new());
+        let mut hears = hub.subscribe_user(7);
+        let told = Told::to(Listener::Page { hub: hub.clone(), user: 7, request: "r1".into() });
+        let mut said = || -> Vec<Value> { std::iter::from_fn(|| hears.try_recv().ok()).map(|raw| serde_json::from_str::<Value>(&raw).unwrap()["message"].clone()).collect() };
+        for done in 1..=1000 {
+            told.count(&json!({ "step": "delete", "done": done }));
+        }
+        assert_eq!(said(), [json!({ "action": "REQUEST-PROGRESS", "request": "r1", "told": { "step": "delete", "done": 1 } })]);
+        told.say(&json!({ "step": "seal" }));
+        told.say(&json!({ "step": "health" }));
+        assert_eq!(said().iter().map(|m| m["told"]["step"].clone()).collect::<Vec<_>>(), ["seal", "health"]);
+        *told.counted.locked() = Instant::now().checked_sub(COUNT_EVERY);
+        told.count(&json!({ "step": "delete", "done": 1001 }));
+        assert_eq!(said().len(), 1);
+        let told = told.without(&["accounts", "n"]);
+        for step in [json!({ "step": "write", "accounts": ["pi"], "n": 1 }), json!({ "step": "write", "accounts": ["root"], "n": 2 }), json!({ "step": "read" }), json!({ "step": "write", "n": 3 })] {
+            told.say(&step);
+        }
+        assert_eq!(said().iter().map(|m| m["told"].clone()).collect::<Vec<_>>(), [json!({ "step": "write" }), json!({ "step": "read" }), json!({ "step": "write" })], "how many there are can't be counted");
+        // 沒有人聽：什麼都不送，也不會出錯。/ Nobody listens: nothing is sent, and nothing goes wrong.
+        Told::default().count(&json!({}));
+        assert_eq!(said(), Vec::<Value>::new());
     }
 
     #[test]

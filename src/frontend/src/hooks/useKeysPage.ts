@@ -11,13 +11,16 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { freshness } from "@/lib/freshness";
 import { sourceFresh, sourceStore } from "@/lib/sourceVersion";
 import { useSourceVersion } from "@/hooks/useSourceVersion";
+import { useWaits } from "@/hooks/useWaits";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { longFetch, LongRequestLost } from "@/lib/longFetch";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
-import type { KeyDevice, UserKey } from "@/types/keys";
+import type { DeviceKeys, KeyDevice, UserKey } from "@/types/keys";
 import { deviceKeyError } from "@/lib/deviceKeyErrors";
+import { accountsFailed } from "@/lib/keyRows";
 import { useOrderedList, type ListRead } from "@/hooks/useOrderedList";
 import { patchById, removeById, upsertById } from "@/lib/listItems";
 
@@ -59,7 +62,9 @@ export function useKeysPage() {
     const [ready, setReady] = useState(false);
     /** 正在切換的 `${tunnelId}:${keyId}`。/ Cells being toggled. */
     const [pending, setPending] = useState<Set<string>>(new Set());
-    const [syncing, setSyncing] = useState<Set<number>>(new Set());
+    /** 正在同步的裝置，伺服器說各做到哪；矩陣和單台面板同一份。/ The devices being synced, and how far the server says each is; one for the matrix and the device panel. */
+    const syncs = useWaits<number>();
+    const { start: startSync } = syncs;
 
     // 金鑰清單照伺服器答案的順序（`useOrderedList`，#734）：新增 / 改 / 刪除是寫入，答案是「怎麼改那一把」，跟讀取一起排
     // 順序——晚到的存檔回答曾把舊名稱蓋回去；新增的金鑰要在換版本之前就在清單上（群組清單會跟著重讀，它先看到新金鑰、金鑰
@@ -341,23 +346,23 @@ export function useKeysPage() {
 
     const syncDevice = useCallback(
         async (device: KeyDevice) => {
-            setSyncing((s) => new Set(s).add(device.tunnel_id));
+            const { told, end } = startSync(device.tunnel_id);
             try {
-                const res = await apiFetch(`/api/reverse/server/${device.tunnel_id}/device-keys/sync`, { method: "POST" });
-                if (res.ok) showSuccess(t("keys.synced", { device: device.host_friendly_name }));
-                else showError(deviceKeyError(res, await readJson(res), t("keys.syncFailed")));
+                const res = await longFetch<DeviceKeys>(`/api/reverse/server/${device.tunnel_id}/device-keys/sync`, { method: "POST" }, told);
+                end();
+                // 同步做完了，不一定每個帳號都做成了。/ The sync ran to its end; that doesn't say every account came out right.
+                const failed = res.ok && res.body ? accountsFailed(res.body) : 0;
+                if (!res.ok) showError(deviceKeyError(res, res.body, t("keys.syncFailed")));
+                else if (failed) showError(t("keys.syncedPartly", { device: device.host_friendly_name, count: failed }));
+                else showSuccess(t("keys.synced", { device: device.host_friendly_name }));
                 await fetchDevices();
             } catch (e) {
-                showError(e instanceof Error ? e.message : t("keys.syncFailed"));
+                showError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("keys.syncFailed"));
             } finally {
-                setSyncing((s) => {
-                    const next = new Set(s);
-                    next.delete(device.tunnel_id);
-                    return next;
-                });
+                end();
             }
         },
-        [fetchDevices, showError, showSuccess, t]
+        [startSync, fetchDevices, showError, showSuccess, t]
     );
 
     // ?add=<公鑰>&name=…&from=cli：`telepy keys add` 開的。只拿第一行、限長度（網址是別人也能做的連結，按下去的仍是使用者）。
@@ -385,7 +390,7 @@ export function useKeysPage() {
         ready,
         placements,
         pending,
-        syncing,
+        syncs,
         addRequest,
         clearAddRequest,
         refresh,

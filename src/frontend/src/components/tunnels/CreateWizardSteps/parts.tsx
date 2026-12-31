@@ -185,23 +185,3 @@ export function FieldError({ children, id }: { children?: React.ReactNode; id?: 
     if (!children) return null;
     return <p id={id} role="alert" className="text-xs text-destructive">{children}</p>;
 }
-
-/**
- * 不再需要時平順收起，不是瞬間消失：上面的東西一下子不見，下面正在看的進度會整個往上跳。`children` 要自己帶下方間距（收起時
- * 一起收掉），外層就不要再用 space-y。
- * Folds away when it is no longer needed instead of vanishing: when something above disappears at once, the progress being
- * watched below jumps. `children` bring their own space below (it folds with them), so the parent adds none.
- */
-export function FoldAway({ open, children }: { open: boolean; children: React.ReactNode }) {
-    return (
-        <div
-            inert={!open}
-            className={cn(
-                "grid transition-[grid-template-rows,opacity,visibility] duration-500 ease-in-out motion-reduce:transition-none",
-                open ? "grid-rows-[1fr] opacity-100" : "invisible grid-rows-[0fr] opacity-0"
-            )}
-        >
-            <div className={cn("min-h-0 min-w-0", !open && "overflow-hidden")}>{children}</div>
-        </div>
-    );
-}

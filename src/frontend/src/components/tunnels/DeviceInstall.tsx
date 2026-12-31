@@ -17,6 +17,7 @@ import { CopyButton } from "@/components/ui/CopyButton";
 import { Modal } from "@/components/ui/Modal";
 import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
+import { ServerWait, ServerWaitLine } from "@/components/flow/ServerWait";
 import type { DeviceInstallState } from "@/hooks/useDeviceInstall";
 import { useNow } from "@/hooks/useNow";
 import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, canUpdateFiles, failureKey, groupParts, lanes, mapRows, noteOf, rootCommands, stepStates, untouched, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep } from "@/lib/deviceInstall";
@@ -544,6 +545,10 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
     const windows = v.accounts.some((a) => a.platform === "windows");
     const groups = groupParts(v.parts);
     const blocker = v.rename.blocker;
+    // 還沒有東西可列時，那一格本來就要說「還沒看過」：第一次盤點就在那裡說看到哪了，不再多一行。
+    // With nothing to list yet its place says "not looked at yet": the first survey tells there how far it is, not in a line of its own.
+    const empty = groups.length === 0 && !windows;
+    const firstLook = empty && !v.surveyed_at ? d.surveying : null;
     return (
         <Section
             icon={<Package />}
@@ -555,7 +560,7 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
                     <Button type="button" size="sm" variant="ghost" onClick={() => setInfoOpen(true)} aria-label={t("deviceInstall.info.button")} title={t("deviceInstall.info.button")}>
                         <Info size={15} />
                     </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void d.survey()} disabled={d.surveying || d.renaming || !v.online} title={v.online ? t("deviceInstall.check") : t("deviceInstall.offline")} aria-label={t("deviceInstall.check")}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void d.survey()} disabled={!!d.surveying || d.renaming || !v.online} title={v.online ? t("deviceInstall.check") : t("deviceInstall.offline")} aria-label={t("deviceInstall.check")}>
                         {d.surveying ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                         {/* 手機上只留圖示，標題才不會被擠成「…」。/ Icon only on phones, so the title is not cut to "…". */}
                         <span className="hidden sm:inline">{t("deviceInstall.check")}</span>
@@ -563,6 +568,8 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
                 </span>
             }
         >
+            <ServerWait what="survey" wait={firstLook ? null : d.surveying} className="pb-4" />
+
             {(v.extra?.length ?? 0) > 0 && (
                 <Callout tone="warning" title={t("deviceInstall.extraTitle")}>
                     <p>{t("deviceInstall.extraBody", { names: (v.extra ?? []).join(", "), id: v.install_id })}</p>
@@ -607,7 +614,7 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
             {canUpdateFiles(v) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
                     <span className="min-w-0 text-muted-foreground">{t("deviceInstall.update.body")}</span>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setUpdateOpen(true)} disabled={!v.online || d.renaming || d.surveying || v.busy}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setUpdateOpen(true)} disabled={!v.online || d.renaming || !!d.surveying || v.busy}>
                         <FileText size={14} /> {t("deviceInstall.update.button")}
                     </Button>
                 </div>
@@ -668,10 +675,10 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
                     ))}
                 </div>
             ) : (
-                !windows && (
-                    <p className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
-                        {v.surveyed_at ? t("deviceInstall.nothingFound") : d.surveying ? t("deviceInstall.surveying") : v.online ? t("deviceInstall.notYet") : t("deviceInstall.notYetOffline")}
-                    </p>
+                empty && (
+                    <div className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+                        {firstLook ? <ServerWaitLine what="survey" wait={firstLook} className="text-sm" /> : v.surveyed_at ? t("deviceInstall.nothingFound") : v.online ? t("deviceInstall.notYet") : t("deviceInstall.notYetOffline")}
+                    </div>
                 )
             )}
 
@@ -695,7 +702,7 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
             />
             <RenameDialog
                 mode="update"
-                surveying={d.surveying}
+                surveying={!!d.surveying}
                 isOpen={updateOpen}
                 onClose={() => {
                     setUpdateOpen(false);

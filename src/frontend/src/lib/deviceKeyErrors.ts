@@ -20,7 +20,7 @@ const CODES: Record<string, TranslationKey> = {
     machine_changed: "keys.err.machineChanged",
 };
 
-export function deviceKeyError(res: Response, body: unknown, fallback: string): string {
+export function deviceKeyError(res: Pick<Response, "status">, body: unknown, fallback: string): string {
     const b = body as { code?: string; error?: string } | null;
     if (b?.code && CODES[b.code]) return translate(CODES[b.code]);
     if (b?.code === "device_error" && b.error) return translate("keys.err.deviceError", { detail: b.error });

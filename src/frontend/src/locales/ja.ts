@@ -23,6 +23,7 @@ import { steps } from "./ja/steps.ts";
 import { geo } from "./ja/geo.ts";
 import { clientIp } from "./ja/clientIp.ts";
 import { sessions } from "./ja/sessions.ts";
+import { waits } from "./ja/waits.ts";
 import { watch } from "./ja/watch.ts";
 import { recordings } from "./ja/recordings.ts";
 import { platforms } from "./ja/platforms.ts";
@@ -133,6 +134,7 @@ export const ja: Record<TranslationKey, string> = {
     ...geo,
     ...clientIp,
     ...sessions,
+    ...waits,
     ...watch,
     ...recordings,
     ...platforms,

@@ -168,7 +168,7 @@ export default function KeysPage() {
                         }
                         tunnelGroups={tunnelGroups.groups}
                         pending={page.pending}
-                        syncing={page.syncing}
+                        syncing={page.syncs.waits}
                         locked={page.devicesBehind}
                         onToggle={page.toggle}
                         onSync={page.syncDevice}

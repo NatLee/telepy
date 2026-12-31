@@ -16,6 +16,7 @@ import React, { useId, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, HardDrive, Layers, Loader2, Plus, RefreshCw, Settings2, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ServerWait } from "@/components/flow/ServerWait";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
@@ -24,6 +25,7 @@ import type { TunnelGroup } from "@/types/groups";
 import { PlacementState, WidenPopover, useDirectAdd } from "./KeySource";
 import { sourceOnDevice } from "@/lib/keySource";
 import { hiddenProblemKeys } from "@/lib/keysSearch";
+import type { Waits } from "@/lib/waits";
 import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } from "./DeviceFilter";
 import { Pagination } from "@/components/ui/pagination";
 import { usePagination, useSectionPages } from "@/hooks/usePagination";
@@ -235,7 +237,7 @@ export function DeviceMatrix({
     /** 我的通道群組（有的話依群組分段）。/ My tunnel groups (rows are split into sections by them). */
     tunnelGroups?: TunnelGroup[];
     pending: Set<string>;
-    syncing: Set<number>;
+    syncing: Waits<number>;
     /** 矩陣還沒讀到最近一次變更之後的資料：勾選先等。/ Not read past the latest change yet: ticks wait. */
     locked?: boolean;
     onToggle: (device: KeyDevice, key: UserKey, on: boolean) => void;
@@ -365,6 +367,7 @@ export function DeviceMatrix({
         <tr key={d.tunnel_id} className="group/row align-top transition-colors hover:bg-muted/30">
             <th scope="row" className={cn("sticky left-0 z-10 w-[16rem] min-w-[12rem] max-w-[18rem] px-4 py-2.5 font-normal", STICKY_BG)}>
                 <DeviceHeading device={d} />
+                <ServerWait what="keySync" wait={syncing.get(d.tunnel_id) ?? null} brief className="pt-1.5" />
                 <HiddenProblems ids={hiddenOf(d)} onShow={onShowKeys} />
             </th>
             {keys.map((k) => (
@@ -387,6 +390,7 @@ export function DeviceMatrix({
                 </div>
                 {actions(d)}
             </div>
+            <ServerWait what="keySync" wait={syncing.get(d.tunnel_id) ?? null} brief className="pt-2" />
             <ul className="mt-2.5 space-y-2 border-t border-border/70 pt-2.5">
                 {keys.map((k) => (
                     <li key={k.id}>

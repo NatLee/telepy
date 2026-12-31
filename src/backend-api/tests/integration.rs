@@ -121,6 +121,7 @@ mod tunnel_log;
 mod tunnel_names;
 mod tunnel_service_keys;
 mod tunnel_tags;
+mod waits;
 mod ways_in;
 mod web_sessions;
 mod webhooks;

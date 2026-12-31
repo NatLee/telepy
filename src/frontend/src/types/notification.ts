@@ -57,6 +57,9 @@ export const NOTIFICATION_ACTIONS = {
     // 請求被前面的代理切斷時頁面等這個，見 `lib/longRequest.ts`）。/ A long request finished on the server (to whoever sent it
     // with an X-Telepy-Request id; pages wait for it when a proxy cut their request).
     REQUEST_FINISHED: "REQUEST-FINISHED",
+    // 一個長請求正在做什麼：{request, told: {step, …}}（送給同一個人，請求被切斷了也繼續送；`lib/waits.ts`）。
+    // What a long request is doing now: {request, told: {step, …}} (to the same person, also once the request was cut; `lib/waits.ts`).
+    REQUEST_PROGRESS: "REQUEST-PROGRESS",
     // 遠端瀏覽器開起來的進度：{tunnel_id, progress_id, step, state, …}（只送給按開始的人）。/ Remote browser start progress.
     REMOTE_BROWSER_PROGRESS: "REMOTE-BROWSER-PROGRESS",
     // 裝置需要注意（磁碟 / 記憶體 / 負載 / 重開機）：{tunnel_id, tunnel_name, warnings}（送給擁有者與 ADMIN）。

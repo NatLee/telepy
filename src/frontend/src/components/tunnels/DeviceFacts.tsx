@@ -13,6 +13,7 @@ import { Cpu, Info, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Property, PropertyList, Section } from "@/components/ui/section";
+import { ServerWait } from "@/components/flow/ServerWait";
 import { useDeviceFacts } from "@/hooks/useDeviceFacts";
 import { useNow } from "@/hooks/useNow";
 import { bootAt, fmtKb, fmtUptime, nextProbe, usage, type Usage } from "@/lib/deviceFacts";
@@ -88,7 +89,7 @@ export function DeviceFactsSection({ tunnelId, endpoint = null, deviceName, canR
                         <Info size={15} />
                     </Button>
                     {canRefresh && (
-                        <Button type="button" size="sm" variant="outline" onClick={() => void refresh()} disabled={busy || wait > 0 || !endpoint.live} title={endpoint.live ? undefined : t("deviceFacts.offline")}>
+                        <Button type="button" size="sm" variant="outline" onClick={() => void refresh()} disabled={!!busy || wait > 0 || !endpoint.live} title={endpoint.live ? undefined : t("deviceFacts.offline")}>
                             {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                             {wait > 0 ? t("deviceFacts.refreshIn", { seconds: wait }) : t("deviceFacts.refresh")}
                         </Button>
@@ -96,6 +97,8 @@ export function DeviceFactsSection({ tunnelId, endpoint = null, deviceName, canR
                 </span>
             }
         >
+            <ServerWait what="facts" wait={busy} className="pb-4" />
+
             {facts && <WarningCallouts facts={facts} />}
 
             {!facts ? (

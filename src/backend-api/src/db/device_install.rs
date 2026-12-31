@@ -14,7 +14,7 @@ pub struct Row {
     pub tunnel_id: i64,
     pub install_id: String,
     pub created_at: String,
-    /// `[AccountResult]` JSON（`tunnel_service::survey`）。
+    /// `[AccountResult]` JSON（`tunnel_service::survey_keeping`）。
     pub survey: Option<String>,
     pub surveyed_at: Option<String>,
     pub survey_error: Option<String>,

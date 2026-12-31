@@ -1,14 +1,16 @@
 "use client";
 
 /**
- * 「只長不縮」的高度保持，兩種用法：
+ * 「只長不縮」的高度保持，三種用法：
  * - `PageHold` 包住分頁清單的那幾列：一旦有第二頁，清單就保留看過最高那一頁的高度，翻到筆數比較少的最後一頁也不縮。
  *   少了它，下面的頁碼列會在游標底下往上跳，沒有固定高度的對話框還會整個變矮（新增金鑰的「放到裝置」就是這樣）。
  *   每頁筆數、`resetKey`（搜尋 / 篩選）或容器寬度一變就重新量；只有一頁時不留高度。
  * - `HeightHold` 包住整個表單：內容變少（收起一則提醒、換到比較短的一步）時不縮，變多時照長。對話框因此不必寫死高度，
  *   放得下就不捲、不留大片空白，也不會忽高忽低。只在 `sm` 以上生效（手機上的對話框本來就佔滿螢幕、內容自己捲）。
+ * - `LineHold` 包住一行會一直換句子的字（等待時做到哪）：換成要兩行的一句時慢慢長出來，換回一行的也不縮，下面的東西就不會
+ *   一上一下。
  * 判斷在 `lib/pageHold.ts`。
- * A grow-only height hold, in two shapes:
+ * A grow-only height hold, in three shapes:
  * - `PageHold` wraps the rows of a paged list: once there is a second page the list keeps the height of the tallest
  *   page seen, so the shorter last page does not shrink it. Without it the pager below jumps up from under the pointer,
  *   and a dialog without a fixed height gets shorter (the add-key dialog's device list did). Measured again when the
@@ -17,6 +19,8 @@
  *   step shows) and grows when it gets longer. A dialog then needs no hard-coded height: what fits does not scroll,
  *   no large blank is left, and the size never wobbles. Only from `sm` up (a phone's dialog fills the screen and its
  *   content scrolls anyway).
+ * - `LineHold` wraps a line whose sentence keeps changing (how far something is): one that needs two lines unfolds
+ *   smoothly and a shorter one after it does not shrink it, so what is below does not go up and down.
  * The decision is in `lib/pageHold.ts`.
  */
 import React, { useLayoutEffect, useRef, useState } from "react";
@@ -72,6 +76,15 @@ export function PageHold({
     const paged = pager !== null && pager.count > 1;
     return (
         <div ref={outer} className={className} style={paged && height > 0 ? { minHeight: height } : undefined}>
+            <div ref={inner}>{children}</div>
+        </div>
+    );
+}
+
+export function LineHold({ children }: { children: React.ReactNode }) {
+    const { outer, inner, height } = useHold("");
+    return (
+        <div ref={outer} className="overflow-y-clip transition-[height] duration-300 ease-out motion-reduce:transition-none" style={height > 0 ? { height } : undefined}>
             <div ref={inner}>{children}</div>
         </div>
     );

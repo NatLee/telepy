@@ -18,11 +18,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::{json, Value};
 
-use super::detached::to_the_end;
+use super::detached::{to_the_end, Told};
 use super::AppJson;
 use crate::access_change::Doer;
 use crate::auth::extractor::Delegated;
@@ -294,10 +294,15 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
     Ok(views)
 }
 
-/// 重讀這些帳號的檔案（最近 `fresh` 內讀過的跳過），失敗的記下原因。/ Re-read accounts not read within `fresh`.
-async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fresh: Duration) {
+/// 重讀這些帳號的檔案（最近 `fresh` 內讀過的跳過），失敗的記下原因。有要讀的就說一聲（`read`）。/ Re-read accounts not read within
+/// `fresh`, saying so (`read`) when there are any.
+async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fresh: Duration, told: &Told) {
     let (dev, cutoff) = (Device::of(t), ago(fresh));
-    let looks = accounts.iter().filter(|a| state.device_keys.snapshot(dev, a).is_none_or(|s| s.at < cutoff)).map(|a| look(state, dev, a));
+    let looks: Vec<_> = accounts.iter().filter(|a| state.device_keys.snapshot(dev, a).is_none_or(|s| s.at < cutoff)).map(|a| look(state, dev, a)).collect();
+    if looks.is_empty() {
+        return;
+    }
+    told.say(&json!({ "step": "read" }));
     let _ = tokio::time::timeout(AUDIT_TIMEOUT, futures::future::join_all(looks)).await;
 }
 
@@ -660,24 +665,32 @@ async fn remove(State(state): State<AppState>, Doer(me, by): Doer, delegated: De
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys/sync", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting)", body = super::schemas::ErrorBody)))]
-async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     // 同步在自己的 task 裡跑完：請求被切斷（關分頁、前面的代理逾時）時 handler 的 future 會被丟掉，同步不能停在「紀錄寫了、
-    // 檔案還沒寫」的中間。
+    // 檔案還沒寫」的中間。做到哪了邊做邊說，做完也說（見 `super::detached`）。
     // The sync finishes in a task of its own: when the request is cut (a closed tab, a proxy timing out) the handler's
-    // future is dropped, and the sync must not stop half way between the record and the file.
-    let (st, tunnel_id) = (state.clone(), t.id);
-    let outcome = tokio::spawn(async move { dk::sync_tunnel(&st, tunnel_id, true).await }).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))?;
-    match outcome.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))? {
+    // future is dropped, and the sync must not stop half way between the record and the file. What it is doing is told
+    // while it does, and its end too (see `super::detached`).
+    let (st, viewer) = (state.clone(), me.id);
+    super::detached::run_telling(&state, me.id, &headers, "device_keys.sync", Some(id), |told| async move { sync_and_show(&st, viewer, (t, eff), &delegated, told).await }).await
+}
+
+async fn sync_and_show(state: &AppState, viewer: i64, (t, eff): (Tunnel, Effective), delegated: &Delegated, told: Told) -> ApiResult<Json<Value>> {
+    // 整台裝置都會同步，也就會說到這個人看不到的帳號：帳號的名字和有幾個，只告訴管得了這條通道的人。
+    // The whole device is synced, accounts this person can't see included: their names, and how many there are, are only for somebody who manages the tunnel.
+    let manages = eff.satisfies(Permission::Admin);
+    let told = if manages { told } else { told.without(&["account", "accounts", "n", "of"]) };
+    match dk::sync_telling(state, t.id, true, &told).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))? {
         dk::SyncOutcome::Offline => Err(coded(StatusCode::CONFLICT, "device_offline", "The device is offline; changes will be applied when it reconnects.")),
         dk::SyncOutcome::Deleting => Err(deleting()),
         dk::SyncOutcome::Done { .. } => {
             // 同步只碰有金鑰要處理的帳號；面板上的其他帳號也要重讀，「裝置上實際有什麼」才是現在的。
             // The sync only touches accounts with work to do; re-read the rest so the panel shows the device as it is now.
             let desired = dk::desired(&state.db, &t).await?;
-            let accounts = visible_accounts(&state, &t, me.id, eff.satisfies(Permission::Admin), &desired).await?;
-            refresh_snapshots(&state, &t, &accounts, FRESH).await;
-            Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
+            let accounts = visible_accounts(state, &t, viewer, manages, &desired).await?;
+            refresh_snapshots(state, &t, &accounts, FRESH, &told).await;
+            Ok(Json(device_json(state, viewer, &t, delegated).await?))
         }
     }
 }

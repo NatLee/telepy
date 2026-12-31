@@ -22,6 +22,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::operation::{self, Refused};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
+use super::detached::Told;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -78,19 +79,20 @@ async fn show(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id):
 async fn survey(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
-    // 腳本最多跑 90 s：在自己的 task 裡做完並記下，前面的代理先放棄也一樣（見 `super::detached`）。
-    // The script may take up to 90 s: finished and recorded in its own task even when a proxy gives up first.
-    super::detached::run(&state, user.id, &headers, "device_install.survey", Some(id), async move { survey_now(&st, tunnel).await }).await
+    // 腳本最多跑 90 s：在自己的 task 裡做完並記下，前面的代理先放棄也一樣；看到哪了，邊看邊說（見 `super::detached`）。
+    // The script may take up to 90 s: finished and recorded in its own task even when a proxy gives up first, and what it is
+    // looking at is told while it does (see `super::detached`).
+    super::detached::run_telling(&state, user.id, &headers, "device_install.survey", Some(id), |told| async move { survey_now(&st, tunnel, &told).await }).await
 }
 
-async fn survey_now(state: &AppState, tunnel: db::tunnels::Tunnel) -> ApiResult<Json<Value>> {
+async fn survey_now(state: &AppState, tunnel: db::tunnels::Tunnel, told: &Told) -> ApiResult<Json<Value>> {
     if let Some(kind) = operation::changing(&tunnel) {
         return Err(Refused::By(kind).into());
     }
     if !crate::device_keys::online(state, tunnel.reverse_port) {
         return Err(not_done(NotDone::Offline, &tunnel));
     }
-    if let Err(e) = device_install::survey_and_record(state, &tunnel).await {
+    if let Err(e) = device_install::survey_and_record_keeping(state, &tunnel, told).await {
         return Err(coded(StatusCode::BAD_GATEWAY, "survey_failed", e));
     }
     Ok(Json(now(state, tunnel.id).await?))

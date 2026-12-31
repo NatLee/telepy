@@ -25,12 +25,15 @@ import { Callout } from "@/components/ui/callout";
 import { LoadFailed } from "@/components/ui/tapi-note";
 import { SelectBox } from "@/components/ui/select-box";
 import { Chip, SectionHeading } from "@/components/ui/section";
+import { ServerWait } from "@/components/flow/ServerWait";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { oldestCheck, type LastRemoval } from "@/hooks/useDeviceKeys";
 import type { DeviceKeys, KeyRemoval } from "@/types/keys";
+import { accountsFailed } from "@/lib/keyRows";
 import { isHere, sourceOfMyKey } from "@/lib/keySource";
+import type { Wait } from "@/lib/waits";
 import { KeyReachDiagram } from "./KeyReachDiagram";
 import { keyReach } from "@/lib/keyReach";
 
@@ -144,20 +147,16 @@ export function PlacementDialog({ d, isOpen, onClose }: { d: DeviceKeys; isOpen:
 }
 
 /** 頂端狀態列：一句話說明現況 + 唯一的同步按鈕（+ 資訊、最近的移除）。/ The fixed status bar with the one sync action. */
-export function StatusBar({ d, syncing, onSync, now, onInfo }: { d: DeviceKeys; syncing: boolean; onSync: () => void; now: number; onInfo: () => void }) {
+export function StatusBar({ d, syncing, onSync, now, onInfo }: { d: DeviceKeys; syncing: Wait | null; onSync: () => void; now: number; onInfo: () => void }) {
     const { t, locale } = useI18n();
     const rows = d.view.accounts.flatMap((a) => a.rows);
     const pending = rows.filter((r) => r.state === "pending" || r.state === "removing").length;
-    const failed = d.view.accounts.filter((a) => a.error || a.rows.some((r) => r.state === "error")).length;
+    const failed = accountsFailed(d);
     const oldest = oldestCheck(d);
     let tone: "success" | "warning" | "danger" | "muted" = "success";
     let icon = <CircleCheck size={16} aria-hidden />;
     let text: string;
-    if (syncing) {
-        tone = "muted";
-        icon = <Loader2 size={16} className="animate-spin" aria-hidden />;
-        text = t("keys.device.statusChecking");
-    } else if (!d.tunnel.online) {
+    if (!d.tunnel.online) {
         tone = pending ? "warning" : "muted";
         icon = <WifiOff size={16} aria-hidden />;
         text = pending ? t("keys.device.statusOfflinePending", { count: pending }) : t("keys.device.statusOffline");
@@ -177,28 +176,32 @@ export function StatusBar({ d, syncing, onSync, now, onInfo }: { d: DeviceKeys; 
         text = t("keys.device.statusUpToDate", { when: ago(oldest, now, locale) });
     }
     return (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-            <p
-                role="status"
-                className={cn(
-                    "flex min-w-0 items-center gap-2 text-sm",
-                    tone === "success" && "text-success",
-                    tone === "warning" && "text-warning",
-                    tone === "danger" && "text-destructive",
-                    tone === "muted" && "text-muted-foreground"
-                )}
-            >
-                {icon}
-                <span className="min-w-0">{text}</span>
-            </p>
-            <span className="flex flex-wrap items-center gap-1">
-                <Button size="sm" variant="ghost" onClick={onInfo} title={t("keys.place.open")} aria-label={t("keys.place.open")}>
-                    <Info /> <span className="hidden sm:inline">{t("keys.place.open")}</span>
-                </Button>
-                <Button size="sm" variant="outline" onClick={onSync} disabled={syncing || !d.tunnel.online} title={t("keys.device.syncHint")}>
-                    <RefreshCw className={cn(syncing && "animate-spin")} /> {t("keys.matrix.syncNow")}
-                </Button>
-            </span>
+        <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <p
+                    role="status"
+                    className={cn(
+                        "flex min-w-0 items-center gap-2 text-sm",
+                        tone === "success" && "text-success",
+                        tone === "warning" && "text-warning",
+                        tone === "danger" && "text-destructive",
+                        tone === "muted" && "text-muted-foreground"
+                    )}
+                >
+                    {icon}
+                    <span className="min-w-0">{text}</span>
+                </p>
+                <span className="flex flex-wrap items-center gap-1">
+                    <Button size="sm" variant="ghost" onClick={onInfo} title={t("keys.place.open")} aria-label={t("keys.place.open")}>
+                        <Info /> <span className="hidden sm:inline">{t("keys.place.open")}</span>
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={onSync} disabled={!!syncing || !d.tunnel.online} title={t("keys.device.syncHint")}>
+                        <RefreshCw className={cn(syncing && "animate-spin")} /> {t("keys.matrix.syncNow")}
+                    </Button>
+                </span>
+            </div>
+            {/* 自己一列：換掉上面那一句的話，窄螢幕上剛按下的按鈕會跑掉。/ A row of its own: in place of the sentence above it would push the button just pressed away on a narrow screen. */}
+            <ServerWait what="keySync" wait={syncing} className="pt-2 text-sm" />
         </div>
     );
 }

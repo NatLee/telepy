@@ -1291,7 +1291,7 @@ fn probe_error(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiErr
 /// Refresh the device's addresses and facts now: the daily read-only script.
 /// Owner / ADMIN; once a minute per tunnel.
 #[utoipa::path(post, path = "/api/reverse/server/{id}/probe", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The fresh endpoint (probe_error set when the device could not be asked)", body = super::schemas::TunnelEndpoint), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline; device_changed when the connection changed during the refresh and its result was dropped", body = super::schemas::ProbeError), (status = 429, description = "code = too_soon; retry_after = seconds", body = super::schemas::ProbeError), (status = 500, description = "code = not_stored: the answer could not be saved", body = super::schemas::ProbeError)))]
-async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let t = visible_tunnel(&state, user.id, id).await?;
     if !permissions::check_access(&state.db, user.id, &t, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "Only the owner or an ADMIN sharee can refresh the device facts."));
@@ -1306,14 +1306,17 @@ async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path
     }
     // 頁面關了也做完：存進去的結果有它的通知與警示。/ Finished even when the page goes away: a stored result has its notices and
     // warnings.
-    let (st, asked) = (state.clone(), t.clone());
-    let asked = super::detached::to_the_end(async move { crate::device_info::ask_and_store(&st, &asked).await });
-    match asked.await.map_err(|e| ApiError::internal(format!("The work stopped unexpectedly: {e}")))?.stored {
+    let (st, viewer) = (state.clone(), (user.id, user.is_superuser));
+    super::detached::run_telling(&state, user.id, &headers, "device_info.probe", Some(id), |told| async move { probe_and_show(&st, viewer, &t, &told).await }).await
+}
+
+async fn probe_and_show(state: &AppState, (viewer, superuser): (i64, bool), t: &Tunnel, told: &Told) -> ApiResult<Json<Value>> {
+    match crate::device_info::ask_and_store(state, t, told).await.stored {
         Stored::Yes => {}
         Stored::PeriodEnded => return Err(probe_error(StatusCode::CONFLICT, "device_changed", "The device's connection changed during the refresh, so nothing was updated.")),
         Stored::Failed => return Err(probe_error(StatusCode::INTERNAL_SERVER_ERROR, "not_stored", "The result could not be saved, so nothing was updated. The server's log says why.")),
     }
-    Ok(Json(endpoint_for(&state, user.id, user.is_superuser, &t).await?))
+    Ok(Json(endpoint_for(state, viewer, superuser, t).await?))
 }
 
 #[cfg(test)]

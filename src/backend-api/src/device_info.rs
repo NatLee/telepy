@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::api::detached::Told;
 use crate::config::Config;
 use crate::db;
 use crate::db::periods::Probed;
@@ -284,9 +285,14 @@ async fn login_account(state: &AppState, tunnel: &db::tunnels::Tunnel) -> Result
 
 /// 登入裝置問一次（裝置的預設帳號，沒有就第一個）。`ask_public` = gateway 看不到公網來源時才問 whoami。
 /// Log in once and ask; `ask_public` only when the gateway's peer is not a public address.
-pub async fn probe(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool) -> Result<DeviceInfo, String> {
+///
+/// `told`：登入哪個帳號（`login`）、在問裝置（`ask`）、在查公網 IP（`public_ip`，真的要查才說）。/ `told`: which account it signs in as
+/// (`login`), that it asks the device (`ask`), that it looks up the public IP (`public_ip`, only when it does).
+pub async fn probe(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool, told: &Told) -> Result<DeviceInfo, String> {
     let username = login_account(state, tunnel).await?;
+    told.say(&json!({ "step": "login", "account": username }));
     let conn = device::connect(state, &username, crate::ports::Device::of(tunnel)).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
+    told.say(&json!({ "step": "ask" }));
     let urls = if ask_public { whoami_urls(&state.config) } else { Vec::new() };
     let posix = parse_output(&run_cmd(&conn, &posix_command(&urls)).await);
     let (mut info, windows) = if posix.answered_as_posix() {
@@ -306,6 +312,7 @@ pub async fn probe(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: b
     }
     if ask_public && info.public_ip.is_none() {
         if let Some(url) = lookup_url(state).await {
+            told.say(&json!({ "step": "public_ip" }));
             let cmd = if windows { windows_lookup_command(&url) } else { posix_lookup_command(&url) };
             info.public_ip = parse_lookup(&run_cmd(&conn, &cmd).await);
             info.public_source = info.public_ip.map(|_| SOURCE_LOOKUP);
@@ -355,9 +362,9 @@ pub struct Asked {
 /// ended meanwhile; a device that is not connected is not asked.
 ///
 /// [`Gateway::store_probe`]: crate::gateway::Gateway::store_probe
-pub async fn ask_and_store(state: &AppState, tunnel: &db::tunnels::Tunnel) -> Asked {
+pub async fn ask_and_store(state: &AppState, tunnel: &db::tunnels::Tunnel, told: &Told) -> Asked {
     let Some(period) = state.gateway.period(crate::ports::Device::of(tunnel)) else { return Asked { stored: Stored::PeriodEnded, answered: false } };
-    let answer = tokio::time::timeout(PROBE_TIMEOUT, probe(state, tunnel, !period.public_peer)).await.unwrap_or_else(|_| Err("timed out".into()));
+    let answer = tokio::time::timeout(PROBE_TIMEOUT, probe(state, tunnel, !period.public_peer, told)).await.unwrap_or_else(|_| Err("timed out".into()));
     let probed = match &answer {
         Ok(info) => Probed {
             hostname: info.hostname.clone(),
@@ -469,7 +476,7 @@ pub async fn run(state: AppState) {
             }
             last_try.insert(tunnel_id, Instant::now());
             let Ok(Some(tunnel)) = db::tunnels::by_id(&state.db, tunnel_id).await else { continue };
-            if ask_and_store(&state, &tunnel).await.answered {
+            if ask_and_store(&state, &tunnel, &Told::default()).await.answered {
                 // 同一趟順便記下裝置上跑這條隧道的是什麼（沒記過或超過一週）。/ While here, record what runs the tunnel (when due).
                 crate::device_install::survey_if_due(&state, &tunnel).await;
                 // 載體比伺服器的舊就換上新的（每天最多一次、網站設定開著時）。/ A carrier older than the server's is replaced

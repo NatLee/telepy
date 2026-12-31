@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
+use super::detached::Told;
 use super::reverse_keys::KeyProblem;
 use super::{notify, tunnel_log, AppJson};
 use crate::access_change::{Actor, Doer};
@@ -1003,7 +1004,7 @@ async fn refresh_facts(state: &AppState, tunnel_id: i64) {
     let Ok(Some(t)) = db::tunnels::by_id(&state.db, tunnel_id).await else { return };
     let state = state.clone();
     tokio::spawn(async move {
-        crate::device_info::ask_and_store(&state, &t).await;
+        crate::device_info::ask_and_store(&state, &t, &Told::default()).await;
     });
 }
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterAccounts, inBucket, ownerDisabledNote, rowMatches, rowSections, splitUnplaced } from "./keyRows.ts";
-import type { DeviceKeyEntry, ViewAccount, ViewRow } from "../types/keys.ts";
+import { accountsFailed, filterAccounts, inBucket, ownerDisabledNote, rowMatches, rowSections, splitUnplaced } from "./keyRows.ts";
+import type { DeviceKeyEntry, DeviceKeys, ViewAccount, ViewRow } from "../types/keys.ts";
 
 function row(state: ViewRow["state"], extra: Partial<ViewRow> = {}): ViewRow {
     return {
@@ -41,6 +41,19 @@ test("a hand-added key of a disabled owner needs attention", () => {
     const account = { username: "pi", file: "~/.ssh/authorized_keys", windows_admin: false, checked_at: null, exists: true, error: null, rows: [row("manual", { owner_disabled: true }), row("manual", { name: "other" })] } as ViewAccount;
     const { counts } = filterAccounts([account], "", "all", true);
     assert.deepEqual(counts, { all: 2, list: 0, other: 2, attention: 1 });
+});
+
+test("an account counts as failed once, whatever went wrong there", () => {
+    const account = (username: string, error: string | null, rows: ViewRow[]) => ({ username, error, rows }) as unknown as ViewAccount;
+    const synced = (username: string, ok: boolean) => ({ username, ok, error: ok ? null : "refused", synced_at: "" });
+    const cases: [ViewAccount[], DeviceKeys["sync"], number][] = [
+        [[account("pi", null, [row("installed"), row("pending")])], [synced("pi", true)], 0],
+        [[account("pi", "not readable", [])], [], 1],
+        [[account("pi", null, [row("error")])], [synced("pi", false)], 1],
+        [[account("pi", null, [row("installed")]), account("root", null, [row("error")])], [synced("pi", false), synced("root", false)], 2],
+        [[], [synced("ops", false)], 1],
+    ];
+    for (const [accounts, sync, want] of cases) assert.equal(accountsFailed({ view: { accounts }, sync }), want, JSON.stringify([accounts, sync]));
 });
 
 test("listed keys in no account are split by a disabled owner", () => {
