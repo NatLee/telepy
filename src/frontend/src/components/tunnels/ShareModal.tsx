@@ -7,6 +7,7 @@
  */
 import React, { useState } from "react";
 import { Share2, Table2, UserPlus, Users, UsersRound } from "lucide-react";
+import { useList } from "@/components/keys/KeySource";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Modal } from "@/components/ui/Modal";
 import { BackToGroup } from "@/components/tunnels/BackToGroup";
@@ -36,6 +37,7 @@ interface ShareModalProps extends TunnelModalProps {
 
 export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: ShareModalProps) {
     const { t } = useI18n();
+    const list = useList();
     // 「分享通道」被管理員關掉：現有的分享看得到、改得少、取消得了，就是不能再給。/ Sharing turned off: existing shares can be seen, made smaller and removed, but nothing more can be given.
     const canShare = useFeatures().has("tunnels.share");
     const me = useAuth().user?.id;
@@ -75,12 +77,12 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     const tab: ShareTab = picked === "add" && !canAdd ? start : picked;
     // 對方還在被分享的群組裡：取消之後不是進不來，是改照群組的，所以問的是這件事。/ Still in a group it is shared with: they go by
     // the group instead of losing it, so that is what is asked.
+    const toGroups = () => {
+        cancel();
+        setTab("groups");
+    };
     const askToStop = ({ username }: UnshareRow) => (back: GoesBack | null): ShareQuestion => {
         if (!back) return { title: t("share.unshareTitle"), message: t("share.unshareMessage", { username }), confirmText: t("share.unshare"), named: [] };
-        const toGroups = () => {
-            cancel();
-            setTab("groups");
-        };
         return {
             title: t("share.backToGroup.title", { username }),
             message: t("share.backToGroup.message", { username, group: back.then.group }),
@@ -88,6 +90,17 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
             body: <BackToGroup username={username} back={back} onGroups={toGroups} />,
         };
     };
+    // 期限改早了，那之後群組給得更多：同一張圖，問的是這件事。/ An end made sooner, with a group that gives more after it: the same picture, and this is what is asked.
+    // 讓對方進得來的群組有好幾個的話，每一個都寫：多出來的可能是其中一個給的，也可能要合起來才有。/ Where several groups let them in, all of them are named: what is more may come from any one, or only from all of them together.
+    const askToEndSooner = (username: string) => (back: GoesBack): ShareQuestion => ({
+        title: t("share.backToGroup.soonerTitle", { username }),
+        message:
+            back.groups.length > 1
+                ? t("share.backToGroup.soonerMessages", { username, groups: list(back.groups.map((group) => group.name)) })
+                : t("share.backToGroup.soonerMessage", { username, group: back.then.group }),
+        confirmText: t("share.backToGroup.soonerConfirm"),
+        body: <BackToGroup username={username} back={back} onGroups={toGroups} />,
+    });
     // 正在改誰的帳號：選得到的（分享被關掉的人只有對方現在有的），和其中勾著的。/ Whose accounts are being changed: those to choose from (for somebody whose sharing is turned off, what they have now), and the ticked ones of them.
     const held = lessOnly ? accountsUpTo((sharedUsers as SharedUserRow[]).find((row) => row.id === editTargetUsersModal?.userId)) : undefined;
     const ticked = stillHeld(editTargetUsersModal?.allowedIds ?? [], held);
@@ -148,7 +161,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                             })
                         }
                         onUpdatePermission={handleUpdatePermission}
-                        onUpdateExpiry={handleUpdateExpiry}
+                        onUpdateExpiry={({ id, username }, expiresAt) => handleUpdateExpiry(id, expiresAt, askToEndSooner(username))}
                         onUnshare={(row) => handleUnshare(row, askToStop(row))}
                         onOwnShare={handleOwnShare}
                         onGroups={() => setTab("groups")}

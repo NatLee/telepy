@@ -246,6 +246,13 @@ test("whose share ends goes by a group at once, or from some moment on, or by no
         ["less now, more once a raise would have been over", [[null, admin, by("ops", "edit")], [NOON, own, by("ops", "edit"), true]], ["Admin, every account until 04:00 → ops: Edit, account pi", "ops: View, account pi → Edit, account pi from 04:00", "gives"]],
         ["only later, and no more than it would have been", [[null, own, null], [NOON, null, null], [EVENING, by("ops", "view"), by("ops", "view")]], ["View, account pi ends 04:00 → ops: View, account pi from 10:40", "takes"]],
         ["only later, and more", [[null, own, null], [NOON, null, by("ops", "admin", []), true]], ["View, account pi ends 04:00 → ops: Admin, every account from 04:00", "ops: no access → Admin, every account from 04:00", "gives"]],
+        // 期限改早：右邊那一格畫的就是「從現在有的變成這樣」，標記在那一格上，下面不再說一次。/ An end made sooner: the card on the right is this very change, from what they have now; it carries the mark, and no line says it again.
+        ["their own share ends sooner, and the group gives more", [[null, until(EVENING, own), until(NOON, own)], [NOON, until(EVENING, own), by("ops", "admin", []), true]], ["View, account pi ends 10:40 → ops: Admin, every account, more from 04:00", "gives"]],
+        [
+            "their own share ends sooner; one group gives the same, then another more",
+            [[null, own, until(NOON, own)], [NOON, own, by("ops", "view")], [EVENING, own, by("leads", "admin", []), true]],
+            ["View, account pi → ops: View, account pi from 04:00 until 10:40", "leads: View, account pi → Admin, every account from 10:40", "gives, also through leads"],
+        ],
         [
             "one group and then another",
             [[null, held("edit", ["pi"]), by("ops", "view")], [NOON, held("edit", ["pi"]), by("leads", "view", ["root"])], [EVENING, held("edit", ["pi"]), null]],
@@ -272,6 +279,24 @@ test("whose share ends goes by a group at once, or from some moment on, or by no
     // 沒有列出每一刻的，群組給的到什麼時候寫在那一份裡。/ Where the moments aren't listed, until when the group gives it is written on what it gives.
     assert.deepEqual(told(back([], { steps: null, more: false, before: own, after: until(EVENING, by("ops", "view", [])), later: null, until: null })), ["View, account pi → ops: View, no accounts ends 10:40", "takes"]);
     assert.equal(goesBackTo(looked([dave(by("ops", "admin", []))]), 99), null, "somebody else");
+});
+
+test("only what a group then gives counts as more: an end made sooner may do that, one made later doesn't", () => {
+    const by = (group: string, level: string) => held(level, ["pi"], group);
+    const [view, edit, ops, admin] = [held("view", ["pi"]), held("edit", ["pi"]), by("ops", "view"), by("leads", "admin")];
+    // undefined = 沒有群組讓對方進來。/ undefined = no group lets them in.
+    const cases: [string, At[], boolean | undefined][] = [
+        ["sooner, and the group gives more", [[null, view, view], [NOON, view, admin, true]], true],
+        ["sooner, and first one group gives the same, then another more", [[null, view, view], [NOON, view, ops], [EVENING, view, admin, true]], true],
+        ["sooner, and one group gives more, then another as well", [[null, view, view], [NOON, view, admin, true], [EVENING, view, by("ops", "edit"), true]], true],
+        ["sooner, and the group gives the same", [[null, view, view], [NOON, view, ops]], false],
+        ["sooner, and the group gives less", [[null, edit, edit], [NOON, edit, ops]], false],
+        ["sooner, and no group lets them in", [[null, view, view], [NOON, view, null]], undefined],
+        // 改晚的：多出來的是自己的分享給的，正是要做的事。/ Made later: what is more comes from their own share, which is the very thing asked for.
+        ["later, with a group once it is over", [[null, edit, edit], [NOON, ops, edit, true], [EVENING, ops, ops]], false],
+        ["without an end from now on", [[null, edit, edit], [NOON, ops, edit, true]], undefined],
+    ];
+    for (const [what, moments, want] of cases) assert.equal(goesBackTo(looked([entry(5, "erin", moments, { named: true })]), 5)?.more, want, what);
 });
 
 test("keeping somebody out takes every group that lets them in: each is told once, the one they go by first", () => {

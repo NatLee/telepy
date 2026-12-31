@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use super::access::{self, Access};
 use super::change::{self, Line, Making, Request, Statement, Told};
 use super::menu::{Spot, Tunnel};
+use super::moments::{self, Stay};
 use super::terms::Terms;
 use super::tokens;
-use super::who::{Kind, Off, Who};
+use super::who::{Kind, Off, People, Who};
 use super::*;
 use crate::cli_def::Permission;
 use crate::settings::{Choice, Page, Setting, Tick};
@@ -30,11 +31,18 @@ pub(super) struct Giving<'a> {
 
 /// 沒有自己的設定時，給對方的一個群組。/ A group that gives them something without settings of their own.
 struct Gives<'a> {
+    id: Option<i64>,
     /// 名稱，寫成指令認得的樣子。/ Its name, as a command takes it.
     group: String,
     what: Access,
     /// 從什麼時候起；None = 現在就給。/ Since when; None = it does now.
     from: Option<&'a str>,
+}
+
+/// 自己的那一份結束之後，群組給的每一段（伺服器列的，照先後），一段一句。/ Every stretch of what groups give once their own has ended (as the server lists them, in turn), a sentence each.
+pub(super) fn then_each(name: &str, people: &People, all: &[Stay]) -> Vec<String> {
+    let first = all.first().and_then(|stay| Some(then_through(name, &people.giver(stay.held), &stay.gives()?, stay.from)));
+    first.into_iter().chain(all.iter().skip(1).filter_map(|stay| stay.told(people))).collect()
 }
 
 /// 自己的那一份結束之後，照哪個群組的、給什麼；`gap` = 中間進不來，到這時候才有。/ Once their own ends, which group counts and what it gives; `gap` = they are out in between, until this moment.
@@ -43,6 +51,14 @@ pub(super) fn then_through(name: &str, group: &str, what: &Access, gap: Option<&
         Some(from) => tr!("After that {name} is out until {}, and from then on has what {group} gives: {}.", access::short_moment(from, access::MINUTES), what.in_full()),
         None => tr!("After that, {name} has what {group} gives: {}.", what.in_full()),
     }
+}
+
+/// 伺服器說的那一段看得出是誰給的：寫著一個群組，而且照名單（`groups`）它一個就給得了那麼多。/ Whether a stretch as the server tells it shows who gives it: it names a group, and by the lists (`groups`) that one alone gives as much.
+fn shows_who_gives(stay: &Stay, groups: &[Gives]) -> bool {
+    let Some(id) = stay.held.at("group_id").as_i64() else { return false };
+    let accounts = |access: &Access| access.rights().1;
+    let alone = groups.iter().find(|group| group.id == Some(id)).map(|group| accounts(&group.what));
+    alone.zip(stay.gives()).is_none_or(|(alone, all)| accounts(&all).is_subset(&alone))
 }
 
 fn names_of(groups: &[Gives]) -> String {
@@ -71,7 +87,8 @@ impl<'a> Giving<'a> {
     /// How it will be: first what they can do and until when; then why it doesn't count now, where a permission that is only for a
     /// while goes back to, and what becomes of a group's settings. `called` = how they are called (a page has the email in its
     /// title, the line at the end says it); `lasts` = a length was said (`--for`) and Enter is still to come: it counts from there.
-    pub fn says(&self, called: &str, will: &Access, lasts: Option<i64>) -> Vec<String> {
+    /// `told` = 伺服器對要送的那個請求說的；設定頁上還沒問，照名單上的。/ What the server says about the very request that is sent; on the page it isn't asked yet, and it goes by the lists.
+    pub fn says(&self, called: &str, will: &Access, lasts: Option<i64>, told: Option<&Told>) -> Vec<String> {
         let whom = match self.who.kind {
             Kind::Person => called.to_string(),
             Kind::Group if self.who.members() == 0 => tr!("{called} (whoever joins it; nobody is in it now)"),
@@ -81,7 +98,7 @@ impl<'a> Giving<'a> {
         let first = lasts.map_or_else(|| access::with_end(&what, will, self.now), |secs| tr!("{what}, for {} from when you press Enter", until::spelled(secs)));
         let back = will.goes_back().map(|(until, after)| tr!("That permission is only until {}; then it goes back to: {}.", access::short_moment(until, access::MINUTES), after.in_short()));
         let instead = self.who.through().map(|_| tr!("From then on these settings count for {}, not those of {}.", self.who.name, names_of(&self.by_groups())));
-        std::iter::once(first).chain(self.not_for_all()).chain(back).chain(instead).chain(self.after_that(will)).collect()
+        std::iter::once(first).chain(self.not_for_all()).chain(back).chain(instead).chain(self.after_that(will, told)).collect()
     }
 
     /// 給了也不是馬上每個人都有的：帳號停用了、群組的分享暫停中、裡面有人照自己的設定。
@@ -108,28 +125,49 @@ impl<'a> Giving<'a> {
         let (next, end) = if through.is_some() { (row.at("after_end"), self.had.as_ref().and_then(|had| had.until.clone())) } else { (row.at("without_own"), None) };
         let id = next.at("group_id").as_i64();
         let now = self.on.people.lets_in(&self.who.name, None);
-        let given = |group: &&'a Who| Some(Gives { group: group.text(), what: Access::of(group.share.as_ref()?)?.ends_by(end.clone()), from: None });
+        let given = |group: &&'a Who| Some(Gives { id: Some(group.id), group: group.text(), what: Access::of(group.share.as_ref()?)?.ends_by(end.clone()), from: None });
         let mut all: Vec<Gives> = now.iter().filter_map(given).collect();
         if !now.iter().any(|group| Some(group.id) == id) {
-            all.extend(Access::of(next).map(|what| Gives { group: self.on.people.giver(next), what, from: next.at("from").as_str() }));
+            all.extend(Access::of(next).map(|what| Gives { id, group: self.on.people.giver(next), what, from: next.at("from").as_str() }));
         }
         // 兩份名單之間剛改過：照對方那一列寫的。/ It changed between the two lists: by what their row says.
         if all.is_empty() {
-            all.extend(through.zip(self.had.clone()).map(|(name, what)| Gives { group: format!("group:{name}"), what, from: None }));
+            all.extend(through.zip(self.had.clone()).map(|(name, what)| Gives { id: None, group: format!("group:{name}"), what, from: None }));
         }
         all
     }
 
-    /// 自己的這一份先結束的話，之後照到那時候還在給的群組；只剩一個時說得出給什麼，好幾個的話只說是哪幾個。
-    /// Should their own end first, the groups that still give by then count after it. With one of them left it can be told what that gives; of several only the names are said.
-    fn after_that(&self, will: &Access) -> Option<String> {
+    /// 自己的這一份先結束的話，之後照到那時候還在給的群組：哪幾個、各給什麼；那時候還沒開始的，說從什麼時候起。
+    /// Should their own end first, the groups that still give by then count after it: which ones, and what each of them gives; of one that hasn't begun by then, since when.
+    fn after_that(&self, will: &Access, told: Option<&Told>) -> Vec<String> {
         let name = &self.who.name;
-        let left: Vec<Gives> = self.by_groups().into_iter().filter(|one| one.what.lasts_longer(will)).collect();
-        match left.as_slice() {
-            [] => None,
-            [Gives { group, what, from }] => Some(then_through(name, group, what, will.gap(*from))),
-            several => Some(tr!("After that, {name} has what these groups give: {}.", names_of(several))),
+        // 問過伺服器的話，那之後的每一段都在它的回答裡，好幾個群組一起給的也算好了。第一段看不出是誰給的時候，那一段照名單上的（之後的還是照它說的）：跟自己的一樣多，
+        // 沒有自己的一刻；或好幾個群組合起來才有，而它只寫著給最多的那一個。
+        // Once the server was asked, every stretch from then on is in its answer, with what several groups give together in one. Where the first of them doesn't show who gives it, that one goes by the lists (and the later ones still by the
+        // answer): it is as much as their own and has no moment of its own, or only several groups together give it, and the answer names just the one that gives the most.
+        let listed = told.filter(|_| self.who.kind == Kind::Person).and_then(|told| moments::held_after(told.change(name)?, Some(will.until.as_deref()?)));
+        let mut left: Vec<Gives> = self.by_groups().into_iter().filter(|one| one.what.lasts_longer(will)).collect();
+        let mut later = Vec::new();
+        if let Some(all) = &listed {
+            let Some((first, rest)) = all.split_first().filter(|(first, _)| !shows_who_gives(first, &left)) else { return then_each(name, &self.on.people, all) };
+            // 那一段之後就什麼都沒有的話，每一個都到那時候為止。/ With nothing right after it, each of them ends by then.
+            if rest.first().is_none_or(|next| next.from != first.until) {
+                left.iter_mut().for_each(|one| one.what = one.what.clone().ends_by(first.until.map(str::to_string)));
+            }
+            later = rest.iter().filter_map(|stay| stay.told(&self.on.people)).collect();
         }
+        let first = match left.as_slice() {
+            [] => None,
+            [Gives { group, what, from, .. }] => Some(then_through(name, group, what, will.gap(*from))),
+            several => {
+                let one = |Gives { group, what, from, .. }: &Gives| match will.gap(*from) {
+                    Some(from) => tr!("{group} (from {} on: {what})", access::short_moment(from, access::MINUTES), what = what.in_full()),
+                    None => tr!("{group} ({what})", what = what.in_full()),
+                };
+                Some(tr!("After that, {name} has what these groups give: {}.", several.iter().map(one).collect::<Vec<_>>().join(ts!(", "))))
+            }
+        };
+        first.into_iter().chain(later).collect()
     }
 
     /// 這樣給了之後，會不會有哪一刻比現在多。自己有的，結束之後群組給什麼照伺服器說的（給得最多的那一段）；經由群組有的不必算：之後再回到群組，不會比現在的這一列多。
@@ -145,24 +183,26 @@ impl<'a> Giving<'a> {
 
     /// 對方現在有什麼，再從頭說一次之後會怎樣：說過的不算數了，看得出差在哪裡。
     /// What they have now, and then all of how it will be: once what was said no longer counts, the difference is in sight.
-    pub fn now_and_then(&self, will: &Access) -> Vec<String> {
+    pub fn now_and_then(&self, will: &Access, told: Option<&Told>) -> Vec<String> {
         let row = self.who.share.as_ref().unwrap_or(&Value::Null);
         let (who, had) = (self.who.called(), self.had.clone().map_or_else(|| ts!("no access").to_string(), |had| had.while_so(row).in_full()));
         let groups: Vec<Gives> = self.by_groups().into_iter().filter(|one| one.from.is_none()).collect();
         let now = if self.who.through().is_some() { tr!("{who} has now, through {}: {had}", names_of(&groups)) } else { tr!("{who} has now: {had}") };
-        std::iter::once(now).chain(self.says(&who, will, None)).collect()
+        std::iter::once(now).chain(self.says(&who, will, None, told)).collect()
     }
 
-    /// 要做的時候說的全部：對方會怎樣、還會牽動誰（`told` = 伺服器對要送的那個請求說的）。
-    /// All there is to say when it is to be done: how it will be for them, and who else changes (`told` = what the server says about the very request that is sent).
+    /// 要做的時候說的全部：對方會怎樣（照名單上的，設定頁說的就是那樣）、還會牽動誰，和伺服器對要送的那個請求說的（`told`）每一刻，對方的也在裡面，改不改都一樣的那幾段也算。
+    /// All there is to say when it is to be done: how it will be for them (by the lists, which is how the page says it), who else changes, and every moment the server tells of about the very request that is sent (`told`), theirs included, also where it is no other than without the change.
     pub fn statement(&self, will: &Access, told: &Told) -> Statement {
-        Statement { about: self.now_and_then(will), others: told.at_once().into_iter().chain(told.once_ended()).collect(), exactly: Some(told.others(None)), kept: told.kept() }
+        let then = self.after_that(will, Some(told)).into_iter().map(Line::from);
+        let exactly = told.others(None).into_iter().chain(told.named()).chain(then).collect();
+        Statement { about: self.now_and_then(will, None), others: told.at_once().into_iter().chain(told.once_ended()).collect(), exactly: Some(exactly), kept: told.kept() }
     }
 
     /// 這一頁的「結果」：會怎樣、還會牽動誰（`also`）；給更多而做不了的話（分享被關掉了，或這條通道要先確認是你、只能在網頁上），現在就說。
     /// The page's result: how it will be and who else changes (`also`); and when it gives more and can't be done here (sharing is turned off, or the tunnel confirms it's you first, which works only on the web), that is said now.
     pub fn result(&self, will: &Access, lasts: Option<i64>, also: Vec<String>) -> Vec<String> {
-        let mut out = self.says(&self.who.text(), will, lasts);
+        let mut out = self.says(&self.who.text(), will, lasts, None);
         out.extend(also);
         if self.on.people.less_only && self.gives_more(will, true) {
             out.push(ts!("This gives more than now, and Telepy won't do that: sharing is turned off for your account.").to_string());
@@ -235,7 +275,7 @@ impl Ahead {
     /// 這樣給、留下這些 token，按 Enter 的時候那一頁說的全部：答應的就是這些。/ All the page said when Enter was pressed, with this given and these tokens kept: that is what was agreed to.
     pub fn statement(&self, giving: &Giving, will: &Access, kept: &[i64]) -> Statement {
         let later = self.of(will.permission).map_or_else(|| self.once_ended(giving, will), Told::once_ended);
-        Statement { about: giving.now_and_then(will), others: self.others(will.permission, kept).into_iter().chain(later).collect(), exactly: None, kept: kept.to_vec() }
+        Statement { about: giving.now_and_then(will, None), others: self.others(will.permission, kept).into_iter().chain(later).collect(), exactly: None, kept: kept.to_vec() }
     }
 
     /// 整個結果都寫出來了。/ All of the result was in sight.
@@ -340,7 +380,6 @@ pub(super) fn page<'p>(giving: &'p Giving<'p>, sub: &str, settings: Vec<Setting>
 
 #[cfg(test)]
 mod tests {
-    use super::super::who::People;
     use super::*;
     use crate::lang::{Lang, Speaking};
 
@@ -574,10 +613,10 @@ mod tests {
         assert_eq!(all[1..], ["Also: x", more]);
     }
 
-    /// 群組的分享和帳號不是每次都照寫的那樣算：裡面有人有自己的設定、分享暫停中、帳號停用了；同時在幾個群組裡，只說是哪幾個；群組
+    /// 群組的分享和帳號不是每次都照寫的那樣算：裡面有人有自己的設定、分享暫停中、帳號停用了；同時在幾個群組裡，各給什麼；群組
     /// 的那一份之後才開始的，中間那一段說沒有。重新問的時候先說現在有什麼。
     /// What is given to a group or an account doesn't always count the way it is written: somebody in it has settings of their own, the
-    /// share is paused, the account is disabled; in several groups at once, only which ones is said; and what a group gives only later
+    /// share is paused, the account is disabled; in several groups at once, what each of them gives; and what a group gives only later
     /// leaves a gap, which is told. Asked again, what they have now comes first.
     #[test]
     fn what_does_not_count_for_everybody_is_told() {
@@ -631,7 +670,7 @@ mod tests {
             ("bob", vec![format!("After that, bob has what group:guild gives: edit, root, until {when}.")]),
             ("carol", vec![format!("After that carol is out until {when}, and from then on has what group:night-shift gives: edit, root, until {when}.")]),
             ("dave", vec!["Their account is disabled: none of this counts until an admin enables it again.".into()]),
-            ("erin", vec!["From then on these settings count for erin, not those of group:ops, group:leads.".into(), "After that, erin has what these groups give: group:ops, group:leads.".into()]),
+            ("erin", vec!["From then on these settings count for erin, not those of group:ops, group:leads.".into(), format!("After that, erin has what these groups give: group:ops (view, can't sign in, until {0}), group:leads (view, can't sign in, until {0}).", access::short_moment("2127-06-01T00:00:00Z", access::MINUTES))]),
             ("frank", vec!["From then on these settings count for frank, not those of group:ops.".into(), "After that, frank has what group:ops gives: view, can't sign in.".into()]),
             ("heidi", vec![format!("After that heidi is out until {when}, and from then on has what group:pager (group-id:20) gives: edit, root, until {when}.")]),
             ("ivan", vec!["From then on these settings count for ivan, not those of group:shift.".into(), format!("After that, ivan has what group:shift gives: view, can't sign in, until {when}.")]),
@@ -646,7 +685,7 @@ mod tests {
         ] {
             let giving = giving(&on, who);
             let called = if giving.who.kind == Kind::Person { who.to_string() } else { format!("{who} ({} now, and whoever joins later)", ui::count(giving.who.members(), noun::PERSON)) };
-            assert_eq!(giving.says(who, &short, None), std::iter::once(first(&called)).chain(rest).collect::<Vec<_>>());
+            assert_eq!(giving.says(who, &short, None, None), std::iter::once(first(&called)).chain(rest).collect::<Vec<_>>());
         }
         // 一直有自己的設定：群組給的到時候就沒有了的人，那之後比現在多。/ Settings of their own for good: more than now for one whose group's part is over by then.
         for (who, more) in [("ivan", true), ("frank", false)] {
@@ -656,18 +695,18 @@ mod tests {
         let given = giving(&on, "group:bob");
         let now = given.who.after(&json!({ "shares": [{ "group_id": 12, "active": true, "direct": 3 }, { "group_id": 19, "active": false, "mine": true, "direct": 1 }] }));
         let paused = "Paused: its members get nothing through it now. A group you made counts only while you own nas, or are an ADMIN on it directly or through a group the admins keep.";
-        assert_eq!(Giving { who: &now, ..given }.says("group:bob", &short, None)[1..], [paused, "Settings of their own go on counting for 1 person in it."]);
+        assert_eq!(Giving { who: &now, ..given }.says("group:bob", &short, None, None)[1..], [paused, "Settings of their own go on counting for 1 person in it."]);
         // 人的那一份不在群組的名單裡，就算編號一樣。/ A person's share is on no list of groups, not even under the same number.
         let bob = giving(&on, "bob").who;
         assert_eq!(bob.after(&json!({ "shares": [{ "group_id": 3, "active": false }] })), *bob);
         for (who, now) in [("bob", "bob (bob@example.com) has now: view, pi".to_string()), ("erin", format!("erin (erin@example.com) has now, through group:ops, group:leads: edit, pi, until {when}")), ("group:crew", "group:crew has now: no access".into())] {
-            let all = giving(&on, who).now_and_then(&short);
+            let all = giving(&on, who).now_and_then(&short, None);
             assert!(all[0] == now && all[1].contains("can see nas") && all.len() >= 2, "{who}: {all:?}");
         }
     }
 
-    /// 自己的設定結束之後靠誰：到那時候還在給的每一個群組，不管它現在就給還是之後才開始；只剩一個時說得出給什麼。
-    /// Whom they have it through once settings of their own are over: every group that still gives by then, whether it gives now or begins only later; with one left it can be told what that is.
+    /// 自己的設定結束之後靠誰：到那時候還在給的每一個群組各給什麼，不管它現在就給還是之後才開始。
+    /// Whom they have it through once settings of their own are over: what each group that still gives by then gives, whether it does now or begins only later.
     #[test]
     fn what_comes_after_their_own_is_what_still_gives_by_then() {
         let _said = Speaking::now(Lang::En);
@@ -705,15 +744,114 @@ mod tests {
         let short = Access { until: Some(day.into()), ..Access::NOTHING };
         for (who, now, rest) in [
             ("bob", "bob (bob@example.com) has now: view, pi".to_string(), vec![format!("After that bob is out until {}, and from then on has what group:ops (group-id:12) gives: edit, pi.", when(later))]),
-            ("carol", "carol (carol@example.com) has now: view, pi".into(), vec!["After that, carol has what these groups give: group:crew, group:night.".into()]),
+            ("carol", "carol (carol@example.com) has now: view, pi".into(), vec![format!("After that, carol has what these groups give: group:crew (view, pi), group:night (from {} on: admin, every account).", when(later))]),
             ("dave", format!("dave (dave@example.com) has now, through group:crew: view, pi, until {}", when(soon)), vec!["From then on these settings count for dave, not those of group:crew, group:pager.".into(), "After that, dave has what group:crew gives: view, pi.".into()]),
             ("erin", "erin (erin@example.com) has now: view, pi".into(), vec!["After that, erin has what group:crew gives: view, pi.".into()]),
             ("frank", format!("frank (frank@example.com) has now, through group:ops (group-id:11): view, pi, until {}", when(soon)), vec!["From then on these settings count for frank, not those of group:ops (group-id:11), group:night.".into(), format!("After that frank is out until {}, and from then on has what group:night gives: admin, every account.", when(later))]),
             ("grace", "grace (grace@example.com) has now: view, pi".into(), vec!["After that, grace has what group:night gives: admin, every account.".into()]),
             ("group:dave", "group:dave has now: view, pi".into(), vec![]),
         ] {
-            let all = giving(&on, who).now_and_then(&short);
+            let all = giving(&on, who).now_and_then(&short, None);
             assert_eq!((&all[0], &all[2..]), (&now, &rest[..]), "{who}");
+        }
+    }
+
+    /// 伺服器列出了每一刻，自己的結束之後就照它說的：給到什麼時候、再之後又換成哪個群組、或根本沒有了；第一段看不出是哪個群組給的（跟自己的一樣多，所以沒有另外
+    /// 列一刻）、或沒有列的，照名單上的。
+    /// Where the server lists every moment, what comes once their own is over is told by those: until when, which other group after that, or that there is nothing; where the first of them doesn't show which group
+    /// gives it (it is as much as their own, so there is no moment for it), or none are listed, it goes by the lists.
+    #[test]
+    fn what_comes_after_their_own_is_told_by_the_moments_the_server_lists() {
+        let _said = Speaking::now(Lang::En);
+        let on = nas(false);
+        let (noon, two, six) = ("2126-12-25T04:00:00Z", "2126-12-25T06:00:00Z", "2126-12-25T10:00:00Z");
+        let when = |at: &str| access::short_moment(at, access::MINUTES);
+        let will = Access { until: Some(noon.into()), ..Access::NOTHING };
+        let by = |level: &str, group: &str, id: i64| json!({ "permission_type": level, "accounts": ["pi"], "every_account": level == "admin", "expires_at": null, "group": group, "group_id": id });
+        let own = |level: &str| json!({ "permission_type": level, "accounts": ["pi"], "every_account": level == "admin", "expires_at": noon });
+        let (ops, night) = (by("admin", "ops", 12), by("edit", "night", 13));
+        let by_the_lists = "After that, dave has what group:ops gives: admin, every account.".to_string();
+        for (what, steps, want) in [
+            ("a group, until it ends as well", vec![(None, own("view")), (Some(noon), ops.clone()), (Some(two), Value::Null)], vec![format!("After that, dave has what group:ops gives: admin, every account, until {}.", when(two))]),
+            (
+                "one group and then another",
+                vec![(None, own("view")), (Some(noon), ops.clone()), (Some(two), night.clone())],
+                vec![format!("After that, dave has what group:ops gives: admin, every account, until {}.", when(two)), format!("From {} on, through group:night: edit, pi", when(two))],
+            ),
+            (
+                "nothing at first",
+                vec![(None, own("view")), (Some(noon), Value::Null), (Some(six), night.clone())],
+                vec![format!("After that dave is out until {}, and from then on has what group:night gives: edit, pi.", when(six))],
+            ),
+            ("nothing at all", vec![(None, own("view")), (Some(noon), Value::Null)], vec![]),
+            ("as much as their own", vec![(None, own("admin"))], vec![by_the_lists.clone()]),
+            // 之後的那一刻還是說得出來。/ The moment that comes later can be told all the same.
+            ("as much as their own, and another later", vec![(None, own("admin")), (Some(six), night.clone())], vec![by_the_lists.clone(), format!("From {} on, through group:night: edit, pi", when(six))]),
+            ("not listed", vec![], vec![by_the_lists]),
+        ] {
+            let steps: Vec<Value> = steps.iter().map(|(from, after)| json!({ "from": from, "before": own("view"), "after": after, "more": true })).collect();
+            let steps = if steps.is_empty() { Value::Null } else { json!(steps) };
+            let dave = json!({ "tunnel": { "id": 7, "name": "nas" }, "person": { "username": "dave" }, "group": null, "named": true, "before": own("view"), "after": own("view"), "later": null, "until": null, "steps": steps });
+            let all = giving(&on, "dave").now_and_then(&will, told(vec![dave], Vec::new()).as_ref());
+            assert_eq!(all[2..], want, "{what}");
+        }
+    }
+
+    /// 好幾個群組合起來才有的，每一刻只寫著給最多的那一個群組：各給什麼照名單說，不算在它一個頭上；它一個就給得了的，還是照那一刻說。之後什麼都沒有了的話，各寫到那時候。
+    /// What only several groups together give comes with the name of the one that gives the most: what each of them gives is told by the lists, and not put down to that one alone; where that one gives all of it, it is still told by the moment. When there is nothing after it, each is told with that end.
+    #[test]
+    fn what_several_groups_give_together_is_told_of_each() {
+        let _said = Speaking::now(Lang::En);
+        let (noon, six) = ("2126-12-25T04:00:00Z", "2126-12-25T10:00:00Z");
+        let when = |at: &str| access::short_moment(at, access::MINUTES);
+        let share = |id: i64, name: &str, level: &str, account: &str| json!({ "id": id + 20, "group_id": id, "name": name, "permission_type": level, "expires_at": null, "allowed_target_usernames": [{ "id": 11, "username": account }], "active": true, "mine": false, "owner": null, "direct": 0, "members": 1, "member_names": ["bob"] });
+        let own = json!({ "permission_type": "view", "accounts": ["pi"], "every_account": false, "expires_at": noon });
+        let bob = json!({ "id": 3, "username": "bob", "email": "bob@example.com", "is_active": true, "permission_type": "view", "expires_at": null, "allowed_target_usernames": [{ "id": 11, "username": "pi" }], "via_group": null, "without_own": null });
+        let people = People::of(&json!({ "users": [bob] }), &json!({ "users": [] }), &json!({ "shares": [share(12, "ops", "edit", "pi"), share(13, "night", "view", "root")], "groups": [] }), "me", "me");
+        let on = Tunnel { device: Device::of(&json!({ "id": 7, "host_friendly_name": "nas", "can_share": true })), people, accounts: vec![(11, "pi".into())], state: None };
+        let ops = |accounts: &[&str]| json!({ "permission_type": "edit", "accounts": accounts, "every_account": false, "expires_at": null, "group": "ops", "group_id": 12 });
+        let night = json!({ "permission_type": "view", "accounts": ["root"], "every_account": false, "expires_at": null, "group": "night", "group_id": 13 });
+        let will = Access { until: Some(noon.into()), ..Access::NOTHING };
+        for (what, steps, want) in [
+            ("both, for good", vec![(noon, ops(&["pi", "root"]))], vec!["After that, bob has what these groups give: group:ops (edit, pi), group:night (view, root).".to_string()]),
+            (
+                "both, and then one of them",
+                vec![(noon, ops(&["pi", "root"])), (six, night)],
+                vec!["After that, bob has what these groups give: group:ops (edit, pi), group:night (view, root).".into(), format!("From {} on, through group:night: view, root", when(six))],
+            ),
+            ("both, and then nothing", vec![(noon, ops(&["pi", "root"])), (six, Value::Null)], vec![format!("After that, bob has what these groups give: group:ops (edit, pi, until {0}), group:night (view, root, until {0}).", when(six))]),
+            ("no more than one of them gives", vec![(noon, ops(&["pi"]))], vec!["After that, bob has what group:ops gives: edit, pi.".into()]),
+        ] {
+            let first = json!({ "from": null, "before": own, "after": own, "more": false });
+            let steps: Vec<Value> = std::iter::once(first).chain(steps.iter().map(|(from, after)| json!({ "from": from, "before": own, "after": after, "more": true }))).collect();
+            let bob = json!({ "tunnel": { "id": 7, "name": "nas" }, "person": { "username": "bob" }, "group": null, "named": true, "before": own, "after": own, "later": null, "until": null, "steps": steps });
+            let all = giving(&on, "bob").now_and_then(&will, told(vec![bob], Vec::new()).as_ref());
+            assert_eq!(all[2..], want, "{what}");
+        }
+    }
+
+    /// 點名的人之後會怎樣，也是說過的話：兩次問之間變了，就不是同一份；改不改都一樣的那一段到什麼時候，問題裡寫了，所以也算。
+    /// What becomes of the one named is part of what was said as well: when that has changed between two askings, it isn't the same; so is until when it stays that way where it would be so without the change too, which the question tells.
+    #[test]
+    fn what_becomes_of_the_one_named_is_part_of_it() {
+        let _said = Speaking::now(Lang::En);
+        let on = nas(false);
+        let will = Access { until: Some("2126-12-25T10:40:00Z".into()), ..Access::NOTHING };
+        let view = json!({ "permission_type": "view", "accounts": ["pi"] });
+        let then = |level: &str, ends: &str| {
+            let given = json!({ "permission_type": level, "accounts": ["pi"], "group": "ops", "group_id": 12 });
+            let steps = [
+                json!({ "from": null, "before": view, "after": view, "more": false }),
+                json!({ "from": "2126-12-25T10:40:00Z", "before": view, "after": given, "more": true }),
+                json!({ "from": "2126-12-25T12:00:00Z", "before": given, "after": given, "more": false }),
+                json!({ "from": ends, "before": null, "after": null, "more": false }),
+            ];
+            let dave = json!({ "tunnel": { "id": 7, "name": "nas" }, "person": { "username": "dave" }, "group": null, "named": true, "before": view, "after": view, "later": null, "until": null, "steps": steps });
+            giving(&on, "dave").statement(&will, &told(vec![dave], Vec::new()).unwrap())
+        };
+        let (eight, ten) = ("2126-12-25T20:00:00Z", "2126-12-25T22:00:00Z");
+        for (what, other, same) in [("nothing changed", then("edit", eight), true), ("it gives more by now", then("admin", eight), false), ("it gives it for longer by now", then("edit", ten), false)] {
+            assert_eq!(then("edit", eight).same(&other), same, "{what}");
         }
     }
 

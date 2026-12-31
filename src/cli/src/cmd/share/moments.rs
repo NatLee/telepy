@@ -54,7 +54,7 @@ pub(super) struct Turn<'v> {
 }
 
 /// 伺服器寫的「有什麼」，能做的是什麼；None = 什麼都不能。/ What can be done with "what is held" as the server writes it; None = nothing.
-fn rights(held: &Value) -> Option<Rights> {
+pub(super) fn rights(held: &Value) -> Option<Rights> {
     Access::of(held).map(|has| has.rights())
 }
 
@@ -86,6 +86,21 @@ fn of_two(change: &Value) -> Vec<Stretch<'_>> {
     let now = Stretch { from: None, before: change.at("before"), after: change.at("after"), until: until.filter(|_| later.is_null()) };
     let then = later.at("from").as_str().map(|from| Stretch { from: Some(from), before: later.at("before"), after: later.at("after"), until });
     std::iter::once(now).chain(then).filter(|s| rights(s.before) != rights(s.after)).collect()
+}
+
+/// 從那一刻起（`at`），有沒有哪一刻改了的比不改的多。3.2 以前的伺服器只說得出一刻，和它到什麼時候為止。
+/// Whether at any moment from that one on (`at`) there is more with the change than without it. A server up to 3.2 tells of one moment only, and until when it is so.
+pub(super) fn more_from(change: &Value, at: &str) -> bool {
+    let at = table::parse_iso(at);
+    // 一直到下一個時刻都是那樣；沒有下一個，就不會結束。/ It is so until the next moment, and with none after it for good.
+    let goes_past = |next: &Value| next.as_str().is_none_or(|next| table::parse_iso(next) > at);
+    match change.at("steps").as_array() {
+        Some(steps) => {
+            let next = steps.iter().skip(1).map(|next| next.at("from")).chain([&Value::Null]);
+            steps.iter().zip(next).any(|(step, next)| step.at("more") == true && goes_past(next))
+        }
+        None => change.at("more") == true && goes_past(change.at("until")),
+    }
 }
 
 /// 改了之後，從那一刻起（`at`；None = 現在）有東西的每一段，照先後；一段都沒有 = 再也沒有了。None = 伺服器沒有列出每一刻。

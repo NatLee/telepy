@@ -782,7 +782,7 @@ async fn others_who_change_along_are_asked_about_once() {
 async fn a_script_changes_only_what_it_says() {
     let Some(lab) = Lab::start().await else { return };
     let (alice, bob, carol, dave, grace) = (lab.user("alice").await, lab.user("bob").await, lab.user("carol").await, lab.user("dave").await, lab.user("grace").await);
-    let _erin = lab.user("erin").await;
+    let (_erin, frank) = (lab.user("erin").await, lab.user("frank").await);
     let (nas, locked) = (tunnel(&lab, &alice, "nas").await, tunnel(&lab, &alice, "locked").await);
     let (pi, root) = (account(&lab, &alice, nas, "pi").await, account(&lab, &alice, nas, "root").await);
     give(&lab, &alice, nas, &bob, "view", json!({"allowed_target_username_ids": [pi]})).await;
@@ -790,6 +790,8 @@ async fn a_script_changes_only_what_it_says() {
     give(&lab, &alice, locked, &bob, "edit", json!({})).await;
     telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, locked, true).await.unwrap();
     give_group(&lab, &alice, "ops", &[&dave], nas, "edit").await;
+    give(&lab, &alice, nas, &frank, "view", json!({"allowed_target_username_ids": [pi]})).await;
+    give_group(&lab, &alice, "leads", &[&frank], nas, "admin").await;
     give_group(&lab, &carol, "carol-team", &[&grace], nas, "view").await;
     for name in ["deploy-bot", "nightly"] {
         tunnel_token(&lab, &carol, nas, name, "pi").await;
@@ -808,17 +810,26 @@ async fn a_script_changes_only_what_it_says() {
     let link = format!("only in the web app. https://127.0.0.1/tunnels/{locked}?tab=access");
     // 少了一個帳號，而裝置沒連上：金鑰還在上面。/ One account less while the device is away: its key is still on it.
     let away = "nas is offline: keys for the accounts they lost come off once it is back";
-    let cases: [(&[&str], i32, &str, &[&str], (i64, &str), &str); 20] = [
+    let more = "Once their own settings end, a group takes over and gives more than if you change nothing: frank";
+    let leads = "After that, frank has what group:leads gives: admin, every account.";
+    let cases: [(&[&str], i32, &str, &[&str], (i64, &str), &str); 25] = [
         (&["nas", "bob"], 2, "", &["Say what to change: --permission <level>", "bob has now on nas: view, pi, root (until "], (nas, "bob"), "view pi,root"),
         // 暫時的帳號留著就照原本的期限；寫進清單也不會變成一直給。/ A temporary account that stays keeps its end; naming it doesn't make it last.
         (&["nas", "bob", "--permission", "edit"], 0, "and change its settings, until you remove it", &[], (nas, "bob"), "edit pi,root"),
         (&["nas", "bob", "--account", "root", "--account", "pi", "--permission", "edit"], 0, "", &["Nothing to change: bob has exactly that on nas (edit, pi, root (until ", "Still only for a while: root (until "], (nas, "bob"), "edit pi,root"),
         (&["nas", "bob", "--account", "pi", "--for", "8h"], 0, "bob can sign in to nas as pi and change its settings, until ", &[away], (nas, "bob"), "edit pi until"),
         (&["nas", "bob", "--account", "root", "--until", "never"], 0, "bob can sign in to nas as root and change its settings, until you remove it", &[away], (nas, "bob"), "edit root"),
+        // 自己的先結束，群組給得更多：改短反而給更多，要先答應；馬上就給、本來說好只有一陣子的也是。/ Their own end first and a group gives more: made shorter, it gives more, which has to be agreed to; so is what is given at once and was meant for a while.
+        (&["nas", "frank", "--for", "8h"], 2, "", &[more, " has now: view, pi frank", leads, "add --yes."], (nas, "frank"), "view pi"),
+        (&["nas", "frank", "--permission", "admin", "--for", "8h"], 2, "", &[more, " has now: view, pi frank", leads, "add --yes."], (nas, "frank"), "view pi"),
+        (&["nas", "frank", "--for", "8h", "--yes"], 0, "frank can sign in to nas as pi, until ", &[leads], (nas, "frank"), "view pi until"),
         (&["nas", "erin", "--no-accounts"], 1, "", &["nas isn't shared with erin. To share it: telepy share add nas erin"], (nas, "erin"), ""),
         (&["nas", "dave", "--no-accounts"], 1, "", &["dave has nas only through group:ops", "telepy share edit nas group:ops", "telepy share add nas dave"], (nas, "dave"), ""),
         // 寫了群組，就等於寫了裡面的人。/ Naming a group is naming the people in it.
         (&["nas", "group:ops", "--account", "pi"], 0, "group:ops (1 person now, and whoever joins later) can sign in to nas as pi and change its settings, until you remove it", &[], (nas, "group:ops"), "edit pi"),
+        // 給一個群組更久：裡面的人那之後多出來的，就是要給的，不必先問。/ A group given it for longer: what the people in it have more by then is the very thing that is given, and isn't asked about.
+        (&["nas", "group:ops", "--for", "8h"], 0, "can sign in to nas as pi and change its settings, until ", &[], (nas, "group:ops"), "edit pi until"),
+        (&["nas", "group:ops", "--until", "never"], 0, "can sign in to nas as pi and change its settings, until you remove it", &[], (nas, "group:ops"), "edit pi"),
         (&["nas", "group:ops", "--keep-token", "x", "--no-accounts"], 1, "", &["tunnel tokens belong to one person each"], (nas, "group:ops"), "edit pi"),
         // 「管理」：只寫帳號沒有作用；降下來要說能用哪些帳號。/ An ADMIN: accounts alone have no effect; coming down, which accounts has to be said.
         (&["nas", "carol", "--account", "pi"], 2, "", &["carol is an ADMIN on nas now", "--permission view or --permission edit"], (nas, "carol"), "admin pi"),

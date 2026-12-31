@@ -62,7 +62,7 @@ export interface ShareModalSharedListProps {
     tunnelUsernames: ReverseServerUsername[];
     onEditTargetUsers: (payload: { userId: number; username: string; allowedIds: number[] }) => void;
     onUpdatePermission: (userId: number, value: string) => void;
-    onUpdateExpiry: (userId: number, expiresAt: string | null) => Promise<boolean>;
+    onUpdateExpiry: (row: SharedUserRow, expiresAt: string | null) => Promise<boolean>;
     onUnshare: (row: UnshareRow) => void;
     /** 把經由群組的分享改成他自己的（之後照這裡的設定）。/ Turn a share through a group into their own. */
     onOwnShare?: (row: SharedUserRow) => void;
@@ -191,7 +191,7 @@ export function ShareModalSharedList({
                                             expiresAt={until}
                                             editable={can.edit}
                                             noLaterThan={lessOnly ? (sharedUser.expires_at ?? null) : undefined}
-                                            onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
+                                            onChange={(value) => onUpdateExpiry(sharedUser, value)}
                                         />
                                     )}
                                     {/* 之後會怎麼變沒有告訴你的話，只看得到哪些是暫時的。/ Where how it changes later isn't told to you, only what is temporary shows. */}

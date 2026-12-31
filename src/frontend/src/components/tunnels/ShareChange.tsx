@@ -100,7 +100,7 @@ function ShareQuestionDialog({ isOpen, change, look, stale, answer }: AboutToAsk
         rest.length > 0 && <Ending key="rest" tokens={rest} />,
     ].filter(Boolean);
     return (
-        <ConfirmDialog isOpen={isOpen} onClose={() => answer(null)} onConfirm={() => answer(keep)} title={title} message={message} confirmText={confirmText} isDestructive={change.always || !onlyGives(look)}>
+        <ConfirmDialog isOpen={isOpen} onClose={() => answer(null)} onConfirm={() => answer(keep)} title={title} message={message} confirmText={confirmText} isDestructive={change.always === true || !onlyGives(look)}>
             {/* 上面那句話已經說完了：不留一塊空的。/ The message has said it all: no empty strip under it. */}
             {parts.length > 0 && <div className="space-y-4">{parts}</div>}
         </ConfirmDialog>

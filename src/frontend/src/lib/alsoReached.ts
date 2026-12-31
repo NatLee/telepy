@@ -9,7 +9,7 @@
  */
 import type { TranslationKey } from "@/locales/en";
 import { parseFallback, type Fallback, type Held } from "./fallback.ts";
-import { lasts, movesOf, parseStep, stepsOf, type Lasts, type Move, type Step } from "./moments.ts";
+import { lasts, movesOf, parseStep, same, stepsOf, type Lasts, type Move, type Step } from "./moments.ts";
 
 type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 type Raw = Record<string, unknown>;
@@ -56,13 +56,13 @@ export interface ReachedLine {
 export interface GoesBack {
     /** 現在有什麼、到什麼時候。/ What they have now, and until when. */
     now: Held & Lasts;
-    /** 照哪個群組、有什麼、到什麼時候；`more` = 馬上就比現在多。/ The group they go by, what it gives, and until when; `more` = more than now, at once. */
+    /** 照哪個群組、有什麼、到什麼時候；`more` = 比現在多。/ The group they go by, what it gives, and until when; `more` = more than now. */
     then: Fallback & Lasts;
     /** 「現在 → 之後」看不出來的：之後每一段跟不取消不一樣的，和那時照哪個群組。/ What "now → afterwards" can't show: every later stretch that differs from not stopping it, and the group they go by then. */
     later: (Move & { group: string | null })[];
     /** 讓對方進得來的每一個群組，照著的那個在最前面：要完全擋在外面，每一個都得處理。/ Every group that lets them in, the one they go by first: keeping them out altogether takes every one. */
     groups: WayIn[];
-    /** 有一刻會比不取消多。/ At some moment it is more than without stopping it. */
+    /** 有一刻群組給的比不改多。改晚期限時多出來的是自己的分享，不算。/ At some moment what the groups give is more than without the change. Where an end is made later, what is more comes from their own share, and doesn't count. */
     more: boolean;
 }
 
@@ -185,16 +185,18 @@ export function goesBackTo(look: Look, person: number): GoesBack | null {
     // 群組給的一樣的話，能做的不會變，可是「自己的分享」就到它的期限。/ Where the group gives the same, nothing changes in what they can do, yet their own share is over at its end.
     const own: Lasts = ends !== null && (turn.until === null || Date.parse(ends) < Date.parse(turn.until)) ? { until: ends, turns: false } : turn;
     const gives = lasts(change.moments, "after", given);
+    // 「現在 → 之後」畫的就是這一次改變：標記在「之後」那一格，下面不再說一次。/ "Now → afterwards" draws this very change: the mark goes on the "afterwards" card, and no line says it again.
+    const drawn = change.moves.find((move) => move.from === then.from && same(move.before, before));
     // 每一刻只寫著給最多的那個群組；其他的要靠伺服器說。/ A moment names only the group that gives the most; the others are the server's to tell.
     const [first, ...rest] = [then.by, ...change.moments.flatMap(({ by }) => by ?? [])].map((by): WayIn => ({ id: by.groupId, name: by.group, owner: by.owner }));
     const groups = new Map([first, ...change.via, ...rest].map((group) => [group.id, group]));
     return {
         now: { ...before, ...own },
         // 沒有列出每一刻的，到什麼時候寫在群組給的那一份裡。/ Where the moments aren't listed, until when is written on what the group gives.
-        then: { ...then.by, more: then.more && then.from === null, ...gives, until: gives.until ?? then.by.expiresAt },
-        later: change.moves.filter((move) => move.from !== null).map((move) => ({ ...plain(move), group: move.by?.group ?? null })),
+        then: { ...then.by, more: then.more && (then.from === null || drawn !== undefined), ...gives, until: gives.until ?? then.by.expiresAt },
+        later: change.moves.filter((move) => move.from !== null && move !== drawn).map((move) => ({ ...plain(move), group: move.by?.group ?? null })),
         groups: [...groups.values()],
-        more: change.moments.some((moment) => moment.more),
+        more: change.moments.some((moment) => moment.more && moment.by !== null),
     };
 }
 

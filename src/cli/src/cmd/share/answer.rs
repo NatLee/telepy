@@ -250,28 +250,15 @@ impl<'a> Approval<'a> {
     /// 自己的那一份到期之後，群組還給什麼、到什麼時候：伺服器說的每一段，好幾個群組一起給的也算好了。不能拿今天還給的來推：那個群組到時候可能也停了。`ends` = 自己的這一份。
     /// What groups still give once their own share has ended, and until when: every stretch as the server tells it, with what several give together in one. What gives today doesn't tell: that group may have stopped by then as well. `ends` = what is their own.
     fn after_that(&self, change: &Value, ends: &Access) -> Vec<String> {
-        let all = moments::held_after(change, ends.until.as_deref());
-        let later: Vec<String> = all.as_deref().and_then(<[Stay]>::split_first).into_iter().flat_map(|(_, rest)| self.later_on(rest)).collect();
-        self.right_after(ends, all.as_deref()).into_iter().chain(later).collect()
-    }
-
-    /// 其中的第一段。/ The first of them.
-    fn right_after(&self, ends: &Access, all: Option<&[Stay]>) -> Option<String> {
-        let who = self.who?;
-        let (then, gives, gap) = match all {
-            Some(all) => {
-                let then = all.first()?;
-                (then.held, then.gives()?, then.from)
-            }
-            // 沒有列出每一刻的伺服器：名單上那一列的下一段。只經由群組的人，那是先到期的那個群組結束之後還剩什麼：跟最後一個一起到期的，不是「在那之後」。
-            // A server that doesn't list the moments: the next stretch of their row in the lists. For one who comes in only through groups that is what is left once the first of them has ended: what ends with the last is not "after that".
-            None => {
-                let then = who.share.as_ref()?.at("after_end");
-                let gives = Access::of(then).filter(|gives| access::later(&gives.until, &ends.until))?;
-                (then, gives, ends.gap(then.at("from").as_str()))
-            }
-        };
-        Some(page::then_through(&who.name, &self.lists.people.giver(then), &gives, gap))
+        let Some(who) = self.who else { return Vec::new() };
+        if let Some(all) = moments::held_after(change, ends.until.as_deref()) {
+            return page::then_each(&who.name, &self.lists.people, &all);
+        }
+        // 沒有列出每一刻的伺服器：名單上那一列的下一段。只經由群組的人，那是先到期的那個群組結束之後還剩什麼：跟最後一個一起到期的，不是「在那之後」。
+        // A server that doesn't list the moments: the next stretch of their row in the lists. For one who comes in only through groups that is what is left once the first of them has ended: what ends with the last is not "after that".
+        let then = who.share.as_ref().unwrap_or(&Value::Null).at("after_end");
+        let gives = Access::of(then).filter(|gives| access::later(&gives.until, &ends.until));
+        gives.map(|gives| page::then_through(&who.name, &self.lists.people.giver(then), &gives, ends.gap(then.at("from").as_str()))).into_iter().collect()
     }
 
     /// 第一句：對方能做什麼、多久。頁面的標題已經有 email，在那裡只寫名字。
