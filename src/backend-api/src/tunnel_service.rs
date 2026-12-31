@@ -316,7 +316,9 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             m.insert("t_gw_keys", sh_quote(&ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(String::as_str).collect::<Vec<_>>().join(" ")));
             m.insert("t_old_install", ctx.old_install.clone().unwrap_or_default());
             // 填完變數才放進去（填變數的規則會動到 `$`）。/ In after the substitution (which would touch its `$`).
-            safe_substitute(POSIX, &m).replace(crate::device_install::conf::SSH_WORDS_MARK, crate::device_install::conf::SSH_WORDS)
+            safe_substitute(POSIX, &m)
+                .replace(crate::device_install::conf::SSH_WORDS_MARK, crate::device_install::conf::SSH_WORDS)
+                .replace(crate::device_install::conf::FORGET_PINS_MARK, crate::device_install::conf::forget_pins())
         }
         Platform::Windows => {
             m.insert("t_key", ps_quote(&key_body(&tunnel.key)));
@@ -940,6 +942,10 @@ mod tests {
             assert!(sh.contains(kept), "{kept} survives");
         }
         assert!(sh.starts_with("# telepy-remove-tunnel"), "the marker that keeps the script out of its own process match");
+        // 刪除用的是啟動腳本裡的那一支，整支放進去了。/ The delete has the launcher's own function, all of it.
+        let pins = crate::device_install::conf::forget_pins();
+        assert!(pins.starts_with("\nforget_pins() {\n") && pins.ends_with("\n}\n") && pins.contains("PINS=gone"), "{pins}");
+        assert!(sh.contains(pins) && !sh.contains("# @@telepy_"), "{sh}");
         let ps = render(Platform::Windows, &tunnel(), Mode::Delete, &ctx);
         assert!(ps.contains("$TunnelId = 7\n$TunnelPort = 40001\n$TunnelKey = 'AAAAC3Nza+/='"), "{ps}");
         assert!(!ps.contains("${t_"));

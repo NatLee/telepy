@@ -299,7 +299,7 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 
 ### Removing it
 
-**On the device**, run `sh ~/.ssh/telepy-<id>.sh uninstall` as the account the tunnel runs as (the install prints the exact line at the end; it asks for sudo itself when the service is a system one). It stops and removes the service and the files the install made. For dbclient, it removes exactly the known_hosts lines the install added, nothing else.
+**On the device**, run `sh ~/.ssh/telepy-<id>.sh uninstall` as the account the tunnel runs as (the install prints the exact line at the end; it asks for sudo itself when the service is a system one). It stops and removes the service and the files the install made. For dbclient, it removes only the known_hosts lines the install added, and leaves those another tunnel here still needs.
 
 Two things outlive the install, and at a terminal it asks about each (the default is to keep):
 
@@ -363,7 +363,7 @@ These details matter when dbclient runs the tunnel, because nothing better is th
 - **Keepalive**: dbclient uses its own `-K 30`, which disconnects after three unanswered probes. It isn't affected by the ppoll bug and never gets compat mode.
 - **Its own key format**: dbclient 2022.82 can't read an OpenSSH-format private key (`Exited: String too long`, measured), so the two clients keep separate key files. With `dropbearconvert` the key is converted and the device keeps its tunnel; without it, a new key means a new device in Telepy's eyes, and the script says so. Stock OpenWrt has no `dropbearconvert`.
 - **known_hosts**: dbclient has no `UserKnownHostsFile` or `HostKeyAlias`, so the gateway's host key goes into the run-as account's `~/.ssh/known_hosts` as `<gateway host> <type> <key>`. No comment is allowed after the key: dbclient decodes the rest of the line as the key, and a comment makes it mismatch (measured).
-- **Only those lines**: the lines added are listed in the install record as `KNOWN_HOSTS_LINE=`, and both the uninstall script and tunnel deletion remove only those.
+- **Only those lines**: the lines added are listed in the install record as `KNOWN_HOSTS_LINE=`, and both the uninstall script and tunnel deletion remove only those. A line that another tunnel on this device still needs stays until that tunnel is removed too.
 - **Ed25519**: the script makes the tunnel key with `dropbearkey -t ed25519`. A Dropbear built without ed25519 (an option some small-flash images turn off) can't, and the script stops at the key step, before the token is used.
 - **Name clashes**: dbclient compares host names, not ports. If the same host name already has a different key of the same type, the script stops and explains.
 - **A fixed path**: the service names `/usr/bin/dbclient` itself. On stock OpenWrt `ssh` points to dropbear, but a later `opkg install openssh-client` replaces it with OpenSSH; a service calling `ssh` would then run OpenSSH with dbclient's arguments (`-K 30 -I 0` read as other options, ending in a connection to `0.0.0.30`).

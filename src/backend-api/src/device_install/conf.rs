@@ -27,6 +27,17 @@ pub const INSTALL_LIB_MARK: &str = "# @@telepy_install_lib@@\n";
 pub const SSH_WORDS: &str = include_str!("../../templates/ssh_words.sh");
 /// 腳本裡放它的那一行。/ The line of a script where it goes.
 pub const SSH_WORDS_MARK: &str = "# @@telepy_ssh_words@@\n";
+
+/// 放 [`forget_pins`] 的地方（`remove_tunnel.sh`）。/ Where [`forget_pins`] goes (`remove_tunnel.sh`).
+pub const FORGET_PINS_MARK: &str = "# @@telepy_forget_pins@@\n";
+
+/// 啟動腳本裡的 `forget_pins`。從 Telepy 刪通道的腳本用同一支：在裝置上移除、或從這裡刪，動到的是同樣那幾行。
+/// The launcher's `forget_pins`. The script that deletes a tunnel from Telepy has the same one: whether it is uninstalled on the device or deleted here, the same lines are touched.
+pub fn forget_pins() -> &'static str {
+    const END: &str = "\n}\n";
+    let from = LAUNCHER.find("\nforget_pins() {\n").and_then(|at| LAUNCHER.get(at..)).unwrap_or_default();
+    from.find(END).and_then(|end| from.get(..end.saturating_add(END.len()))).unwrap_or_default()
+}
 /// 同一件事在 Windows 上（引號規則不同，讀出來的事實一樣）。/ The same for Windows: other quoting, the same facts.
 pub const SSH_WORDS_PS: &str = include_str!("../../templates/ssh_words.ps1");
 
@@ -1113,6 +1124,182 @@ mod tests {
                 let left: Vec<String> = std::fs::read_dir(d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("telepy-k7m2q9xd") && *n != "telepy-k7m2q9xd.authorized.old" && c.status != 64).collect();
                 assert!(left.is_empty(), "no working file is left behind: {left:?}: {what}");
             }
+        }
+    }
+
+    /// 同一個帳號的兩條通道都用 dbclient 連同一個 gateway：認得它的那幾行 known_hosts 只有一份，只有先裝的那條記著。先裝的走了，還要用的那條接手記下，它走的時候才拿掉。
+    /// 主人自己的行一個字都不變；另一條用不到的（別的 gateway、別的 client、別的 known_hosts），那幾行就照樣跟著走。
+    /// Two tunnels of one account dial one gateway with dbclient: the known_hosts lines it is known by are there once, and only the one that joined first lists them. When
+    /// that one goes, the other, which still needs them, lists them from then on, and they go with it. The owner's own lines don't change by a letter; and when the other
+    /// one has no use for them (another gateway, another client, another known_hosts) they go as ever.
+    #[test]
+    fn a_host_key_line_two_tunnels_read_goes_with_the_last_of_them() {
+        use std::os::unix::fs::PermissionsExt;
+        const BEFORE: &str = "# my own\nnas.lan ssh-ed25519 AAAAC3NAS\ngw.example ssh-ed25519 AAAAC3GATEWAY\ngw.example ssh-rsa AAAAB3GATEWAY\ngw.example.org ssh-rsa AAAAB3OTHER\n";
+        const MINE: &str = "# my own\nnas.lan ssh-ed25519 AAAAC3NAS\ngw.example.org ssh-rsa AAAAB3OTHER\n";
+        const LINES: [&str; 2] = ["KNOWN_HOSTS_LINE=gw.example ssh-ed25519 AAAAC3GATEWAY\n", "KNOWN_HOSTS_LINE=gw.example ssh-rsa AAAAB3GATEWAY\n"];
+        // 兩條各在哪裡：同一個資料夾；要走的那條在別處，而且是另一個帳號（root）來移除；或另一條在別處（`--ssh-dir`），從 crontab 或正在跑的迴圈看得出來。
+        // Where the two are: in one folder; the one that goes elsewhere, and removed by another account (root); or the other one elsewhere (`--ssh-dir`), told by the crontab or by its running loop.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Where {
+            Together,
+            GoesElsewhere,
+            InTheCrontab,
+            Running,
+        }
+        use Where::*;
+        // 另一條的設定檔（`{kh}` = 那個 known_hosts）；接手的話，檔案後面多了什麼。
+        // The other one's settings (`{kh}`: that known_hosts); what is added to the file when it takes over.
+        struct Case {
+            name: &'static str,
+            other: &'static str,
+            added: Option<String>,
+            at: Where,
+        }
+        const DBCLIENT: &str = "FORMAT=1\nINSTALL_ID=xa6r6xpj\nCLIENT=dbclient\nCLIENT_BIN={bin}\nGATEWAY_USER=telepy\nGATEWAY_HOST=gw.example\nFORWARD=localhost:22\nSERVICE=loop\nDBCLIENT_KNOWN_HOSTS={kh}\n";
+        let both = || Some(LINES.concat());
+        let cases = [
+            Case { name: "the same gateway with dbclient", other: DBCLIENT, added: both(), at: Together },
+            Case { name: "in the folder of that known_hosts, which is not where whoever removes the first one lives", other: DBCLIENT, added: both(), at: GoesElsewhere },
+            Case { name: "in a folder of its own that the crontab names", other: DBCLIENT, added: both(), at: InTheCrontab },
+            Case { name: "in a folder of its own, running", other: DBCLIENT, added: both(), at: Running },
+            Case { name: "settings of a join up to 2.40, no newline at the end", other: "INSTALL_ID=xa6r6xpj\nGATEWAY=telepy@gw.example:24242\nCLIENT=dbclient 2022.82\nDBCLIENT_KNOWN_HOSTS={kh}", added: Some(format!("\n{}", LINES.concat())), at: Together },
+            Case { name: "one of the two lines is on its list already", other: "KNOWN_HOSTS_LINE=gw.example ssh-ed25519 AAAAC3GATEWAY\n{dbclient}", added: Some(LINES[1].into()), at: Together },
+            Case { name: "a service of the person's own, which names no known_hosts", other: "CLIENT=dbclient\nGATEWAY_HOST=gw.example\n", added: Some(format!("DBCLIENT_KNOWN_HOSTS={{kh}}\n{}", LINES.concat())), at: Together },
+            Case { name: "that known_hosts under another name", other: "CLIENT=dbclient\nGATEWAY_HOST=gw.example\nDBCLIENT_KNOWN_HOSTS={kh}.link\n", added: both(), at: Together },
+            Case { name: "another gateway", other: "CLIENT=dbclient\nGATEWAY_HOST=gw.example.org\nDBCLIENT_KNOWN_HOSTS={kh}\n", added: None, at: Together },
+            Case { name: "another gateway since its settings were changed", other: "GATEWAY_HOST=gw.example\n{dbclient}GATEWAY_HOST=gw.example.org\n", added: None, at: Together },
+            Case { name: "another client, which has a known_hosts of its own", other: "CLIENT=openssh\nGATEWAY_HOST=gw.example\nDBCLIENT_KNOWN_HOSTS={kh}\n", added: None, at: Together },
+            Case { name: "another account's known_hosts", other: "CLIENT=dbclient\nGATEWAY_HOST=gw.example\nDBCLIENT_KNOWN_HOSTS={kh}.pi\n", added: None, at: Together },
+        ];
+        for (sh, c) in shells().into_iter().flat_map(|sh| cases.iter().map(move |c| (sh, c))) {
+            let dir = tempfile::tempdir().unwrap();
+            let (ssh, bin) = (dir.path().join(".ssh"), dir.path().join("bin"));
+            let own = if c.at == GoesElsewhere { dir.path().join("tunnel files") } else { ssh.clone() };
+            let theirs_in = if matches!(c.at, InTheCrontab | Running) { dir.path().join("my tunnels/of box") } else { ssh.clone() };
+            let home = if c.at == GoesElsewhere { dir.path().join("root") } else { dir.path().to_path_buf() };
+            for d in [&ssh, &bin, &own, &theirs_in, &home] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let job = format!("@reboot /bin/sh '{}/telepy-xa6r6xpj.sh' run >/dev/null 2>&1", theirs_in.display());
+            let crontab = if c.at == InTheCrontab { format!("#!/bin/sh\n[ \"$1\" != -l ] || echo \"{job}\"\n") } else { "#!/bin/sh\nexit 1\n".into() };
+            for (name, body) in [("client", "#!/bin/sh\nexit 1\n"), ("crontab", crontab.as_str())] {
+                std::fs::write(bin.join(name), body).unwrap();
+                std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let kh = ssh.join("known_hosts");
+            std::fs::write(&kh, BEFORE).unwrap();
+            std::os::unix::fs::symlink("known_hosts", ssh.join("known_hosts.link")).unwrap();
+            std::fs::write(ssh.join("known_hosts.pi"), BEFORE).unwrap();
+            let fill = |text: &str| text.replace("{dbclient}", DBCLIENT).replace("{kh}", &kh.display().to_string()).replace("{bin}", &bin.join("client").display().to_string());
+            let settings = |folder: &std::path::Path, id: &str, text: &str| {
+                std::fs::write(folder.join(format!("telepy-{id}.sh")), LAUNCHER).unwrap();
+                std::fs::write(folder.join(format!("telepy-{id}.install")), text).unwrap();
+            };
+            let other = fill(c.other);
+            settings(&own, "k7m2q9xd", &fill(&format!("{}{}", DBCLIENT.replace("xa6r6xpj", "k7m2q9xd"), LINES.concat())));
+            settings(&theirs_in, "xa6r6xpj", &other);
+            let running = (c.at == Running).then(|| std::process::Command::new(sh).arg(theirs_in.join("telepy-xa6r6xpj.sh")).arg("run").env("HOME", dir.path()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+            let uninstall = |folder: &std::path::Path, id: &str| {
+                let o = std::process::Command::new(sh)
+                    .arg(folder.join(format!("telepy-{id}.sh")))
+                    .args(["uninstall", "--keep-keys"])
+                    .env("HOME", &home)
+                    .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                    .env("GREP_OPTIONS", "-m1 --color=always")
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                assert_eq!((o.status.code(), folder.join(format!("telepy-{id}.install")).exists()), (Some(0), false), "{sh} / {}: {out}", c.name);
+                out
+            };
+            let what = format!("{sh} / {}", c.name);
+            let out = uninstall(&own, "k7m2q9xd");
+            let theirs = std::fs::read_to_string(theirs_in.join("telepy-xa6r6xpj.install")).unwrap();
+            assert_eq!(theirs, format!("{other}{}", fill(c.added.as_deref().unwrap_or_default())), "{what}");
+            assert_eq!(std::fs::read_to_string(&kh).unwrap(), if c.added.is_some() { BEFORE } else { MINE }, "{what}");
+            assert_eq!(out.contains("Kept the gateway's host key in") && out.contains("telepy-xa6r6xpj.install still uses it"), c.added.is_some(), "{what}: {out}");
+            // 舊格式的那份沒有這支啟動腳本可跑。/ Settings of the older form have no such launcher to run.
+            if c.added.is_some() && theirs.contains("FORMAT=1\n") {
+                uninstall(&theirs_in, "xa6r6xpj");
+                assert_eq!(std::fs::read_to_string(&kh).unwrap(), MINE, "{what}: they go with the last one");
+            }
+            if let Some(mut loop_) = running {
+                let _ = (loop_.kill(), loop_.wait());
+            }
+            let left: Vec<String> = std::fs::read_dir(&ssh).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("known_hosts.telepy")).collect();
+            assert!(left.is_empty(), "{what}: working files left behind: {left:?}");
+        }
+    }
+
+    /// known_hosts 寫不進去（唯讀，或磁碟滿了）：主人的檔案一個字都不少，並且說出來。
+    /// A known_hosts that can't be written (read-only, or a full disk): nothing of the owner's file is lost, and it is said.
+    #[test]
+    fn a_known_hosts_that_cannot_be_written_stays_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        const LINE: &str = "gw.example ssh-ed25519 AAAAC3GATEWAY\n";
+        const NAS: &str = "nas.lan ssh-ed25519 AAAAC3NAS\n";
+        let both = format!("{NAS}{LINE}");
+        // 原本的檔案、檔案的權限、在 `forget_pins` 之前先做的事，之後的檔案與 `PINS`；最後：有沒有留下一份原本的。那些事：新內容（`printf '%s'`）只寫得進一部分；檔案一清空就什麼都寫不進去了（`ulimit -f 0`，跟磁碟滿了一樣）；
+        // 有人在算新內容的時候加了一行。
+        // The file, its mode, what is done before `forget_pins`, and the file and `PINS` afterwards; last, whether a copy of what it was is kept. What is done: only part of the new text (`printf '%s'`) gets in; once the
+        // file was emptied nothing gets in any more (`ulimit -f 0`, as with a full disk); somebody adds a line while the new text is being made.
+        const SHORT: &str = r#"printf() { case "$1" in '%s') command printf '%.9s' "$2" ;; *) command printf "$@" ;; esac; }"#;
+        const FULL: &str = r#"trap '' XFSZ; cat() { [ -s "$PINS_AT" ] || ulimit -S -f 0; command cat "$@"; }"#;
+        const ADDED: &str = r#"awk() { command awk "$@"; [ -z "$FP_GO" ] || echo 'new.lan ssh-rsa AAAAB3NEW' >> "$PINS_AT"; }"#;
+        let cases: [(&str, String, u32, &str, String, &str, bool); 8] = [
+            ("it works", both.clone(), 0o600, "", NAS.into(), "gone", false),
+            ("nothing else is in it", LINE.into(), 0o600, "", String::new(), "gone", false),
+            ("the owner has the same line a second time", format!("{both}{LINE}"), 0o600, "", both.clone(), "gone", false),
+            ("the lines are gone already", NAS.into(), 0o600, "", NAS.into(), "", false),
+            ("it may not be written", both.clone(), 0o400, "", both.clone(), "failed", false),
+            ("only part of it gets in", both.clone(), 0o600, SHORT, both.clone(), "failed", false),
+            ("nothing gets in any more", both.clone(), 0o600, FULL, String::new(), "failed", true),
+            ("somebody adds a host meanwhile", both.clone(), 0o600, ADDED, format!("{both}new.lan ssh-rsa AAAAB3NEW\n"), "failed", false),
+        ];
+        for (sh, (name, text, mode, first, after, pins, kept)) in shells().into_iter().flat_map(|sh| cases.iter().map(move |c| (sh, c))) {
+            let what = format!("{sh} / {name}");
+            let dir = tempfile::tempdir().unwrap();
+            let (kh, settings) = (dir.path().join("known_hosts"), dir.path().join("telepy-k7m2q9xd.install"));
+            std::fs::write(&kh, text).unwrap();
+            std::fs::set_permissions(&kh, std::fs::Permissions::from_mode(*mode)).unwrap();
+            if *mode == 0o400 && std::fs::OpenOptions::new().append(true).open(&kh).is_ok() {
+                // root 什麼都寫得進去。/ Root can write anything.
+                continue;
+            }
+            std::fs::write(&settings, format!("DBCLIENT_KNOWN_HOSTS={}\nKNOWN_HOSTS_LINE={LINE}", kh.display())).unwrap();
+            let script = format!("{}\n{first}\nforget_pins \"$1\" ''\necho \"$PINS|$PINS_OLD\"\n", forget_pins());
+            let o = std::process::Command::new(sh).args(["-c", &script, "sh"]).arg(&settings).env("HOME", dir.path()).stdin(std::process::Stdio::null()).output().unwrap();
+            let out = String::from_utf8_lossy(&o.stdout);
+            let (did, copy) = out.trim_end().split_once('|').unwrap_or_else(|| panic!("{what}: {out}{}", String::from_utf8_lossy(&o.stderr)));
+            assert_eq!((std::fs::read_to_string(&kh).unwrap().as_str(), did), (after.as_str(), *pins), "{what}");
+            assert_eq!(if copy.is_empty() { None } else { Some(std::fs::read_to_string(copy).unwrap()) }, kept.then(|| text.clone()), "{what}: the copy of what it was");
+            let files = std::fs::read_dir(dir.path()).unwrap().count();
+            assert_eq!(files, if *kept { 3 } else { 2 }, "{what}: working files left behind");
+        }
+    }
+
+    /// 拿不掉的時候，移除的人要知道是哪個檔案。/ When they can't be taken out, whoever uninstalls is told which file it is.
+    #[test]
+    fn an_uninstall_says_which_known_hosts_it_could_not_change() {
+        use std::os::unix::fs::PermissionsExt;
+        for sh in shells() {
+            let dir = tempfile::tempdir().unwrap();
+            let kh = dir.path().join("known_hosts");
+            std::fs::write(&kh, "gw.example ssh-ed25519 AAAAC3GATEWAY\n").unwrap();
+            std::fs::set_permissions(&kh, std::fs::Permissions::from_mode(0o400)).unwrap();
+            if std::fs::OpenOptions::new().append(true).open(&kh).is_ok() {
+                // root 什麼都寫得進去。/ Root can write anything.
+                return;
+            }
+            std::fs::write(dir.path().join("telepy-k7m2q9xd.sh"), LAUNCHER).unwrap();
+            let text = format!("FORMAT=1\nINSTALL_ID=k7m2q9xd\nCLIENT=dbclient\nCLIENT_BIN=/usr/bin/false\nGATEWAY_USER=telepy\nGATEWAY_HOST=gw.example\nFORWARD=localhost:22\nSERVICE=loop\nDBCLIENT_KNOWN_HOSTS={}\nKNOWN_HOSTS_LINE=gw.example ssh-ed25519 AAAAC3GATEWAY\n", kh.display());
+            std::fs::write(dir.path().join("telepy-k7m2q9xd.install"), text).unwrap();
+            let o = std::process::Command::new(sh).arg(dir.path().join("telepy-k7m2q9xd.sh")).args(["uninstall", "--keep-keys"]).env("HOME", dir.path()).stdin(std::process::Stdio::null()).output().unwrap();
+            let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            assert_eq!(o.status.code(), Some(1), "{sh}: {out}");
+            assert!(out.contains(&format!("Could not take the gateway's host key out of {}.\n", kh.display())), "{sh}: {out}");
         }
     }
 

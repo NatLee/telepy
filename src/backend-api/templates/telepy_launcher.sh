@@ -526,6 +526,99 @@ tell_telepy() {
     rm -f "$tt_out"
 }
 
+# --- the gateway's host key, for dbclient -----------------------------------------------------------------------
+# dbclient reads only the account's own known_hosts, so every tunnel of the account reads the same lines there. The join
+# put the gateway's host keys in, and only the settings of the install that added a line list it (KNOWN_HOSTS_LINE=...).
+# forget_pins <settings file> <text> takes out what those settings list and no other line. One that another install here
+# still dials the same gateway by stays; that install lists it from now on, so it goes with that one.
+# <text>: whatever starts programs here (service files, jobs, what is running). An install may keep its files in any
+# folder (--ssh-dir), so every folder that <text> names a Telepy file in is looked in, besides the known ones.
+# Settings this account cannot read don't count: their tunnel runs as another account and reads that one's known_hosts.
+# Sets PINS_AT (the known_hosts), PINS (gone, failed, or empty: none had to go), PINS_FOR (the settings that still need
+# some) and PINS_OLD (only when the file could be neither changed nor put back: the copy of what it was).
+# The script that deletes a tunnel from Telepy runs this same function.
+forget_pins() {
+    PINS=""; PINS_FOR=""; PINS_OLD=""
+    # The last one counts, as when the launcher reads them.
+    fp_last() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1; }
+    PINS_AT=$(fp_last DBCLIENT_KNOWN_HOSTS "$1")
+    [ -n "$PINS_AT" ] && [ -f "$PINS_AT" ] || return 0
+    # A folder's name may hold spaces, in quotes or not, so where a path begins can't be told: every "/" before the file's
+    # name is tried, and one that begins no path leads to no folder.
+    fp_dirs=$(printf '%s\n' "$2" | LC_ALL=C awk '{
+        while ((at = index($0, "/telepy")) > 0) {
+            for (i = 1; i < at; i++) if (substr($0, i, 1) == "/") print substr($0, i, at - i)
+            $0 = substr($0, at + 7)
+        }
+    }' | sort -u)
+    # <gateway>|<settings file> of every other install that reads this same known_hosts, or doesn't say which one.
+    fp_users=$(printf '%s\n' "${1%/*}" "${PINS_AT%/*}" "$HOME/.ssh" "$fp_dirs" | while IFS= read -r fp_d; do
+        for fp_f in "$fp_d"/telepy-*.install; do
+            [ -n "$fp_d" ] && [ -r "$fp_f" ] && [ "${fp_f##*/}" != "${1##*/}" ] || continue
+            # (With the opening bracket: bash 3.2 loses count of one in a case inside $( ).)
+            case "$(fp_last CLIENT "$fp_f")" in (dbclient*) ;; (*) continue ;; esac
+            fp_at=$(fp_last DBCLIENT_KNOWN_HOSTS "$fp_f")
+            [ -z "$fp_at" ] || [ "$fp_at" -ef "$PINS_AT" ] || continue
+            fp_gw=$(fp_last GATEWAY_HOST "$fp_f")
+            # GATEWAY=user@host:port is how a join up to 2.40 wrote it.
+            [ -n "$fp_gw" ] || fp_gw=$(fp_last GATEWAY "$fp_f" | sed -n 's/^[^@]*@\(.*\):[0-9]*$/\1/p')
+            printf '%s|%s\n' "$fp_gw" "$fp_f"
+        done
+    done)
+    fp_go=""
+    while IFS= read -r fp_line; do
+        [ -n "$fp_line" ] || continue
+        fp_heir=$(printf '%s\n' "$fp_users" | awk -F '|' -v gw="${fp_line%% *}" '$1 == gw { print substr($0, length($1) + 2); exit }')
+        if [ -z "$fp_heir" ]; then
+            fp_go="$fp_go$fp_line
+"
+            continue
+        fi
+        [ -z "$(tail -c 1 "$fp_heir")" ] || printf '\n' >> "$fp_heir"
+        grep -q '^DBCLIENT_KNOWN_HOSTS=' "$fp_heir" || printf 'DBCLIENT_KNOWN_HOSTS=%s\n' "$PINS_AT" >> "$fp_heir"
+        grep -qxF -- "KNOWN_HOSTS_LINE=$fp_line" "$fp_heir" || printf 'KNOWN_HOSTS_LINE=%s\n' "$fp_line" >> "$fp_heir"
+        case " $PINS_FOR " in *" $fp_heir "*) ;; *) PINS_FOR="$PINS_FOR $fp_heir" ;; esac
+    done 2>/dev/null <<FP_LISTED
+$(sed -n 's/^KNOWN_HOSTS_LINE=//p' "$1")
+FP_LISTED
+    [ -n "$fp_go" ] || return 0
+    # In place, so the file keeps its owner, its mode and, where it is a link, its place. A copy is made first and goes back
+    # when the write fails (a full disk). Nothing is written when the copy is not whole, or somebody else changed the file.
+    PINS=failed; fp_old="$PINS_AT.telepy-$$"
+    [ ! -e "$fp_old" ] || fp_old="$fp_old.$(date +%s)"
+    fp_same() { [ "$(cat "$PINS_AT"; echo x)" = "$(cat "$fp_old"; echo x)" ]; }
+    {
+        if ( umask 077; cat "$PINS_AT" > "$fp_old" ); then
+            # Each listed line goes once: a second one like it is the owner's. What comes last is an x and how many went, so
+            # a text that was cut short can be told.
+            fp_new=$(FP_GO=$fp_go LC_ALL=C awk '
+                BEGIN { for (i = split(ENVIRON["FP_GO"], go, "\n"); i > 0; i--) if (go[i] != "") gone[go[i]]++ }
+                gone[$0] > 0 { gone[$0]--; n++; next }
+                { print }
+                END { printf "x%d", n }' "$fp_old")
+            fp_n=${fp_new##*x}; fp_new=${fp_new%x*}
+            if ! fp_same; then :
+            elif [ "$fp_n" = 0 ]; then PINS=""
+            elif [ "${fp_n:-0}" -gt 0 ]; then
+                # (Written by cat: what a shell's own printf could not write, bash prints later.)
+                printf '%s' "$fp_new" | cat > "$PINS_AT"
+                if [ "$(cat "$PINS_AT"; echo x)" = "${fp_new}x" ]; then PINS=gone
+                else cat "$fp_old" > "$PINS_AT"; fp_same || PINS_OLD=$fp_old; fi
+            fi
+        fi
+        [ -n "$PINS_OLD" ] || rm -f "$fp_old"
+    } 2>/dev/null
+}
+# Whatever starts programs here, as text: service files, jobs, what is running.
+started_here() {
+    for sh_f in /etc/systemd/system/*.service /usr/lib/systemd/system/telepy*.service /lib/systemd/system/telepy*.service \
+        "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist \
+        /etc/init.d/* /etc/rc.local; do [ ! -f "$sh_f" ] || [ ! -r "$sh_f" ] || cat "$sh_f"; done
+    crontab -l </dev/null
+    if [ -r /proc/self/cmdline ]; then cat /proc/[0-9]*/cmdline | tr '\000' '\n'
+    else ps -axww -o args=; fi
+} 2>/dev/null
+
 uninstall() {
     unset GREP_OPTIONS 2>/dev/null || true
     # A reader that stops reading (| head) must not end this half way, and neither must the terminal going away
@@ -579,20 +672,17 @@ uninstall() {
     fi
     # While the key, the pinned host keys and the carrier are still here.
     tell_telepy
-    # dbclient pinned the gateway in the account's own known_hosts: only the lines this install added go.
-    if [ -n "$DBCLIENT_KNOWN_HOSTS" ] && [ -f "$DBCLIENT_KNOWN_HOSTS" ]; then
-        values KNOWN_HOSTS_LINE > "$DBCLIENT_KNOWN_HOSTS.telepy-lines"
-        if [ -s "$DBCLIENT_KNOWN_HOSTS.telepy-lines" ]; then
-            grep -vxF -f "$DBCLIENT_KNOWN_HOSTS.telepy-lines" "$DBCLIENT_KNOWN_HOSTS" > "$DBCLIENT_KNOWN_HOSTS.telepy-tmp"
-            cat "$DBCLIENT_KNOWN_HOSTS.telepy-tmp" > "$DBCLIENT_KNOWN_HOSTS"
-        fi
-        rm -f "$DBCLIENT_KNOWN_HOSTS.telepy-tmp" "$DBCLIENT_KNOWN_HOSTS.telepy-lines"
-    fi
+    forget_pins "$CONF" "$(started_here)"
     base="$DIR/telepy-$INSTALL_ID"
     # The copy a replacement keeps, when one was cut off.
     [ ! -d "$base.before" ] || { ( cd "$base.before" && rm -f ./telepy-* ); rmdir "$base.before"; }
     rm -f "$base.known_hosts" "$base-ws.bin" "$base-ws.py" "$base.pid" "$CONF" "$SELF"
     printf 'Stopped the tunnel and removed its files.\n'
+    [ -z "$PINS_FOR" ] || printf "Kept the gateway's host key in %s: %s still uses it.\n" "$PINS_AT" "${PINS_FOR# }"
+    if [ "$PINS" = failed ]; then
+        LEFT_UNDONE=1; printf "Could not take the gateway's host key out of %s.\n" "$PINS_AT"
+        [ -z "$PINS_OLD" ] || printf "That file is not what it was: its text from before is in %s. Put it back.\n" "$PINS_OLD"
+    fi
     login_key
     tunnel_key
     case "$TOLD" in

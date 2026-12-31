@@ -427,6 +427,54 @@ async fn a_tunnel_in_a_container_is_surveyed_and_deleted_as_one() {
     }
 }
 
+/// 同一個帳號的兩條通道都由 dbclient 連過來（路由器；第二條要裝在別的資料夾，`--ssh-dir`），認得 gateway 的那幾行 known_hosts 只有先裝的那條記著：刪掉它，那幾行留給另一條，由它記下；再刪另一條才拿掉。
+/// Two tunnels of one account dial in with dbclient (a router; the second has to be in a folder of its own, `--ssh-dir`), and only the one that joined first lists the known_hosts
+/// lines the gateway is known by: deleting it leaves them to the other one, which lists them from then on; they go when that one is deleted too.
+#[tokio::test]
+async fn the_host_key_another_tunnel_here_reads_goes_with_that_one() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
+    let router = lab.machine_with("router", &[("root", &[&lab.service])], opts).await;
+    let home = router.account_home("root");
+    let (ssh, elsewhere) = (home.join(".ssh"), home.join("tunnels"));
+    for d in [&ssh, &elsewhere, &home.join("bin")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let known_hosts = ssh.join("known_hosts");
+    let (mine, ours) = ("nas.lan ssh-ed25519 AAAAC3NAS\n", ["gw.example ssh-ed25519 AAAAC3GATEWAY", "gw.example ssh-rsa AAAAB3GATEWAY"]);
+    std::fs::write(&known_hosts, format!("{mine}{}\n", ours.join("\n"))).unwrap();
+    let listed = ours.map(|line| format!("KNOWN_HOSTS_LINE={line}\n")).concat();
+    let mut tunnels = Vec::new();
+    for (name, folder, lines) in [("first", &ssh, listed.as_str()), ("second", &elsewhere, "")] {
+        let dev = lab.device_requesting(&alice, name, &router, 0).await;
+        lab.username(&alice, &dev, "root").await;
+        let id = telepy_server::db::device_install::ensure(&lab.app.state.db, dev.tunnel_id).await.unwrap();
+        let settings = folder.join(format!("telepy-{id}.install"));
+        std::fs::write(folder.join(format!("telepy-{id}.sh")), telepy_server::device_install::conf::LAUNCHER).unwrap();
+        let text = format!("FORMAT=1\nINSTALL_ID={id}\nCLIENT=dbclient\nCLIENT_BIN=/usr/bin/dbclient\nGATEWAY_USER=telepy\nGATEWAY_HOST=gw.example\nFORWARD=127.0.0.1:22\nSERVICE=loop\nDBCLIENT_KNOWN_HOSTS={}\n{lines}", known_hosts.display());
+        std::fs::write(&settings, text).unwrap();
+        tunnels.push((dev.tunnel_id, settings));
+    }
+    std::fs::write(home.join("jobs"), format!("@reboot /bin/sh {} run\n", tunnels[1].1.with_extension("sh").display())).unwrap();
+    std::fs::write(home.join("bin/crontab"), "#!/bin/sh\ncase \"$1\" in -l) cat \"$HOME/jobs\" ;; -) cat > \"$HOME/jobs\" ;; esac\n").unwrap();
+    std::fs::set_permissions(home.join("bin/crontab"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let delete = async |tunnel: i64| {
+        let r = lab.app.delete(&format!("/api/reverse/server/keys/{tunnel}?remove_service=true"), Some(&alice.token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let items = r.json["service"]["accounts"][0]["items"].as_array().unwrap().clone();
+        items.iter().filter(|i| i["what"] == "known_hosts").map(|i| format!("{} {}", i["kind"].as_str().unwrap(), i["detail"].as_str().unwrap())).collect::<Vec<_>>()
+    };
+    let [(first, settings), (second, others)] = &tunnels[..] else { unreachable!() };
+
+    assert_eq!(delete(*first).await, [format!("kept {} (still used by {})", known_hosts.display(), others.display())]);
+    assert_eq!(std::fs::read_to_string(&known_hosts).unwrap(), format!("{mine}{}\n", ours.join("\n")));
+    assert!(!settings.exists() && std::fs::read_to_string(others).unwrap().ends_with(&format!("DBCLIENT_KNOWN_HOSTS={}\n{listed}", known_hosts.display())));
+
+    assert_eq!(delete(*second).await, [format!("removed {} (the lines the join added)", known_hosts.display())]);
+    assert_eq!(std::fs::read_to_string(&known_hosts).unwrap(), mine);
+}
+
 /// 等某一則通知（最多 `secs` 秒）。/ Wait for one notification (at most `secs` seconds).
 async fn wait_for(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>, secs: u64, want: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);

@@ -299,7 +299,7 @@ Windows 電腦請用 [Windows](#一之三windows) 的指令。
 
 ### 移除
 
-**在裝置上**：以通道執行的帳號執行 `sh ~/.ssh/telepy-<代號>.sh uninstall`（安裝結束時會印出確切的那一行；服務是系統服務時，它會自己要求 sudo）。它會停止並移除服務，以及安裝時建立的檔案。用 dbclient 時，它只刪安裝時加進 known_hosts 的那幾行，其他一行都不碰。
+**在裝置上**：以通道執行的帳號執行 `sh ~/.ssh/telepy-<代號>.sh uninstall`（安裝結束時會印出確切的那一行；服務是系統服務時，它會自己要求 sudo）。它會停止並移除服務，以及安裝時建立的檔案。用 dbclient 時，它只刪安裝時加進 known_hosts 的那幾行（這台裝置上別的通道還要用的先留著），其他一行都不碰。
 
 有兩樣東西在安裝移除後還會留著。在終端機前執行時它會一樣一樣問，預設是留著：
 
@@ -363,7 +363,7 @@ RFC 4253 §7.1 允許猜測，OpenSSH 伺服器也一直接受 Dropbear。修法
 - **Keepalive**：dbclient 用自己的 `-K 30`，三次沒回應就斷線。它不受 ppoll 問題影響，也永遠不會進相容模式。
 - **自己的金鑰格式**：dbclient 2022.82 讀不了 OpenSSH 格式的私鑰（`Exited: String too long`，實測），所以兩種 client 的金鑰檔分開放。有 `dropbearconvert` 時會轉換金鑰、沿用同一條通道；沒有的話，新金鑰在 Telepy 眼中就是一台新裝置，腳本會講清楚。原廠 OpenWrt 沒有 `dropbearconvert`。
 - **known_hosts**：dbclient 沒有 `UserKnownHostsFile` 也沒有 `HostKeyAlias`，所以 gateway 的主機金鑰寫進執行帳號的 `~/.ssh/known_hosts`，格式是 `<gateway host> <type> <key>`。金鑰後面不能加註解：dbclient 會把整行剩下的部分當成金鑰解碼，加了註解就對不上（實測）。
-- **只動那幾行**：加了哪幾行，會記在安裝紀錄的 `KNOWN_HOSTS_LINE=`，移除腳本和刪除通道都只刪這幾行。
+- **只動那幾行**：加了哪幾行，會記在安裝紀錄的 `KNOWN_HOSTS_LINE=`，移除腳本和刪除通道都只刪這幾行。這台裝置上還有別的通道用得到的那一行會先留著，等那條通道也移除時才刪。
 - **Ed25519**：腳本用 `dropbearkey -t ed25519` 做通道金鑰。編譯時沒開 ed25519 的 Dropbear（有些小容量快閃記憶體的映像會關掉這個選項）做不出來，腳本會停在金鑰那一步，還沒用掉 token。
 - **主機名稱衝突**：dbclient 只比主機名稱、不比連接埠。同一個主機名稱已經有另一把同類型的金鑰時，腳本會停下來說明。
 - **寫死路徑**：服務會直接寫 `/usr/bin/dbclient` 本尊。原廠 OpenWrt 的 `ssh` 指向 dropbear，但之後 `opkg install openssh-client` 會把它換成 OpenSSH；服務如果呼叫的是 `ssh`，就會拿 dbclient 的參數去跑 OpenSSH（`-K 30 -I 0` 被當成別的選項，最後連到 `0.0.0.30`）。
