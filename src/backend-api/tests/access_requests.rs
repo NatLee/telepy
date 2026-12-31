@@ -177,8 +177,10 @@ async fn a_request_is_declined_only_once_people_can_be_told() {
     assert!(told.len() == 1 && told[0]["details"].as_str().unwrap().contains("a deleted account"), "{told:?}");
 }
 
-/// 核可了一個申請，對方真的用得到什麼時候，就說到什麼時候：自己的分享比核可的先到期，就是它到期的那一刻。
-/// Whoever asked is told until when they really have it: where their own share ends before the approval does, that is the end.
+/// 核可了一個申請，對方真的用得到什麼時候，就說到什麼時候：自己的分享比核可的先到期，就是它到期的那一刻。通知、核可的回答、兩邊的
+/// 清單和紀錄說的是同一個；之後有人改了分享，清單上的跟著變，拿回去了就沒有這個時刻。
+/// Whoever asked is told until when they really have it: where their own share ends before the approval does, that is the end. The notice,
+/// the approval's answer, both people's lists and the log say the same; when the share is changed later the lists follow, and once it is taken back there is no such moment.
 #[tokio::test]
 async fn an_approval_says_until_when_it_really_lasts() {
     let Some(s) = crate::who_gets_what::Scene::start().await else { return };
@@ -189,7 +191,7 @@ async fn an_approval_says_until_when_it_really_lasts() {
     s.change(&s.alice, share(&s.carol, None)).await.unwrap();
     s.change(&s.alice, share(&dave, Some(ends.clone()))).await.unwrap();
     for (who, share_ends, given_meanwhile) in [(&s.bob, Some(&ends), false), (&s.carol, None, false), (&dave, Some(&ends), true)] {
-        let rid = s.asks(who, json!({ "account_ids": [s.root], "duration_secs": 7200 })).await;
+        let rid = s.asks(who, json!({ "account_ids": [s.root], "permission": "edit", "duration_secs": 7200 })).await;
         // 等的時候，有人直接給了同一個登入帳號：核可了也沒有多什麼，還是只到分享到期。
         // While it waits somebody gives the same login account outright: the approval adds nothing, and it still lasts only as long as the share.
         if given_meanwhile {
@@ -199,12 +201,32 @@ async fn an_approval_says_until_when_it_really_lasts() {
         let r = s.lab.app.post(&format!("/api/reverse/access-requests/{rid}/approve"), Some(&s.alice.token), json!({})).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
         let told: Vec<Value> = inbox.all().into_iter().filter(|m| m["action"] == "ACCESS-REQUEST-DECIDED").collect();
-        let (at, minutes) = match &share_ends {
-            Some(end) => (json!(util::db_to_iso_utc_z(end)), util::utc_minutes(end)),
-            // 沒有比較早的，就是核可的那個時間。/ With nothing that ends earlier it is the approval's own.
-            None => (r.json["ends_at"].clone(), util::utc_minutes(r.json["ends_at"].as_str().unwrap())),
+        // 核可自己寫的時間：兩小時後。/ The approval's own end: two hours from now.
+        let own_end = db::access_requests::get(&s.lab.app.state.db, rid).await.unwrap().unwrap().ends_at.unwrap();
+        // 沒有比較早的，就是核可的那個時間。/ With nothing that ends earlier it is the approval's own.
+        let end = share_ends.unwrap_or(&own_end);
+        let (at, minutes) = (json!(util::db_to_iso_utc_z(end)), util::utc_minutes(end));
+        assert!(told.len() == 1 && told[0]["ends_at"] == at && told[0]["details"].as_str().unwrap().ends_with(&format!("root and Edit permission until {minutes}")), "{}: {told:?}, not {at}", who.username);
+        let log = s.log(&["access_request"]).await;
+        assert!(log.last().is_some_and(|line| line.ends_with(&format!("request for root and Edit permission until {minutes}"))), "{}: {log:?}, not {minutes}", who.username);
+        assert_eq!(r.json["ends_at"], at, "{}: the approval's answer", who.username);
+        let list = async |reader: &LabUser| s.lab.app.get(&format!("/api/reverse/server/{}/access-requests", s.nas), Some(&reader.token)).await.json;
+        let of = |list: &Value, id: i64| list.as_array().unwrap().iter().find(|x| x["id"] == id).unwrap_or_else(|| panic!("{list}")).clone();
+        let both = async |what: &str, at: Value, raised: &Value| {
+            let (theirs, mine) = (list(&s.alice).await, list(who).await);
+            assert_eq!((&of(&theirs["requests"], rid)["ends_at"], &of(&mine["requests"], rid)["ends_at"]), (&at, &at), "{}: {what}", who.username);
+            // 申請的視窗上，提高的權限和那個帳號的標籤說的也是同一個時候；直接給的沒有期限。/ Where they ask, the raised permission and the account's own label say that moment too; given outright, it has none.
+            assert_eq!(&mine["permission_until"], raised, "{}: {what}, the permission", who.username);
+            assert_eq!(of(&mine["accounts"], s.root)["until"], if given_meanwhile { Value::Null } else { at }, "{}: {what}, the account's label", who.username);
         };
-        assert!(told.len() == 1 && told[0]["ends_at"] == at && told[0]["details"].as_str().unwrap().ends_with(&format!("root until {minutes}")), "{}: {told:?}, not {at}", who.username);
+        both("in both lists", at.clone(), &at).await;
+        // 之後分享改成沒有期限：核可的回到自己的時間。/ The share is given no end afterwards: the approval's own end counts again.
+        let edit = |expires_at, accounts| Change::Edit { tunnel: s.nas, person: who.id, level: None, accounts, expires_at };
+        s.change(&s.alice, edit(Some(None), None)).await.unwrap();
+        let at = json!(util::db_to_iso_utc_z(&own_end));
+        both("once the share has no end", at.clone(), &at).await;
+        s.change(&s.alice, edit(None, Some([].into()))).await.unwrap();
+        both("once the account is taken back", Value::Null, &at).await;
     }
 }
 

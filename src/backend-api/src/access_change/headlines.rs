@@ -98,8 +98,9 @@ impl Say<'_> {
     fn grant(&self, change: &Change) -> Option<Headline> {
         let Change::Grant { request, tunnel, person, level, accounts, until, .. } = change else { return None };
         let known = &self.after.tunnels.get(tunnel)?.accounts;
+        let until = self.after.approval_holds(*tunnel, *person, *level, accounts, until).unwrap_or_else(|| until.clone());
         let accounts: Vec<String> = accounts.iter().filter_map(|a| Some(known.get(a)?.name.clone())).collect();
-        let (by, who, asked, until) = (&self.by, self.after.name(*person), words::asked(&accounts, 0, *level), utc_minutes(until));
+        let (by, who, asked, until) = (&self.by, self.after.name(*person), words::asked(&accounts, 0, *level), utc_minutes(&until));
         let text = format!("access request #{request}: {by} approved {who}'s request for {asked} until {until}");
         Some(Headline { kind: "access_request", tunnel: Some(*tunnel), text, about: Some(*person) })
     }
@@ -178,6 +179,8 @@ mod tests {
             (own(View, &[PI]), as_(ALICE, "alice"), grant(Some(Edit), &[SU]), "access request #7: alice approved bob's request for root and Edit permission until 2026-12-24 12:00 UTC"),
             (own(View, &[]), ci, grant(None, &[PI, SU]), "access request #7: alice via API token \"ci\" approved bob's request for pi and root until 2026-12-24 12:00 UTC"),
             (own(Admin, &[]), as_(ALICE, "alice"), grant(Some(Edit), &[]), "access request #7: alice approved bob's request for Edit permission until 2026-12-24 12:00 UTC"),
+            // 自己的分享先到期：說的是那個時候。/ Their own share ends first: that is the moment told.
+            (until(own(View, &[]), HALF_PAST_TEN), as_(ALICE, "alice"), grant(None, &[SU]), "access request #7: alice approved bob's request for root until 2026-12-24 10:30 UTC"),
         ];
         for (row, by, change, text) in cases {
             let w = nas().with_row(BOB, row).stored();

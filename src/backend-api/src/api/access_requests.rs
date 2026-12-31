@@ -14,14 +14,14 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, words, Acting, Actor, Ask, Asked, Change, Doer, Stopped, Unfit};
+use crate::access_change::{self, words, Acting, Actor, Ask, Asked, Change, Doer, Stopped, Unfit, World};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel, users::User};
+use crate::db::{self, access_requests::AccessRequest, access_world::Scope, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, human_duration, utc_minutes};
+use crate::util::{db_time, db_to_iso_utc_z, human_duration, now_db, utc_minutes};
 use crate::webhooks::{Event, Kind};
 
 /// 最短 15 分鐘、最長 7 天。/ Between 15 minutes and 7 days.
@@ -119,7 +119,26 @@ async fn requester_json(state: &AppState, id: i64) -> ApiResult<Value> {
     Ok(json!({ "id": id, "username": u.as_ref().map(|u| u.username.clone()), "is_active": u.as_ref().is_some_and(|u| u.is_active), "deleted": u.is_none() }))
 }
 
-async fn request_json(state: &AppState, r: &AccessRequest, names: &HashMap<i64, String>) -> ApiResult<Value> {
+/// 這條通道現在的樣子，要說核可的到什麼時候才讀：這幾個申請裡有還在算數的（[`ends`]），或是申請人自己的視窗（`own`），上面每個帳號和權限也有。
+/// How the tunnel stands now, read when it is to be told until when an approval lasts: one of these is still in force ([`ends`]), or it is
+/// the requester's own dialog (`own`), which tells it of every account and of the permission as well.
+async fn standing(state: &AppState, tunnel: i64, rows: &[AccessRequest], own: bool) -> ApiResult<Option<World>> {
+    let now = now_db();
+    let any = own || rows.iter().any(|r| r.ends_at.as_deref().is_some_and(|end| end > now.as_str()));
+    Ok(if any { Some(db::access_world::load(&state.db, &Scope::tunnel(tunnel)).await?) } else { None })
+}
+
+/// 核可的到什麼時候（[`World::approval_holds`]）；過了的照寫著的。/ Until when an approval lasts ([`World::approval_holds`]); one that is over, as it is written.
+fn ends(r: &AccessRequest, now: Option<&World>) -> Option<String> {
+    let end = r.ends_at.clone()?;
+    match now {
+        Some(w) if end > w.now => w.approval_holds(r.tunnel_id, r.requester_id, r.permission.as_deref().and_then(Permission::parse), &r.usernames().into_iter().collect(), &end),
+        _ => Some(end),
+    }
+}
+
+/// `now` = 這條通道現在的樣子（[`standing`]）；沒有還在算數的核可就不用。/ `now` = how the tunnel stands ([`standing`]); needed only for an approval still in force.
+async fn request_json(state: &AppState, r: &AccessRequest, names: &HashMap<i64, String>, now: Option<&World>) -> ApiResult<Value> {
     let accounts: Vec<Value> = r.usernames().iter().map(|id| json!({ "id": id, "username": names.get(id) })).collect();
     Ok(json!({
         "id": r.id,
@@ -133,7 +152,7 @@ async fn request_json(state: &AppState, r: &AccessRequest, names: &HashMap<i64, 
         "created_at": db_to_iso_utc_z(&r.created_at),
         "decided_by": username_of(state, r.decided_by_id).await?,
         "decided_at": r.decided_at.as_deref().map(db_to_iso_utc_z),
-        "ends_at": r.ends_at.as_deref().map(db_to_iso_utc_z),
+        "ends_at": ends(r, now).as_deref().map(db_to_iso_utc_z),
     }))
 }
 
@@ -150,21 +169,24 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): P
     } else {
         db::access_requests::of_requester(&state.db, t.id, me.id, 5).await?
     };
+    let now = standing(&state, t.id, &rows, !can_decide).await?;
     let mut requests = Vec::with_capacity(rows.len());
     for r in &rows {
-        requests.push(request_json(&state, r, &names).await?);
+        requests.push(request_json(&state, r, &names, now.as_ref()).await?);
     }
     let mut body = json!({ "can_decide": can_decide, "can_request": !can_decide, "permission": eff.label(), "requests": requests });
     if let (false, Some(sharing)) = (can_decide, db::sharing::get(&state.db, t.id, me.id).await?) {
         let allowed: Vec<i64> = permissions::allowed_usernames(&state.db, me.id, &t).await?.iter().map(|u| u.id).collect();
         let ends = db::access_requests::username_ends(&state.db, sharing.id).await?;
+        // 和下面那一筆申請說的是同一個時候。/ The same moment as the request itself says below it.
+        let until = |level, accounts: BTreeSet<i64>, end: &str| now.as_ref()?.approval_holds(t.id, me.id, level, &accounts, end).as_deref().map(db_to_iso_utc_z);
         let mut accounts: Vec<(&i64, &String)> = names.iter().collect();
         accounts.sort_by(|a, b| a.1.cmp(b.1));
         body.put("accounts", json!(accounts
             .into_iter()
-            .map(|(id, name)| json!({ "id": id, "username": name, "allowed": allowed.contains(id), "until": ends.get(id).map(|e| db_to_iso_utc_z(e)) }))
+            .map(|(id, name)| json!({ "id": id, "username": name, "allowed": allowed.contains(id), "until": ends.get(id).and_then(|end| until(None, [*id].into(), end)) }))
             .collect::<Vec<_>>()));
-        body.put("permission_until", json!(db::access_requests::raise_of(&state.db, sharing.id).await?.map(|(_, until)| db_to_iso_utc_z(&until))));
+        body.put("permission_until", json!(db::access_requests::raise_of(&state.db, sharing.id).await?.and_then(|(_, end)| until(Permission::parse(sharing.permission()), [].into(), &end))));
     }
     Ok(Json(body))
 }
@@ -229,14 +251,15 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
             }))
             .link("/tunnels"),
     );
-    Ok((StatusCode::CREATED, Json(request_json(&state, &r, &names).await?)))
+    Ok((StatusCode::CREATED, Json(request_json(&state, &r, &names, None).await?)))
 }
 
 /// 已經決定過的（或收回了的）申請：附上它現在的樣子，晚一步的人才看得到是誰、怎麼決定的。
 /// A request that was decided (or withdrawn) already: with how it is now, so that whoever is late sees by whom, and how.
 async fn decided(state: &AppState, r: &AccessRequest) -> ApiResult<ApiError> {
     let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or_else(|| r.clone());
-    let request = request_json(state, &r, &account_names(state, r.tunnel_id).await?).await?;
+    let now = standing(state, r.tunnel_id, std::slice::from_ref(&r), false).await?;
+    let request = request_json(state, &r, &account_names(state, r.tunnel_id).await?, now.as_ref()).await?;
     Ok(ApiError::new(StatusCode::CONFLICT, json!({ "error": format!("This request was already {}.", r.status), "code": "already_decided", "request": request })))
 }
 
@@ -293,27 +316,24 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     // 只說給了什麼，跟紀錄那一行一樣：申請之後被刪掉的登入帳號，核可了也沒有。/ Only what was given is told, as in the log: a login account deleted since isn't given, approved or not.
     let accounts: Vec<String> = r.usernames().iter().filter_map(|id| names.get(id).cloned()).collect();
     let given = words::asked(&accounts, 0, level);
-    // 給的這些，對方真的全都有到什麼時候：自己的分享先到期的話，就是那時候，不是核可的時間。等的時候有人直接給了同樣的，也是。
-    // Until when they really have all of what was given: their own share may end before the approval does, and so it is where somebody gave the same outright while the request waited.
-    let will = done.after.timeline(t.id, r.requester_id);
-    let until = will.held_until(level, accounts).filter(|at| *at < until.as_str()).unwrap_or(&until);
-    let ends = utc_minutes(until);
+    let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or(r);
+    let until = ends(&r, Some(&done.after)).unwrap_or(until);
+    let told_until = utc_minutes(&until);
     state.hub.notify_user(
         r.requester_id,
-        &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "approved", "tunnel_id": t.id, "request_id": r.id, "ends_at": db_to_iso_utc_z(until),
-                 "details": format!("{} approved your request on \"{}\": {given} until {ends}", me.username, t.host_friendly_name) }),
+        &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "approved", "tunnel_id": t.id, "request_id": r.id, "ends_at": db_to_iso_utc_z(&until),
+                 "details": format!("{} approved your request on \"{}\": {given} until {told_until}", me.username, t.host_friendly_name) }),
     );
     state.webhooks.emit(
         Event::new(Kind::AccessDecided)
             .tunnel(&t)
             .to([r.requester_id], Some(me.id))
-            .data(json!({ "request_id": r.id, "status": "approved", "by": me.username, "ends_at": db_to_iso_utc_z(until) }))
+            .data(json!({ "request_id": r.id, "status": "approved", "by": me.username, "ends_at": db_to_iso_utc_z(&until) }))
             .link("/tunnels"),
     );
     // 決定的人自己也要刷新（卡片上的待審數）。/ Deciders, the one who decided included (the badge on their cards).
     state.hub.notify_users(deciders(&state, &t).await?, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
-    let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or(r);
-    Ok(Json(request_json(&state, &r, &names).await?))
+    Ok(Json(request_json(&state, &r, &names, Some(&done.after)).await?))
 }
 
 /// 拒絕一個還在等的申請，連同它的那一行，再告訴該知道的人；false = 已經有人答過了。要說的先讀好，寫進去之後就只剩說出去：不會拒絕了卻沒有人知道。
@@ -355,7 +375,7 @@ async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, c
         return Err(decided(&state, &r).await?);
     }
     let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or(r);
-    Ok(Json(request_json(&state, &r, &account_names(&state, t.id).await?).await?))
+    Ok(Json(request_json(&state, &r, &account_names(&state, t.id).await?, None).await?))
 }
 
 /// 申請人收回還在等的申請。/ The requester withdraws a pending request.

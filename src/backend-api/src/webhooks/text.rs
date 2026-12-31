@@ -425,7 +425,10 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
             }
         }
         Kind::AccessDecided => match s(d, "status") {
-            "approved" => tri(lang, format!("{by} approved your access request on {t}"), format!("{by} 核准了你在 {t} 的存取申請"), format!("{by} が {t} へのアクセス申請を承認しました")),
+            "approved" => {
+                let until = utc_minutes(s(d, "ends_at"));
+                tri(lang, format!("{by} approved your access request on {t} (until {until})"), format!("{by} 核准了你在 {t} 的存取申請（到 {until}）"), format!("{by} が {t} へのアクセス申請を承認しました（{until} まで）"))
+            }
             _ => tri(lang, format!("{by} declined your access request on {t}"), format!("{by} 拒絕了你在 {t} 的存取申請"), format!("{by} が {t} へのアクセス申請を却下しました")),
         },
         Kind::CommandApprovalRequested => {
@@ -650,6 +653,11 @@ mod tests {
         assert_eq!(over("expired", Lang::En), "carol's access to office-pi expired; they now have what the group ops gives");
         assert_eq!(over("left", Lang::ZhTw), "carol 離開了 office-pi，現在照群組 ops 的設定");
         assert_eq!(over("revoked", Lang::Ja), "bob が carol の office-pi へのアクセスを取り消しました。現在はグループ ops の設定に従っています");
+        let decided = |lang, status: &str| sentence(Kind::AccessDecided, lang, Some(&tunnel()), &json!({"by": "alice", "status": status, "ends_at": "2026-12-24T18:40:00Z"}));
+        assert_eq!(decided(Lang::En, "approved"), "alice approved your access request on office-pi (until 2026-12-24 18:40 UTC)");
+        assert_eq!(decided(Lang::ZhTw, "approved"), "alice 核准了你在 office-pi 的存取申請（到 2026-12-24 18:40 UTC）");
+        assert_eq!(decided(Lang::Ja, "approved"), "alice が office-pi へのアクセス申請を承認しました（2026-12-24 18:40 UTC まで）");
+        assert_eq!(decided(Lang::En, "denied"), "alice declined your access request on office-pi");
         let s = sentence(Kind::SessionStarted, Lang::Ja, Some(&tunnel()), &json!({"by": "bob", "kind": "files", "account": "pi"}));
         assert_eq!(s, "bob が office-pi でファイルマネージャー（アカウント pi）を開きました");
     }
