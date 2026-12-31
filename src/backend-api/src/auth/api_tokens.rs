@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::mcp::Credential;
+use super::mcp::{Credential, McpPrincipal};
 use crate::db::{self, api_tokens::ApiToken, Db};
 
 /// 祕密的前綴（祕密掃描工具用它辨識）。/ Secret prefix (lets secret scanners recognise it).
@@ -465,16 +465,24 @@ impl TokenCache {
         self.by_hash.invalidate_all();
     }
 
-    /// 記「最後使用」（每把 token、每個登入最多每分鐘一次）。要排隊等寫入，所以等這次呼叫一定留得下紀錄了才叫它：排隊時走掉的也要有紀錄。
-    /// Record the last use, at most once a minute per token or sign-in. It waits for its turn to write, so it is called once the call itself is sure to be on record:
-    /// one dropped while it waits is to be there too.
-    pub async fn note_use(&self, db: &Db, credential: Credential, ip: Option<&str>) {
+    /// 記「最後使用」（每把 token、每個登入最多每分鐘一次）；換登入換到的第一次用，也在這裡記下它到了。要排隊等寫入，所以等這次呼叫一定留得下紀錄了才叫它：排隊時
+    /// 走掉的也要有紀錄。
+    /// Record the last use, at most once a minute per token or sign-in; and that what a renewal gave has arrived, the first time it is used. It waits for its turn to
+    /// write, so it is called once the call itself is sure to be on record: one dropped while it waits is to be there too.
+    pub async fn note_use(&self, db: &Db, caller: &McpPrincipal) {
+        let credential = caller.credential;
+        if let (Credential::Grant(id), Some(refresh)) = (credential, &caller.renewed) {
+            // 記不下來就等下一次用。/ When it can't be noted, the next use does.
+            if let Err(e) = db::oauth::renewal_arrived(db, id, refresh).await {
+                tracing::warn!(error = %e, grant_id = id, "cannot note that a renewed sign-in reached its app");
+            }
+        }
         if self.touched.contains_key(&credential) {
             return;
         }
         self.touched.insert(credential, ());
         let noted = match credential {
-            Credential::Token(id) => db::api_tokens::touch(db, id, ip).await,
+            Credential::Token(id) => db::api_tokens::touch(db, id, caller.ip.as_deref()).await,
             Credential::Grant(id) => db::oauth::grant_touch(db, id).await,
             Credential::Web(_) => Ok(()),
         };

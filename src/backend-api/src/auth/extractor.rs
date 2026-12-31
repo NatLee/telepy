@@ -172,7 +172,7 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
     }
     // 格子填好了才記「最後使用」：那要排隊寫入，排隊時走掉的也要有紀錄。/ Its use is noted once the slot is filled: that waits for its turn to write, and a call dropped while
     // it waits is on record too.
-    state.api_tokens.note_use(&state.db, p.credential, p.ip.as_deref()).await;
+    state.api_tokens.note_use(&state.db, &p).await;
     let Some(route) = route else {
         return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to API tokens or connected apps. Use the Telepy web app for it.")));
     };

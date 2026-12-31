@@ -39,6 +39,20 @@ pub struct McpClaims {
     pub client_id: String,
     pub scope: String,
     pub aud: String,
+    /// 和它一起給的 refresh token（雜湊）：看得出那一把到了沒有、作廢了沒有（`oauth::renewal`）。有這一欄之前簽的沒有。
+    /// The refresh token it was given with (its hash): tells whether that one arrived, and whether it is void (`oauth::renewal`). Absent from those signed before there was this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
+}
+
+/// [`Jwt::mcp_access`] 要簽進去的。/ What [`Jwt::mcp_access`] signs.
+pub struct McpAccess<'a> {
+    pub user_id: i64,
+    pub grant_id: i64,
+    pub client_id: &'a str,
+    pub scope: &'a str,
+    pub aud: &'a str,
+    pub refresh: &'a str,
 }
 
 pub const MCP_TOKEN_TYPE: &str = "mcp_access";
@@ -128,18 +142,19 @@ impl Jwt {
         Ok(data.claims)
     }
 
-    pub fn mcp_access(&self, user_id: i64, grant_id: i64, client_id: &str, scope: &str, aud: &str, lifetime: Duration) -> String {
+    pub fn mcp_access(&self, a: McpAccess<'_>, lifetime: Duration) -> String {
         let now = chrono::Utc::now().timestamp();
         let claims = McpClaims {
             token_type: MCP_TOKEN_TYPE.to_string(),
             exp: now.saturating_add(lifetime.as_secs() as i64),
             iat: now,
             jti: crate::util::uuid_hex(),
-            user_id,
-            grant_id,
-            client_id: client_id.to_string(),
-            scope: scope.to_string(),
-            aud: aud.to_string(),
+            user_id: a.user_id,
+            grant_id: a.grant_id,
+            client_id: a.client_id.to_string(),
+            scope: a.scope.to_string(),
+            aud: a.aud.to_string(),
+            refresh: Some(a.refresh.to_string()),
         };
         self.sign(&claims)
     }
@@ -196,12 +211,16 @@ mod tests {
     #[test]
     fn mcp_tokens_do_not_mix_with_web_tokens() {
         let j = Jwt::new("k");
-        let m = j.mcp_access(7, 3, "cid", "tunnels:read", "https://t.example/mcp", Duration::from_secs(60));
+        let says = |scope| McpAccess { user_id: 7, grant_id: 3, client_id: "cid", scope, aud: "https://t.example/mcp", refresh: "abc" };
+        let m = j.mcp_access(says("tunnels:read"), Duration::from_secs(60));
         let c = j.verify_mcp(&m).unwrap();
-        assert_eq!((c.user_id, c.grant_id, c.scope.as_str()), (7, 3, "tunnels:read"));
+        assert_eq!((c.user_id, c.grant_id, c.scope.as_str(), c.refresh.as_deref()), (7, 3, "tunnels:read", Some("abc")));
+        // 升級前簽的沒說是跟哪一把 refresh token 一起給的，照樣驗得過。/ One signed before the upgrade doesn't say which refresh token it came with, and still verifies.
+        let legacy = j.sign(&McpClaims { refresh: None, ..c });
+        assert_eq!(j.verify_mcp(&legacy).unwrap().refresh, None);
         assert!(j.verify(&m, TokenType::Access).is_err(), "an MCP token must not pass as a web access token");
         assert!(j.verify_mcp(&j.access(7, Duration::from_secs(60))).is_err(), "a web access token must not pass as an MCP token");
-        let expired = j.mcp_access(7, 3, "cid", "", "aud", Duration::from_secs(0));
+        let expired = j.mcp_access(says(""), Duration::from_secs(0));
         std::thread::sleep(Duration::from_millis(1100));
         assert!(j.verify_mcp(&expired).is_err());
     }

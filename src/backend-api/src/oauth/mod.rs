@@ -9,6 +9,7 @@
 //! token hashing, issuer derivation, discovery metadata).
 
 pub mod device;
+pub mod renewal;
 
 use std::time::Duration;
 
@@ -76,17 +77,18 @@ pub const AUTHORIZE_PAGE: &str = "/oauth/authorize";
 pub const CLI_DONE_PAGE: &str = "/oauth/done";
 pub const ACCESS_TOKEN_TTL: Duration = Duration::from_secs(3600);
 pub const REFRESH_TOKEN_TTL: Duration = Duration::from_secs(30 * 86400);
-/// 剛輪替掉的 refresh token 在這段時間內再出現，當成同一個客戶端的重送 / 兩個行程同時更新（只回 invalid_grant）；
-/// 過了這段時間才出現 = 外流的 token，整個 grant 撤銷（OAuth 2.1 §4.3.1、RFC 9700 §4.14.2 的重複使用偵測）。
-/// A refresh token seen again this soon after it was rotated is the same client retrying or two of its processes
-/// refreshing at once (plain invalid_grant); later than this it is a leaked token and the whole grant is revoked
-/// (refresh token reuse detection, OAuth 2.1 §4.3.1 / RFC 9700 §4.14.2).
+pub const REFRESH_TOKEN_PREFIX: &str = "tpr_";
+/// 換掉的 refresh token 在這段時間內再出現，當成同一個客戶端的重送 / 兩個行程同時更新；過了這段時間才出現，看新的到了沒有：到了 = 外流的 token，
+/// 整個 grant 撤銷（OAuth 2.1 §4.3.1、RFC 9700 §4.14.2 的重複使用偵測），還看不出來 = 先前那個回應丟了（[`renewal`]）。
+/// A refresh token seen again this soon after it was replaced is the same client retrying or two of its processes
+/// refreshing at once. Later than this it depends on whether the new one arrived: if so it is a leaked token and the whole grant is revoked
+/// (refresh token reuse detection, OAuth 2.1 §4.3.1 / RFC 9700 §4.14.2); while nothing shows that it did, the answer was lost ([`renewal`]).
 pub const REFRESH_REUSE_GRACE: Duration = Duration::from_secs(30);
 
-/// 純函式：輪替掉的 token 在 `now` 又出現，算不算外流（超過寬限）。時間看不懂就當作是。
-/// Pure: whether a rotated token showing up at `now` counts as leaked (past the grace). Unreadable times count as leaked.
-pub fn reuse_means_leak(rotated_at: &str, now: &str) -> bool {
-    match (crate::util::parse_db_datetime(rotated_at), crate::util::parse_db_datetime(now)) {
+/// 純函式：`then` 換掉的 token 在 `now` 又出現，是不是已經過了寬限。時間看不懂就當作是。
+/// Pure: whether a token replaced at `then` and turning up at `now` is past the grace. Unreadable times count as past it.
+pub fn past_the_grace(then: &str, now: &str) -> bool {
+    match (crate::util::parse_db_datetime(then), crate::util::parse_db_datetime(now)) {
         (Some(then), Some(now)) => now.signed_duration_since(then).to_std().map(|d| d > REFRESH_REUSE_GRACE).unwrap_or(false),
         _ => true,
     }
@@ -468,13 +470,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_rotated_token_seen_again_is_a_leak_only_after_the_grace() {
-        assert!(!reuse_means_leak("2026-12-03 10:00:00.000000", "2026-12-03 10:00:05.000000"));
-        assert!(!reuse_means_leak("2026-12-03 10:00:00.000000", "2026-12-03 10:00:30.000000"));
-        assert!(reuse_means_leak("2026-12-03 10:00:00.000000", "2026-12-03 10:00:31.000000"));
-        assert!(reuse_means_leak("2026-11-03 10:00:00.000000", "2026-12-03 10:00:00.000000"));
-        assert!(!reuse_means_leak("2026-12-03 10:00:05.000000", "2026-12-03 10:00:00.000000"), "a clock step back is not a leak");
-        assert!(reuse_means_leak("garbage", "2026-12-03 10:00:00.000000"));
+    fn a_token_seen_again_at_once_is_within_the_grace() {
+        assert!(!past_the_grace("2026-12-03 10:00:00.000000", "2026-12-03 10:00:05.000000"));
+        assert!(!past_the_grace("2026-12-03 10:00:00.000000", "2026-12-03 10:00:30.000000"));
+        assert!(past_the_grace("2026-12-03 10:00:00.000000", "2026-12-03 10:00:31.000000"));
+        assert!(past_the_grace("2026-11-03 10:00:00.000000", "2026-12-03 10:00:00.000000"));
+        assert!(!past_the_grace("2026-12-03 10:00:05.000000", "2026-12-03 10:00:00.000000"), "a clock step back is not a leak");
+        assert!(past_the_grace("garbage", "2026-12-03 10:00:00.000000"));
     }
 
     #[test]
@@ -544,9 +546,9 @@ mod tests {
 
     #[test]
     fn tokens_and_hashes() {
-        let a = random_token("tpr_");
+        let a = random_token(REFRESH_TOKEN_PREFIX);
         assert!(a.starts_with("tpr_") && a.len() == 4 + 43);
-        assert_ne!(a, random_token("tpr_"));
+        assert_ne!(a, random_token(REFRESH_TOKEN_PREFIX));
         assert_eq!(hash_token("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert!(crate::util::secrets_equal(&hash_token("x"), &hash_token("x")));
         assert!(!crate::util::secrets_equal(&hash_token("x"), &hash_token("y")));

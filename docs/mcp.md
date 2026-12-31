@@ -83,6 +83,7 @@ MCP client ── POST /mcp ─────────────────�
 ```
 
 - The access token is a JWT with `token_type: "mcp_access"`. A web sign-in token can't call `/mcp`.
+- When the answer to a refresh is lost on the way, the client asks again with the refresh token it still has. That works until the new pair has been used once. From then on the old token is refused, and when it turns up more than 30 seconds after it was exchanged, the whole connection ends, because somebody else may hold a copy.
 - The REST API accepts an MCP access token only on the routes a token may call (see [cli-tokens.md](cli-tokens.md)). That is how the `telepy` command line's browser sign-in uses it.
 
 </details>

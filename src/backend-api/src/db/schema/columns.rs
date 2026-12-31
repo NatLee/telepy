@@ -337,6 +337,12 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     // 上傳的人說過要取代同名的檔案：停在最後一步的上傳接著做時不必再問。/ The person uploading said to replace the file of that name: an upload that stopped at
     // its last step is carried on without asking again.
     ("telepy_upload_part", "overwrite", "bool NOT NULL DEFAULT 0"),
+    // 目前這把 refresh token 換掉的那一把（雜湊），還看不出目前這一把到了客戶端沒有的時候；看得出來了 = NULL。`void` = 換給了它、可是回應當作丟了的那一把：
+    // 不能再用，有人拿出來就是外流（`oauth/renewal.rs`）。
+    // The refresh token (its hash) that the current one replaced, while nothing shows that the current one reached the client; NULL once something does. `void`: one that was
+    // given in an answer that counts as lost, good for nothing any more, and a leak when somebody brings it out (`oauth/renewal.rs`).
+    ("telepy_oauth_grant", "refresh_prev_hash", "varchar(64) NULL"),
+    ("telepy_oauth_refresh_used", "void", "bool NOT NULL DEFAULT 0"),
 ];
 
 #[cfg(test)]

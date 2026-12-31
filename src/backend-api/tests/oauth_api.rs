@@ -9,7 +9,8 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use common::{Resp, TestApp};
+use common::log::{different, everything};
+use common::{wait, Resp, TestApp};
 use telepy_server::auth::mcp::{self, McpAuthError};
 use telepy_server::db;
 use telepy_server::oauth;
@@ -704,10 +705,12 @@ async fn code_exchange_refresh_rotation_and_revocation() {
     assert_eq!(r.json["scope"], "tunnels:read");
     let refresh2 = r.json["refresh_token"].as_str().unwrap().to_string();
     assert_ne!(refresh2, refresh);
-    let narrowed = mcp::resolve(&app.state, r.json["access_token"].as_str().unwrap()).await.unwrap();
+    let narrower = r.json["access_token"].as_str().unwrap().to_string();
+    let narrowed = mcp::resolve(&app.state, &narrower).await.unwrap();
     assert!(!narrowed.has_scope("ssh:exec"));
+    assert_eq!(use_it(&app, &narrower).await, StatusCode::OK);
     let r = form(&app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)], None).await;
-    assert_eq!(r.json["error"], "invalid_grant", "a rotated refresh token is dead");
+    assert_eq!(r.json["error"], "invalid_grant", "a rotated refresh token is dead once the new one has arrived");
     let r = form(&app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", &refresh2), ("client_id", &client_id), ("scope", "ssh:files")], None).await;
     assert_eq!(r.json["error"], "invalid_scope");
     let r = form(&app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", &refresh2), ("client_id", &other)], None).await;
@@ -752,9 +755,236 @@ async fn code_exchange_refresh_rotation_and_revocation() {
     assert_eq!(mcp::resolve(&app.state, &access).await.unwrap_err(), McpAuthError::Invalid);
 }
 
-/// refresh token 重複使用偵測：剛輪替掉的舊 token 馬上再出現（同一個客戶端重送、兩個行程同時更新）只是被拒，grant 還在；
+async fn renew(app: &TestApp, client_id: &str, refresh: &str) -> Resp {
+    form(app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client_id)], None).await
+}
+
+/// 換到的那一組：(access token, refresh token)。/ What an exchange gave: (access token, refresh token).
+fn pair(r: &Resp) -> (String, String) {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    (r.json["access_token"].as_str().unwrap().to_string(), r.json["refresh_token"].as_str().unwrap().to_string())
+}
+
+/// 一個剛連上的 app，和它的第一組。/ An app that has just connected, and its first pair.
+async fn connected(app: &TestApp, web: &str) -> (String, (String, String)) {
+    let client_id = register_public(app).await;
+    let code = approve(app, web, &client_id, "", json!({"scopes": ["tunnels:read"]})).await;
+    let first = pair(&exchange(app, &client_id, &code).await);
+    (client_id, first)
+}
+
+/// 拿這個 access token 用一次。/ Uses this access token once.
+async fn use_it(app: &TestApp, access: &str) -> StatusCode {
+    app.get("/api/auth/user/profile", Some(access)).await.status
+}
+
+/// 時間過去了：每一次換發都是一個小時以前的事。/ Time goes by: every exchange so far was an hour ago.
+async fn an_hour_later(app: &TestApp) {
+    let then = telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::hours(1));
+    sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = ?").bind(then).execute(&app.state.db.write).await.unwrap();
+}
+
+/// 為什麼結束的那一行裡，說有人拿著外流的 token。/ Whether the log says that somebody else may hold a token.
+async fn found_out(app: &TestApp) -> bool {
+    said(app, "connected_app").await.iter().any(|line| line.ends_with("ended: a refresh token it had already replaced was used again, so someone else may hold it"))
+}
+
+/// 續期的回應在路上不見了，客戶端手上只剩換掉的那一把：拿它再來問，登入還在。馬上再問的（重送、兩個行程同時換）拿到同一把；過了寬限才問的，先前那個回應就當作
+/// 丟了，裡面的兩把都不能再用。前一輪的 access token 還沒到期，用它不表示新的到了；新的一用，換掉的那一把就跟以前一樣，馬上再出現只是被拒。
+/// The answer to a renewal is lost on the way and all the client holds is the token it replaced: asked with that again, the sign-in is still there. Asked again at once (a
+/// retry, two processes renewing together) it gets the same one; asked after the grace, that answer counts as lost and neither token in it works any more. The access token
+/// of the round before may not have expired yet, and using it doesn't show that the new one arrived; once the new one is used, the replaced one is what it always was:
+/// refused when it turns up at once.
+#[tokio::test]
+async fn a_renewal_whose_answer_was_lost_can_be_asked_for_again() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (before, held)) = connected(&app, &web).await;
+
+    let (lost, refresh) = pair(&renew(&app, &client_id, &held).await);
+    assert_eq!(pair(&renew(&app, &client_id, &held).await).1, refresh, "asked again at once: the same one, so it doesn't matter which answer is kept last");
+
+    an_hour_later(&app).await;
+    assert_eq!(use_it(&app, &before).await, StatusCode::OK);
+    let (lost_too, refresh2) = pair(&renew(&app, &client_id, &held).await);
+    assert_ne!(refresh2, refresh, "an hour later that answer counts as lost, and this is another one");
+    assert_eq!(use_it(&app, &lost).await, StatusCode::UNAUTHORIZED, "what was in the lost answer is no good to whoever finds it");
+
+    // 丟過之後給的只給一次：馬上再問，也是另一把。/ What is given after a loss is given once: asked again at once, it is yet another one.
+    let (access, refresh3) = pair(&renew(&app, &client_id, &held).await);
+    assert_ne!(refresh3, refresh2);
+    assert_eq!(use_it(&app, &lost_too).await, StatusCode::UNAUTHORIZED);
+
+    assert_eq!(use_it(&app, &access).await, StatusCode::OK);
+    assert_eq!(renew(&app, &client_id, &held).await.json["error"], "invalid_grant");
+    assert_eq!((use_it(&app, &access).await, found_out(&app).await), (StatusCode::OK, false), "refused, and the sign-in lives on");
+    pair(&renew(&app, &client_id, &refresh3).await);
+}
+
+/// 看得出新的到了的三件事：它的 access token 用在 REST、用在 `/mcp`，或拿它的 refresh token 來換。從那時起，換掉的那一把過一陣子再出現就是外流。
+/// The three things that show that the new one has arrived: its access token used on REST or on `/mcp`, or its refresh token renewed with. From then on the replaced one
+/// turning up after a while is a leak.
+#[tokio::test]
+async fn what_shows_that_the_answer_to_a_renewal_arrived() {
+    for seen in ["rest", "mcp", "renewed"] {
+        let app = common::spawn().await;
+        let web = app.login("admin", "pw").await;
+        let (client_id, (_, replaced)) = connected(&app, &web).await;
+        let (access, refresh) = pair(&renew(&app, &client_id, &replaced).await);
+        match seen {
+            "rest" => assert_eq!(use_it(&app, &access).await, StatusCode::OK),
+            "mcp" => assert_eq!(common::mcp::mcp_raw(&app, Some(&access), json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).await.status, StatusCode::OK),
+            _ => drop(pair(&renew(&app, &client_id, &refresh).await)),
+        }
+        an_hour_later(&app).await;
+        assert_eq!(renew(&app, &client_id, &replaced).await.json["error"], "invalid_grant", "{seen}");
+        assert!(found_out(&app).await, "{seen}");
+    }
+}
+
+/// 兩個人拿著同一把，先換的那個不出聲：另一個一換，它手上的就不能用了，一拿出來就被發現，整個登入結束。
+/// Two hold the same token, and whoever renewed first keeps quiet: when the other one renews, what the first holds stops working, and once it is brought out it is found out
+/// and the whole sign-in ends.
+#[tokio::test]
+async fn whoever_keeps_an_answer_that_counts_as_lost_is_found_out() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (_, copied)) = connected(&app, &web).await;
+    let (quiet_access, quiet_refresh) = pair(&renew(&app, &client_id, &copied).await);
+    an_hour_later(&app).await;
+    let (access, _) = pair(&renew(&app, &client_id, &copied).await);
+    assert_eq!(use_it(&app, &access).await, StatusCode::OK);
+    assert_eq!(use_it(&app, &quiet_access).await, StatusCode::UNAUTHORIZED);
+    assert!(!found_out(&app).await);
+    assert_eq!(renew(&app, &client_id, &quiet_refresh).await.json["error"], "invalid_grant");
+    assert_eq!((use_it(&app, &access).await, found_out(&app).await), (StatusCode::UNAUTHORIZED, true));
+}
+
+/// 有人抄走了換掉的那一把，每隔一陣子拿它來問，想讓登入一直留著：本人一用自己拿到的，它就什麼都要不到，過一陣子再出現就是外流。
+/// Somebody copied the replaced token and asks with it every so often, to keep the sign-in open: once the owner uses what they were given it gets nothing, and turning up
+/// again after a while it is a leak.
+#[tokio::test]
+async fn whoever_keeps_asking_with_a_copied_token_is_found_out() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (_, copied)) = connected(&app, &web).await;
+    for _ in 0..3 {
+        pair(&renew(&app, &client_id, &copied).await);
+        an_hour_later(&app).await;
+    }
+    let (access, _) = pair(&renew(&app, &client_id, &copied).await);
+    assert_eq!(use_it(&app, &access).await, StatusCode::OK);
+    assert_eq!(renew(&app, &client_id, &copied).await.json["error"], "invalid_grant");
+    assert_eq!((use_it(&app, &access).await, found_out(&app).await), (StatusCode::OK, false), "it may be a late retry of the owner's");
+    an_hour_later(&app).await;
+    assert_eq!(renew(&app, &client_id, &copied).await.json["error"], "invalid_grant");
+    assert_eq!((use_it(&app, &access).await, found_out(&app).await), (StatusCode::UNAUTHORIZED, true));
+}
+
+/// 同一個人問得更勤，搶在本人用到之前：本人拿到的就不能用了，本人再拿它來換，整個登入就結束，抄走的那一邊也一起。
+/// The same one asks more often still, before the owner gets to use theirs: what the owner was given stops working, and when they renew with it the whole sign-in ends, for
+/// whoever holds the copy as well.
+#[tokio::test]
+async fn whoever_asks_before_the_owner_uses_theirs_is_found_out() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (_, copied)) = connected(&app, &web).await;
+    pair(&renew(&app, &client_id, &copied).await);
+    an_hour_later(&app).await;
+    let (owners_access, owners_refresh) = pair(&renew(&app, &client_id, &copied).await);
+    let (copys_access, copys_refresh) = pair(&renew(&app, &client_id, &copied).await);
+    assert_eq!(use_it(&app, &owners_access).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(use_it(&app, &copys_access).await, StatusCode::OK);
+    assert_eq!(renew(&app, &client_id, &owners_refresh).await.json["error"], "invalid_grant");
+    assert_eq!((use_it(&app, &copys_access).await, found_out(&app).await), (StatusCode::UNAUTHORIZED, true));
+    assert_eq!(renew(&app, &client_id, &copys_refresh).await.json["error"], "invalid_grant");
+}
+
+/// 同一個客戶端的兩個行程同時來換：兩邊都換到，而且是同一把，誰後存都一樣。/ Two processes of one client renew at the same moment: both get in, with the same token, whichever is stored last.
+#[tokio::test]
+async fn two_renewals_at_the_same_moment_get_the_same_token() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (_, refresh)) = connected(&app, &web).await;
+    let (one, two) = tokio::join!(renew(&app, &client_id, &refresh), renew(&app, &client_id, &refresh));
+    let (one, two) = (pair(&one), pair(&two));
+    assert_eq!(one.1, two.1);
+    for access in [&one.0, &two.0] {
+        assert_eq!(use_it(&app, access).await, StatusCode::OK);
+    }
+    pair(&renew(&app, &client_id, &one.1).await);
+}
+
+/// 換掉的那一把手上還有的，就是它的登入：拿它登出，登入就結束，沒送到的那一組也一起。/ Whoever is left with the replaced token has that sign-in: signing out with it ends it, and what never arrived with it.
+#[tokio::test]
+async fn signing_out_after_a_lost_renewal_ends_the_sign_in() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (_, refresh)) = connected(&app, &web).await;
+    let (lost, lost_refresh) = pair(&renew(&app, &client_id, &refresh).await);
+    assert_eq!(form(&app, "/api/oauth/revoke", &[("token", &refresh), ("client_id", &client_id)], None).await.status, StatusCode::OK);
+    assert_eq!(app.get("/api/oauth/grants", Some(&web)).await.json, json!([]));
+    assert_eq!(use_it(&app, &lost).await, StatusCode::UNAUTHORIZED);
+    for token in [&refresh, &lost_refresh] {
+        assert_eq!(renew(&app, &client_id, token).await.json["error"], "invalid_grant");
+    }
+}
+
+/// 換到一半寫不進去：整個資料庫跟沒問過一樣，不管卡在哪一步（記下換掉的那一把、換上新的、清掉老舊的），第一次換是這樣，先前的回應當作丟了再換也是。寫得進去以後照常換。
+/// A renewal that can't be written half-way: the whole database is as if nobody had asked, whichever step it stops at (noting the one replaced, putting the new one in its
+/// place, clearing away the ancient ones), for a first exchange as for one whose earlier answer counts as lost. Once it can be written it goes as ever.
+#[tokio::test]
+async fn a_renewal_that_cannot_be_written_changes_nothing() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let (client_id, (_, refresh)) = connected(&app, &web).await;
+    let db = &app.state.db.write;
+    for situation in ["the first exchange", "after a loss"] {
+        sqlx::query("INSERT INTO telepy_oauth_refresh_used (token_hash, grant_id, rotated_at) VALUES ('ancient', 1, '2020-01-01 00:00:00.000000')").execute(db).await.unwrap();
+        let before = everything(&app).await;
+        for step in ["INSERT ON telepy_oauth_refresh_used", "UPDATE ON telepy_oauth_grant", "DELETE ON telepy_oauth_refresh_used"] {
+            sqlx::query(&format!("CREATE TRIGGER no_room BEFORE {step} BEGIN SELECT RAISE(ABORT, 'no room'); END")).execute(db).await.unwrap();
+            assert_eq!(renew(&app, &client_id, &refresh).await.status, StatusCode::INTERNAL_SERVER_ERROR, "{situation}, {step}");
+            sqlx::query("DROP TRIGGER no_room").execute(db).await.unwrap();
+            assert_eq!(different(&before, &everything(&app).await), Vec::<String>::new(), "{situation}, {step}");
+        }
+        pair(&renew(&app, &client_id, &refresh).await);
+        an_hour_later(&app).await;
+    }
+}
+
+/// 來問的時候那一把還收，輪到它寫之前別人先換走了（也用了），或把它當作丟了：只是被拒。它問的時候沒有做錯什麼，不管別人那次是多久以前記下的，都不算外流。
+/// The token was taken when it was asked with, and before its turn to write somebody else renewed with it (and used what they got), or made it one that counts as lost:
+/// it is only refused. There was nothing wrong with asking, so it is no leak, however long ago the other one is noted to have been.
+#[tokio::test]
+async fn a_renewal_overtaken_while_it_waits_is_only_refused() {
+    for void in [false, true] {
+        let app = common::spawn().await;
+        let web = app.login("admin", "pw").await;
+        let (client_id, (access, refresh)) = connected(&app, &web).await;
+        let db = &app.state.db;
+        let mut writer = db.write.acquire().await.unwrap();
+        let overtaken = async {
+            wait::until("the renewal to wait for its turn", wait::LIMIT, || db.waiting_to_write() == 1).await;
+            let then = telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::hours(1));
+            let used = "INSERT INTO telepy_oauth_refresh_used (token_hash, grant_id, rotated_at, void) SELECT refresh_token_hash, id, ?, ? FROM telepy_oauth_grant";
+            sqlx::query(used).bind(then).bind(void).execute(&mut *writer).await.unwrap();
+            sqlx::query("UPDATE telepy_oauth_grant SET refresh_token_hash = 'somebody else has it'").execute(&mut *writer).await.unwrap();
+            drop(writer);
+        };
+        let (r, ()) = tokio::join!(renew(&app, &client_id, &refresh), overtaken);
+        assert_eq!(r.json["error"], "invalid_grant", "void {void}: {}", r.text);
+        let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
+        assert_eq!((grants.as_array().unwrap().len(), found_out(&app).await), (1, false), "void {void}: refused, and the sign-in lives on");
+        // 之後還拿它來問，就照它現在的樣子：外流。/ Asked with again after that, it is what it is by now: a leak.
+        assert_eq!(renew(&app, &client_id, &refresh).await.json["error"], "invalid_grant");
+        assert_eq!((use_it(&app, &access).await, found_out(&app).await), (StatusCode::UNAUTHORIZED, true), "void {void}");
+    }
+}
+
+/// refresh token 重複使用偵測：早就換掉的舊 token 再出現，馬上的只是被拒，grant 還在；
 /// 過了寬限才出現 = 外流的 token，整個 grant 撤銷——目前那把 refresh token 與 access token 一起失效，不管是幾代以前的舊 token。日誌寫不進去也一樣：那一行就只在文字檔裡。
-/// Refresh token reuse detection: a just-rotated token seen again at once (a retry, two processes refreshing) is only
+/// Refresh token reuse detection: a token rotated away for good that is seen again at once is only
 /// refused and the grant lives on; seen after the grace it is a leaked token and the whole grant is revoked, the
 /// current refresh and access tokens with it, however many rotations ago the old token was. So it is with a log that takes nothing: the
 /// line is in the text file only.
@@ -768,19 +998,11 @@ async fn a_rotated_refresh_token_used_again_later_revokes_the_grant() {
 async fn a_leaked_refresh_token_ends_its_grant(log_works: bool) {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
-    let client_id = register_public(&app).await;
-    let code = approve(&app, &web, &client_id, "", json!({"scopes": ["tunnels:read"]})).await;
-    let first = exchange(&app, &client_id, &code).await.json["refresh_token"].as_str().unwrap().to_string();
-    let refresh = |token: String| {
-        let (app, client_id) = (&app, client_id.clone());
-        async move { form(app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", &token), ("client_id", &client_id)], None).await }
-    };
-    let second = refresh(first.clone()).await.json["refresh_token"].as_str().unwrap().to_string();
+    let (client_id, (_, first)) = connected(&app, &web).await;
+    let (_, second) = pair(&renew(&app, &client_id, &first).await);
+    let (access, third) = pair(&renew(&app, &client_id, &second).await);
     // 馬上重送舊的：被拒，但 grant 還在。/ An immediate replay of the old one: refused, and the grant lives on.
-    assert_eq!(refresh(first.clone()).await.json["error"], "invalid_grant");
-    let r = refresh(second.clone()).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let (third, access) = (r.json["refresh_token"].as_str().unwrap().to_string(), r.json["access_token"].as_str().unwrap().to_string());
+    assert_eq!(renew(&app, &client_id, &first).await.json["error"], "invalid_grant");
     assert!(mcp::resolve(&app.state, &access).await.is_ok());
 
     // 過了寬限（把紀錄的時間往回撥）：兩代以前的舊 token 再出現 → 整個 grant 撤銷。
@@ -789,8 +1011,8 @@ async fn a_leaked_refresh_token_ends_its_grant(log_works: bool) {
     if !log_works {
         sqlx::query("CREATE TRIGGER no_lines BEFORE INSERT ON telepy_gateway_event BEGIN SELECT RAISE(ROLLBACK, 'no room'); END").execute(&app.state.db.write).await.unwrap();
     }
-    assert_eq!(refresh(first).await.json["error"], "invalid_grant");
-    let r = refresh(third).await;
+    assert_eq!(renew(&app, &client_id, &first).await.json["error"], "invalid_grant");
+    let r = renew(&app, &client_id, &third).await;
     assert_eq!(r.json["error"], "invalid_grant", "the current refresh token died with the grant: {}", r.text);
     assert!(mcp::resolve(&app.state, &access).await.is_err(), "and so did its access token");
     let grants = app.get("/api/oauth/grants", Some(&web)).await.json;

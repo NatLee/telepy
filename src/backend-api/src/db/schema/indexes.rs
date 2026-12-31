@@ -40,6 +40,7 @@ pub(super) const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "telepy_oauth_grant_user_id" ON "telepy_oauth_grant" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_api_token_user_id" ON "telepy_api_token" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_oauth_grant_client_id" ON "telepy_oauth_grant" ("client_id")"#,
+    r#"CREATE INDEX IF NOT EXISTS "telepy_oauth_grant_refresh_prev" ON "telepy_oauth_grant" ("refresh_prev_hash")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_device_key_user_key_id" ON "telepy_device_key" ("user_key_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_device_key_installed_user_key_id" ON "telepy_device_key_installed" ("user_key_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_device_key_removal_tunnel" ON "telepy_device_key_removal" ("tunnel_id", "removed_at")"#,

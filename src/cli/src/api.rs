@@ -321,10 +321,10 @@ impl Api {
         }
     }
 
-    /// 換新的登入。每一把 refresh token 只能用一次，隔一陣子又拿來用，伺服器就當作外流、整個登入作廢；這台電腦上的 telepy
+    /// 換新的登入。每一把 refresh token 只能用一次（新的那一把用過之後），隔一陣子又拿來用，伺服器就當作外流、整個登入作廢；這台電腦上的 telepy
     /// 用的都是同一份，所以一次只有一個在換，換之前先看存著的：別人換過了就用那一把，還能用就不必再換；別人換過了、這裡卻讀不到
     /// （金鑰圈鎖著），就不換。中途重新登入或登出過，存著的就是另一個登入（或沒有了）：各用各的，不去動它。
-    /// Renew the sign-in. A refresh token is good for one use; used again some time later, the server takes it for leaked
+    /// Renew the sign-in. A refresh token is good for one use, once the new one has been used; used again some time later, the server takes it for leaked
     /// and ends the whole sign-in. Every telepy on this computer uses the same one, so only one at a time renews it, and
     /// looks at what is stored first: renewed by another, that one is taken, and is enough unless it is due as well;
     /// renewed by another and not to be read here (a locked keyring), nothing is done. After signing in again or out,
@@ -410,12 +410,12 @@ impl Api {
 
     /// 現在就去問，不等回答；之後真的問到同一件事（[`Self::json_timeout`]、[`Self::get`]）就用這一次的。給知道待會要問好幾件事的
     /// 指令：一件一件等，每件都是一趟來回。`body` 到那條執行緒裡才算；`timeout` 要跟真的問的時候一樣。登入要換新的話在這裡先換好
-    /// （換不成就是錯誤，跟真的問的時候一樣）：那些執行緒會跟著程式一起消失，換到一半登入就沒了。
+    /// （換不成就是錯誤，跟真的問的時候一樣）：那些執行緒會跟著程式一起消失，換到一半的話，3.3 以前的伺服器上登入就沒了。
     /// Ask now without waiting; when the very same is really asked later ([`Self::json_timeout`], [`Self::get`]), this
     /// one is used. For a command that knows it will ask several things: one after another, each costs a round trip.
     /// `body` is only worked out on that thread; `timeout` is to be the one used when really asking. A sign-in due for
     /// renewal is renewed here first (failing is an error, as it is when really asking): those threads vanish with the
-    /// program, and a renewal cut half-way loses the sign-in.
+    /// program, and on a server up to 3.3 a renewal cut half-way loses the sign-in.
     pub fn ask_early(&self, method: Method, path: &str, timeout: Option<Duration>, body: impl FnOnce() -> Option<Value> + Send + 'static) -> Result<()> {
         let mut request = self.request(method.clone(), path)?;
         if let Some(timeout) = timeout {
@@ -468,10 +468,10 @@ impl Api {
     }
 
     /// 給 Tab 補完的快速 GET：有時限、不重試，也從不換 OAuth token（補完的程序隨時會被 shell 丟掉，
-    /// 換到一半的 refresh token 會讓登入失效）。token 該換了就直接失敗，交給下一個一般指令去換。
+    /// 在 3.3 以前的伺服器上，換到一半登入就沒了）。token 該換了就直接失敗，交給下一個一般指令去換。
     /// A quick GET for Tab completion: time-limited, no retry, and never renews an OAuth token (the shell may drop the
-    /// process at any moment, and a refresh cut short would lose the rotated token). A token due for renewal fails here;
-    /// the next ordinary command renews it.
+    /// process at any moment, and on a server up to 3.3 a renewal cut half-way loses the sign-in). A token due for renewal
+    /// fails here; the next ordinary command renews it.
     pub fn get_quick(&self, path: &str, timeout: Duration) -> Result<Value> {
         let bearer = match &*self.auth.locked() {
             Auth::Token(t) => t.clone(),
@@ -494,8 +494,8 @@ pub fn told(res: Response, step: impl FnMut(&Value)) -> Result<Value> {
     told_result(std::io::BufReader::new(res), step)
 }
 
-/// 正在換登入。refresh token 每次都換新的：伺服器換了、這裡還沒存好就結束，登入就沒了。
-/// A sign-in being renewed. The refresh token changes every time: ending after the server changed it and before it is stored here loses the sign-in.
+/// 正在換登入。refresh token 每次都換新的：伺服器換了、這裡還沒存好就結束，在 3.3 以前的伺服器上登入就沒了。
+/// A sign-in being renewed. The refresh token changes every time: on a server up to 3.3, ending after the server changed it and before it is stored here loses the sign-in.
 static RENEWING: Mutex<()> = Mutex::new(());
 
 /// 被停掉、要結束之前：換到一半的登入先讓它存好（最多等五秒），之後也不再開始新的。

@@ -12,7 +12,7 @@ mod rig;
 
 use std::path::Path;
 
-use common::lab::{sftp_server_bin, Lab, MachineOpts};
+use common::lab::{sftp_server_bin, Lab, LabUser, MachineOpts};
 use serde_json::{json, Value};
 
 struct Out {
@@ -1554,6 +1554,27 @@ async fn sign_in_with_a_code() {
     let _ = child.kill().await;
 }
 
+/// 用代碼登入 `base`，伺服器給什麼就要什麼。/ Signs in to `base` with a code, taking every scope the server offers.
+async fn signed_in_with_a_code(lab: &Lab, who: &LabUser, h: &Path, base: &str) {
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_device_code = 1 WHERE id = 1").execute(&lab.app.state.db.write).await.unwrap();
+    let (mut child, mut lines) = login_child(h, &["login", base, "--device"], &[]);
+    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
+    let code = seen.iter().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code");
+    let r = lab.app.post("/api/oauth/device/lookup", Some(&who.token), json!({"user_code": code})).await;
+    let scopes: Vec<&str> = r.json["scopes"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    let d = lab.app.post("/api/oauth/device/decide", Some(&who.token), json!({"request_id": r.json["request_id"], "user_code": code, "approve": true, "scopes": scopes, "opt_in": [], "tunnel_ids": null})).await;
+    assert_eq!(d.status.as_u16(), 200, "{}", d.text);
+    assert!(child.wait().await.unwrap().success());
+}
+
+/// 存著的登入再 `secs` 秒就該換了（到期前一分鐘換）。/ The stored sign-in is due for renewal in `secs` seconds (a minute before it expires).
+fn due_in(h: &Path, base: &str, secs: u64) {
+    let file = h.join("config").join("credentials.json");
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept[base]["expires_at"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 60 + secs);
+    std::fs::write(&file, kept.to_string()).unwrap();
+}
+
 /// 一直開著的 telepy（這裡是 proxy）要換登入時，別的 telepy 早就換過了：接著用新的，登入還在。拿自己手上用過的那把去換，過了寬限就
 /// 是外流，伺服器會讓整個登入作廢。
 /// A telepy that has been open all along (the proxy here) is due to renew the sign-in long after another did: it goes on
@@ -1571,28 +1592,12 @@ async fn a_telepy_open_all_along_keeps_the_sign_in() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let db = &lab.app.state.db.write;
-    sqlx::query("UPDATE site_settings_sitesettings SET signin_device_code = 1 WHERE id = 1").execute(db).await.unwrap();
-    let (mut child, mut lines) = login_child(h, &["login", &base, "--device"], &[]);
-    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
-    let code = seen.iter().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code");
-    let r = lab.app.post("/api/oauth/device/lookup", Some(&alice.token), json!({"user_code": code})).await;
-    let scopes: Vec<&str> = r.json["scopes"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
-    let d = lab.app.post("/api/oauth/device/decide", Some(&alice.token), json!({"request_id": r.json["request_id"], "user_code": code, "approve": true, "scopes": scopes, "opt_in": [], "tunnel_ids": null})).await;
-    assert_eq!(d.status.as_u16(), 200, "{}", d.text);
-    assert!(child.wait().await.unwrap().success());
-
-    // 存著的登入再 `secs` 秒就該換了（到期前一分鐘換）。/ The stored sign-in is due for renewal in `secs` seconds (a minute before it expires).
-    let due_in = |secs: u64| {
-        let file = h.join("config").join("credentials.json");
-        let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        kept[&base]["expires_at"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 60 + secs);
-        std::fs::write(&file, kept.to_string()).unwrap();
-    };
+    signed_in_with_a_code(&lab, &alice, h, &base).await;
     // 代理要在到期之前開好，手上拿的才是之後會被別人換掉的那一份；機器太忙、來不及的話，多給一點時間重來。
     // The proxy has to be up before it is due, so that the one it holds is the one another renews later; on a computer too busy for that, again with more time.
     let mut secs = 3;
     let (_proxy, _lines, port, due) = loop {
-        due_in(secs);
+        due_in(h, &base, secs);
         let due = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         let (proxy, mut lines) = login_child(h, &["proxy", "box", "--port", "0"], &[]);
         let said = read_until(&mut lines, |l| l.contains(" is on http://127.0.0.1:")).await.pop().unwrap();
@@ -1603,7 +1608,7 @@ async fn a_telepy_open_all_along_keeps_the_sign_in() {
         secs *= 4;
     };
     sqlx::query("DELETE FROM telepy_oauth_refresh_used").execute(db).await.unwrap();
-    due_in(0);
+    due_in(h, &base, 0);
     let o = telepy(h, &["ls"]).await;
     assert_eq!(o.code, 0, "{}", o.stderr);
     let renewed = sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = '2026-01-01 00:00:00.000000'").execute(db).await.unwrap();
@@ -1614,6 +1619,66 @@ async fn a_telepy_open_all_along_keeps_the_sign_in() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(15), s.read(&mut [0u8; 64])).await.expect("the proxy answers");
     let o = telepy(h, &["ls"]).await;
     assert_eq!(o.code, 0, "the sign-in is gone: {}", o.stderr);
+}
+
+/// 站在 CLI 和伺服器中間照樣轉送，只有第一次換登入的回應：到了這裡就不再往下送，連線直接斷掉。回傳它的位址，和那件事發生過了沒有。
+/// Stands between the CLI and the server and passes everything on, but for the answer to the first renewal of the sign-in: that gets as far as here, and the connection is
+/// cut. Returns its address, and whether that has happened.
+async fn losing_the_first_renewal(server: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = server.trim_start_matches("http://").to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (at, lost) = (format!("http://{}", listener.local_addr().unwrap()), std::sync::Arc::new(AtomicBool::new(false)));
+    let seen = lost.clone();
+    tokio::spawn(async move {
+        while let Ok((mut cli, _)) = listener.accept().await {
+            let (server, lost) = (server.clone(), lost.clone());
+            tokio::spawn(async move {
+                let mut server = tokio::net::TcpStream::connect(server).await.unwrap();
+                let (mut asked, mut up, mut down) = (Vec::new(), [0u8; 16384], [0u8; 16384]);
+                loop {
+                    tokio::select! {
+                        n = cli.read(&mut up) => match n {
+                            Ok(n) if n > 0 && server.write_all(&up[..n]).await.is_ok() => asked.extend_from_slice(&up[..n]),
+                            _ => return,
+                        },
+                        n = server.read(&mut down) => {
+                            let renewal = String::from_utf8_lossy(&asked).contains("grant_type=refresh_token");
+                            match n {
+                                Ok(n) if n > 0 && !(renewal && !lost.swap(true, Ordering::SeqCst)) && cli.write_all(&down[..n]).await.is_ok() => {}
+                                _ => return,
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (at, seen)
+}
+
+/// 換登入的回應在路上不見了：伺服器那邊換掉了，這裡存著的還是舊的那一把。下一次（一小時以後也好）再拿它去換，登入還在，不必重新登入。
+/// The answer to a renewal is lost on the way: the server has replaced the token, and what is stored here is still the old one. Asked with that the next time, be it an hour
+/// later, the sign-in is still there and nobody has to sign in again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_whose_answer_is_lost_keeps_the_sign_in() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let (base, lost) = losing_the_first_renewal(&lab.ws_base().await.replace("ws://", "http://")).await;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    signed_in_with_a_code(&lab, &alice, h, &base).await;
+    due_in(h, &base, 0);
+    let o = telepy(h, &["ls"]).await;
+    assert!(lost.load(std::sync::atomic::Ordering::SeqCst), "the renewal was asked for: {}", o.stderr);
+    assert!(o.code != 0 && !o.stderr.contains("telepy login"), "nothing says to sign in again: {}", o.stderr);
+    let long_ago = sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = '2026-01-01 00:00:00.000000'").execute(&lab.app.state.db.write).await.unwrap();
+    assert_eq!(long_ago.rows_affected(), 1, "the server did replace the token");
+    for _ in 0..2 {
+        let o = telepy(h, &["ls"]).await;
+        assert_eq!(o.code, 0, "the sign-in is gone: {}", o.stderr);
+    }
 }
 
 /// 最小的 HTTP GET（測試不想為了一個請求多拉 reqwest 的 async 版）。/ A minimal HTTP GET.

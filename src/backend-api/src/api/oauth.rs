@@ -26,6 +26,7 @@ use sqlx::SqliteConnection;
 
 use super::AppJson;
 use crate::access_change::{Actor, Doer, Via};
+use crate::auth::jwt::McpAccess;
 use crate::auth::AuthUser;
 use crate::db::{self, oauth::Client};
 use crate::error::{ApiError, ApiResult};
@@ -621,7 +622,8 @@ async fn authenticate_client(state: &AppState, headers: &HeaderMap, params: &Has
 }
 
 fn token_response(state: &AppState, grant: &db::oauth::Grant, scope: &str, refresh: &str) -> Response {
-    let access = state.jwt.mcp_access(grant.user_id, grant.id, &grant.client_id, scope, &grant.resource, oauth::ACCESS_TOKEN_TTL);
+    let says = McpAccess { user_id: grant.user_id, grant_id: grant.id, client_id: &grant.client_id, scope, aud: &grant.resource, refresh: &oauth::hash_token(refresh) };
+    let access = state.jwt.mcp_access(says, oauth::ACCESS_TOKEN_TTL);
     let mut resp = Json(json!({
         "access_token": access,
         "token_type": "Bearer",
@@ -640,6 +642,66 @@ fn refresh_expiry() -> String {
 
 async fn user_is_active(state: &AppState, user_id: i64) -> bool {
     matches!(db::users::by_id(&state.db, user_id).await, Ok(Some(u)) if u.is_active)
+}
+
+/// 拿 refresh token 換下一組（規則：[`oauth::renewal`]）。/ A refresh token exchanged for the next pair (the rules: [`oauth::renewal`]).
+async fn renew(state: &AppState, client: &Client, presented: &str, scope: Option<&str>) -> Response {
+    let invalid_grant = || token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The refresh token is invalid, expired or revoked");
+    let grant = match db::oauth::grant_by_refresh_hash(&state.db, &oauth::hash_token(presented)).await {
+        Ok(Some(g)) => g,
+        Ok(None) => {
+            end_if_leaked(state, client, presented).await;
+            return invalid_grant();
+        }
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    if grant.client_id != client.client_id || !grant.is_active(&crate::util::now_db()) || !user_is_active(state, grant.user_id).await {
+        return invalid_grant();
+    }
+    // 可以縮小 scope（不能擴大）。/ The scope may be narrowed, never widened.
+    let scope = match scope {
+        None => grant.scope.clone(),
+        Some(s) => {
+            let granted = oauth::scope_list(&grant.scope);
+            let asked = oauth::scope_list(s);
+            if asked.is_empty() || asked.iter().any(|a| !granted.contains(a)) {
+                return token_error(StatusCode::BAD_REQUEST, "invalid_scope", "The requested scope exceeds the grant");
+            }
+            oauth::scope_string(&oauth::parse_scope(Some(s)).unwrap_or_default())
+        }
+    };
+    use oauth::renewal::How;
+    match db::oauth::grant_renew(&state.db, &state.config.secret_key, grant.id, presented, &refresh_expiry()).await {
+        Ok(Some((refresh, how))) => {
+            match how {
+                How::First => {}
+                How::Again => tracing::debug!(grant_id = grant.id, client = %client.client_name, "a renewal was asked for again at once and given the same answer"),
+                How::AfterLoss => tracing::info!(grant_id = grant.id, client = %client.client_name, "a renewal was asked for again: its answer counts as lost, and what was in it is void"),
+            }
+            token_response(state, &grant, &scope, &refresh)
+        }
+        // 查到之後、輪到它之前，另一個請求先換走了。它問的時候那一把還收，所以只是拒絕，不當作外流。
+        // Another request got there first, after this one looked and before its turn. The token was good when it was asked with, so this is a refusal and no leak.
+        Ok(None) => invalid_grant(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// 不收的 refresh token 又出現了：作廢的，或換掉之後過了寬限的，就是外流的 token。拿著目前那把的不一定是本人，所以整個 grant 撤銷（它開著的 session 也關掉），app 要重新連接。
+/// A refresh token that isn't taken has turned up: when it is void, or was replaced longer ago than the grace, it is a leaked one. Whoever holds the current token may not be
+/// the owner, so the whole grant ends (its sessions too) and the app has to connect again.
+async fn end_if_leaked(state: &AppState, client: &Client, presented: &str) {
+    let Ok(Some(used)) = db::oauth::refresh_used(&state.db, &oauth::hash_token(presented)).await else { return };
+    if !used.void && !oauth::past_the_grace(&used.rotated_at, &crate::util::now_db()) {
+        return;
+    }
+    let grant_id = used.grant_id;
+    match take_back_grant(state, grant_id, "a refresh token it had already replaced was used again, so someone else may hold it").await {
+        // 可能外洩了：後端紀錄裡也要是一個警告（`error.log` 只收這些）。/ A likely leak: a warning in the backend's log as well (`error.log` keeps only those).
+        Ok(true) => tracing::warn!(grant_id, client = %client.client_name, "a rotated OAuth refresh token was used again; the grant is revoked"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(grant_id, error = %e, "could not revoke the grant after refresh token reuse"),
+    }
 }
 
 #[utoipa::path(post, path = "/api/oauth/token", tag = "OAuth", request_body(content = super::schemas::TokenRequest, content_type = "application/x-www-form-urlencoded"), responses((status = 200, body = super::schemas::TokenResponse), (status = 400, description = "invalid_request / invalid_grant / unsupported_grant_type / invalid_scope; the device grant also: authorization_pending (keep polling), slow_down (keep polling, 5 s longer from now on), access_denied, expired_token, unauthorized_client (stop)", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable (device grant): retry after the interval", body = super::schemas::OAuthErrorBody), (status = 401, description = "invalid_client", body = super::schemas::OAuthErrorBody)))]
@@ -701,50 +763,7 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
             let Some(presented) = get("refresh_token") else {
                 return token_error(StatusCode::BAD_REQUEST, "invalid_request", "refresh_token is required");
             };
-            let invalid_grant = || token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The refresh token is invalid, expired or revoked");
-            let old_hash = oauth::hash_token(presented);
-            let grant = match db::oauth::grant_by_refresh_hash(&state.db, &old_hash).await {
-                Ok(Some(g)) => g,
-                Ok(None) => {
-                    // 已經輪替掉的 token 又出現：過了寬限就是外流的 token——拿著目前那把的不一定是本人，所以整個 grant
-                    // 撤銷（它開著的 session 也關掉），app 要重新連接。/ A token that was rotated away shows up again: past
-                    // the grace it is a leaked one, and whoever holds the current token may not be the owner, so the
-                    // whole grant ends (its sessions too) and the app has to connect again.
-                    if let Ok(Some((grant_id, rotated_at))) = db::oauth::refresh_used(&state.db, &old_hash).await {
-                        if oauth::reuse_means_leak(&rotated_at, &crate::util::now_db()) {
-                            match take_back_grant(&state, grant_id, "a refresh token it had already replaced was used again, so someone else may hold it").await {
-                                // 可能外洩了：後端紀錄裡也要是一個警告（`error.log` 只收這些）。/ A likely leak: a warning in the backend's log as well (`error.log` keeps only those).
-                                Ok(true) => tracing::warn!(grant_id, client = %client.client_name, "a rotated OAuth refresh token was used again; the grant is revoked"),
-                                Ok(false) => {}
-                                Err(e) => tracing::warn!(grant_id, error = %e, "could not revoke the grant after refresh token reuse"),
-                            }
-                        }
-                    }
-                    return invalid_grant();
-                }
-                Err(e) => return ApiError::from(e).into_response(),
-            };
-            if grant.client_id != client.client_id || !grant.is_active(&crate::util::now_db()) || !user_is_active(&state, grant.user_id).await {
-                return invalid_grant();
-            }
-            // 可以縮小 scope（不能擴大）。/ The scope may be narrowed, never widened.
-            let scope = match get("scope") {
-                None => grant.scope.clone(),
-                Some(s) => {
-                    let granted = oauth::scope_list(&grant.scope);
-                    let asked = oauth::scope_list(s);
-                    if asked.is_empty() || asked.iter().any(|a| !granted.contains(a)) {
-                        return token_error(StatusCode::BAD_REQUEST, "invalid_scope", "The requested scope exceeds the grant");
-                    }
-                    oauth::scope_string(&oauth::parse_scope(Some(s)).unwrap_or_default())
-                }
-            };
-            let refresh = oauth::random_token("tpr_");
-            match db::oauth::grant_rotate_refresh(&state.db, grant.id, &old_hash, &oauth::hash_token(&refresh), &refresh_expiry()).await {
-                Ok(true) => token_response(&state, &grant, &scope, &refresh),
-                Ok(false) => invalid_grant(),
-                Err(e) => ApiError::from(e).into_response(),
-            }
+            renew(&state, &client, presented, get("scope")).await
         }
         Some(_) => token_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", "grant_type must be authorization_code, refresh_token or urn:ietf:params:oauth:grant-type:device_code"),
         None => token_error(StatusCode::BAD_REQUEST, "invalid_request", "grant_type is required"),
@@ -931,7 +950,7 @@ async fn issue_grant(state: &AppState, client: &Client, a: NewApproval<'_>) -> R
         Ok(Some(u)) if u.is_active => u,
         _ => return token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The user account is not active"),
     };
-    let refresh = oauth::random_token("tpr_");
+    let refresh = oauth::random_token(oauth::REFRESH_TOKEN_PREFIX);
     let (g, replaced) = match sign_in(state, client, &user.username, &a, &refresh).await {
         Ok(signed_in) => signed_in,
         Err(e) => return ApiError::from(e).into_response(),
