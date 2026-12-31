@@ -141,12 +141,11 @@ pub const ON_THE_RECORD: &[&str] = &[
     "/tunnels/update-permission/",
 ];
 
-/// 這些區裡沒有人在聽就停下來的；沒有哪一行會因此少掉。同步自己會做完（`api::device_keys::sync_now`），後面再到裝置上讀一次檔案只是給開著的面板看。區網主機的
-/// 檔案還在登入時，要它的人走了就不開了；開好的那一刻起在自己的 task 裡（`api::lan_files::open_for`）。
-/// What stops in those areas when nobody listens any more; no line is lost by it. The sync finishes by itself (`api::device_keys::sync_now`), and reading
-/// the files on the device once more after it is only for the panel that is open. While a LAN host's files are still being logged in to, they are not
+/// 這些區裡沒有人在聽就停下來的；沒有哪一行會因此少掉。區網主機的檔案還在登入時，要它的人走了就不開了；開好的那一刻起在自己的 task 裡
+/// （`api::lan_files::open_for`）。
+/// What stops in those areas when nobody listens any more; no line is lost by it. While a LAN host's files are still being logged in to, they are not
 /// opened once whoever asked is gone; from the moment they are open the rest has a task of its own (`api::lan_files::open_for`).
-pub const WHILE_SOMEBODY_LISTENS: &[&str] = &["/api/reverse/server/{id}/device-keys/sync", "/api/reverse/server/{id}/lan/hosts/{host_id}/files"];
+pub const WHILE_SOMEBODY_LISTENS: &[&str] = &["/api/reverse/server/{id}/lan/hosts/{host_id}/files"];
 
 pub fn build(state: AppState) -> Router {
     // Django：CORS_ALLOW_ALL_ORIGINS + CORS_ALLOW_CREDENTIALS → 回應 echo Origin。
@@ -156,7 +155,7 @@ pub fn build(state: AppState) -> Router {
         .allow_methods(AllowMethods::mirror_request())
         .allow_headers(AllowHeaders::mirror_request())
         .allow_credentials(true)
-        .expose_headers([header::CONTENT_DISPOSITION, header::WWW_AUTHENTICATE, header::HeaderName::from_static("mcp-session-id")]);
+        .expose_headers([header::CONTENT_DISPOSITION, header::WWW_AUTHENTICATE, header::HeaderName::from_static("mcp-session-id"), header::HeaderName::from_static(api::detached::REQUEST_HEADER)]);
 
     let (mut rest, openapi) = api_router().split_for_parts();
     rest = rest.route("/healthz", get(healthz));
@@ -188,6 +187,7 @@ pub fn build(state: AppState) -> Router {
         // SCIM 帳號同步（自己的權杖、不在 OpenAPI 裡）。/ SCIM provisioning (its own tokens; not in the OpenAPI document).
         .merge(crate::scim::api::router())
         .layer(axum::middleware::from_fn(finished))
+        .layer(axum::middleware::from_fn(api::detached::signed))
         .layer(cors)
         // 後端的每個回應：瀏覽器不猜內容型別（JSON、下載、錄影檔都不會被當成網頁），也不能被放進任何 iframe
         // （後端自己唯一的網頁是 Swagger UI）。handler 自己設過的不蓋掉。
@@ -361,8 +361,8 @@ mod tests {
             // 跑過什麼指令要記下來，不管要它的人有沒有等到最後。/ What ran is written down, whether or not the caller waited for it.
             ("/api/ai/sessions/{id}/exec", true),
             ("/tunnels/unshare/{id}/{uid}", true),
-            // 後面那一次讀裝置只給開著的面板看。/ The second look at the device is only for an open panel.
-            ("/api/reverse/server/{id}/device-keys/sync", false),
+            // 面板的請求被切斷了也還在等結果，後面那一次讀裝置也要做完。/ A panel whose request was cut still waits for the result: the second look at the device is finished too.
+            ("/api/reverse/server/{id}/device-keys/sync", true),
             // 還在登入區網主機時人走了，就不登入了；登進去以後的在自己的 task 裡。/ Whoever goes while a LAN host is being logged in to ends that; what follows the
             // login runs in a task of its own.
             ("/api/reverse/server/{id}/lan/hosts/{host_id}/files", false),

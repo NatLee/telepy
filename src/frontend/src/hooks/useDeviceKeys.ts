@@ -9,8 +9,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, readJson } from "@/lib/api";
 import { freshness } from "@/lib/freshness";
+import { longFetch, LongRequestLost } from "@/lib/longFetch";
 import { sourceStore } from "@/lib/sourceVersion";
 import { useSourceVersion } from "@/hooks/useSourceVersion";
+import { useWaits, type WaitsOf } from "@/hooks/useWaits";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -53,9 +55,12 @@ export function oldestCheck(d: DeviceKeys | null): number | null {
  * key-source version (`lib/sourceVersion.ts`, up by one whenever a write in the keys area that can change sources
  * succeeds); until a read under the latest version is in, or while a write runs, source-dependent actions stay locked,
  * and a new version reads again.
+ *
+ * `syncs`：外面也能同步這台裝置（矩陣）時，兩邊同一份「正在同步」：那邊按下去的還沒做完就打開面板，看得到它做到哪，也不會再排一次。
+ * `syncs`: where this device can also be synced from outside (the matrix), both share what is being synced: opening the panel
+ * before that one is done shows how far it is, and doesn't queue another.
  */
-export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: boolean) => void, freshnessOpts: { opened: number } = { opened: 0 }) {
-    const { opened } = freshnessOpts;
+export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: boolean) => void, { opened, syncs }: { opened: number; syncs?: WaitsOf<number> } = { opened: 0 }) {
     const shared = useSourceVersion();
     const version = opened + shared.version;
     const { showError, showSuccess } = useToast();
@@ -71,8 +76,10 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
     // operation's finish from clearing a later one with the same label.
     const [busyAt, setBusyAt] = useState<{ base: string; label: string; id: number } | null>(null);
     const opId = useRef(0);
-    /** 正在同步 / 重讀裝置。/ A sync (apply + re-read) is running. */
-    const [syncing, setSyncing] = useState(false);
+    /** 正在同步 / 重讀這台裝置，伺服器說它做到哪。/ A sync (apply + re-read) of this device is running, and how far the server says it is. */
+    const own = useWaits<number>();
+    const { waits, start } = syncs ?? own;
+    const syncing = (tunnelId !== null && waits.get(tunnelId)) || null;
     // 這次打開（裝置 + 第幾次打開）已經判斷過自動同步了沒有。/ Whether this opening (device + count) decided the auto sync.
     const autoSynced = useRef<string | null>(null);
     const [lastRemoval, setLastRemoval] = useState<LastRemoval | null>(null);
@@ -102,8 +109,6 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
     // applied. Once that answer (or a newer one) is applied the lock ends — the re-read itself need not come back
     // (a sync in between may already have brought newer data).
     const [stale, setStale] = useState(false);
-    // 目前這次同步的號碼：只有它能把「同步中」清掉。/ The current sync's number: only it clears "syncing".
-    const syncRun = useRef(0);
     // 換了台之後的第一次讀取（顯示載入中）。/ The first read after switching devices (shows loading).
     const firstRead = useRef(true);
     // 資料是在哪一版開始讀的（-1 = 還沒有）；`versionNow` 給讀取出發時記下。/ The version the data's read started under.
@@ -156,14 +161,14 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
     /** 套用清單並重讀每個帳號（後端限制 5 秒內不重讀）。/ Apply the list and re-read every account. */
     const sync = useCallback(
         async (quiet = false) => {
-            if (!base) return;
-            const mine = ++syncRun.current;
+            if (!base || tunnelId === null) return;
             const n = answers.current.take();
             const v = versionNow.current;
-            setSyncing(true);
+            const { told, end } = start(tunnelId);
             try {
-                const res = await apiFetch(`${base}/device-keys/sync`, { method: "POST" });
-                const body = await readJson(res);
+                const res = await longFetch<unknown>(`${base}/device-keys/sync`, { method: "POST" }, told);
+                end();
+                const { body } = res;
                 if (current.current !== base) return;
                 if (res.ok && body && typeof body === "object" && "view" in body) {
                     if (accept(n)) {
@@ -188,12 +193,12 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
                     showError(deviceKeyError(res, body, t("keys.syncFailed")));
                 }
             } catch (e) {
-                if (!quiet) showError(e instanceof Error ? e.message : t("keys.syncFailed"));
+                if (!quiet) showError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("keys.syncFailed"));
             } finally {
-                if (syncRun.current === mine) setSyncing(false);
+                end();
             }
         },
-        [accept, base, load, read, onChanged, showError, t]
+        [accept, base, tunnelId, start, load, read, onChanged, showError, t]
     );
 
     useEffect(() => {
@@ -208,8 +213,6 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
         setReadVersion(-1);
         setRemovalsFailed(false);
         autoSynced.current = null;
-        syncRun.current += 1;
-        setSyncing(false);
         setStale(false);
         // 讀取交給下面的版本 effect（同一個入口，打開時不會讀兩次）；這裡只記下「這台的第一次讀取要顯示載入中」。
         // The read is left to the version effect below (one entry, no double read on opening); this only marks that
@@ -224,10 +227,11 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
         // 要用這次打開之後讀到的資料判斷（上次留下的舊資料可能說它還離線）。/ Judged on data read since this opening.
         if (!data || tunnelId === null || data.tunnel.id !== tunnelId || readVersion < version || autoSynced.current === thisOpening) return;
         autoSynced.current = thisOpening;
-        if (!data.tunnel.online) return;
+        // 上次打開時、或在矩陣裡開始的還在做：做完會重讀，不再排一次。/ One started when it was open before, or in the matrix, still runs: the data is read again at its end, so none is queued behind it.
+        if (!data.tunnel.online || syncing) return;
         const oldest = oldestCheck(data);
         if (oldest === null || Date.now() - oldest > STALE_MS) sync(true);
-    }, [data, tunnelId, opened, readVersion, version, sync]);
+    }, [data, tunnelId, opened, readVersion, version, syncing, sync]);
 
     // 版本變了（重新打開、別處改了東西）：重讀。/ A new version (reopened, changed elsewhere): read again.
     useEffect(() => {

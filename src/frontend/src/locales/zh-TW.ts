@@ -23,6 +23,7 @@ import { steps } from "./zh-TW/steps.ts";
 import { geo } from "./zh-TW/geo.ts";
 import { clientIp } from "./zh-TW/clientIp.ts";
 import { sessions } from "./zh-TW/sessions.ts";
+import { waits } from "./zh-TW/waits.ts";
 import { watch } from "./zh-TW/watch.ts";
 import { recordings } from "./zh-TW/recordings.ts";
 import { platforms } from "./zh-TW/platforms.ts";
@@ -133,6 +134,7 @@ export const zhTW: Record<TranslationKey, string> = {
     ...geo,
     ...clientIp,
     ...sessions,
+    ...waits,
     ...watch,
     ...recordings,
     ...platforms,

@@ -9,6 +9,7 @@ use std::process::Stdio;
 use common::lab::{free_port, Device, Lab, LabKey, Machine};
 use common::wait::{self, LIMIT};
 use serde_json::Value;
+use telepy_server::api::detached::Told;
 use telepy_server::db;
 use tokio::process::{Child, Command};
 
@@ -323,26 +324,26 @@ async fn device_asks_the_lookup_when_whoami_sees_an_internal_address() {
 
     // 留空：whoami 只看到 172.19.0.1，不算公網，也不問第三方。/ Blank: no public IP, no third party asked.
     set("").await;
-    let info = telepy_server::device_info::probe(state, &tunnel, true).await.expect("probe");
+    let info = telepy_server::device_info::probe(state, &tunnel, true, &Told::default()).await.expect("probe");
     assert!(!info.lan.is_empty() || info.hostname.is_some(), "the real shell answered: {info:?}");
     assert_eq!(info.whoami_saw, Some("172.19.0.1".parse().unwrap()));
     assert_eq!((info.public_ip, info.public_source), (None, None));
 
     // 查詢服務回錯誤頁：一樣不知道。/ A junk answer: still unknown.
     set(&format!("http://127.0.0.1:{upstream}/junk")).await;
-    assert_eq!(telepy_server::device_info::probe(state, &tunnel, true).await.unwrap().public_ip, None);
+    assert_eq!(telepy_server::device_info::probe(state, &tunnel, true, &Told::default()).await.unwrap().public_ip, None);
 
     // 設了查詢網址：裝置問它，拿到真正的公網 IP。/ With a lookup URL the device gets its real public IP.
     set(&format!("http://127.0.0.1:{upstream}/ip")).await;
-    let info = telepy_server::device_info::probe(state, &tunnel, true).await.unwrap();
+    let info = telepy_server::device_info::probe(state, &tunnel, true, &Told::default()).await.unwrap();
     assert_eq!(info.public_ip, Some("114.34.69.11".parse().unwrap()), "{info:?}");
     assert_eq!(info.public_source, Some(telepy_server::device_info::SOURCE_LOOKUP));
     // gateway 已經看到公網來源時整段都不問。/ Nothing is asked when the gateway already sees a public peer.
-    let info = telepy_server::device_info::probe(state, &tunnel, false).await.unwrap();
+    let info = telepy_server::device_info::probe(state, &tunnel, false, &Told::default()).await.unwrap();
     assert_eq!((info.public_ip, info.whoami_saw), (None, None));
 
     // 存進 endpoint：列表上是外網 IP + 來源 lookup，內網網卡也在。/ Stored: the list shows it with source "lookup".
-    telepy_server::device_info::ask_and_store(state, &tunnel).await;
+    telepy_server::device_info::ask_and_store(state, &tunnel, &Told::default()).await;
     let e = endpoint(&lab, &alice.token, dev.tunnel_id).await;
     assert_eq!(e["ip"], "127.0.0.1", "the gateway still sees loopback: {e}");
     assert_eq!(e["public_ip"], "114.34.69.11", "{e}");

@@ -29,6 +29,7 @@ import { steps } from "./en/steps.ts";
 import { geo } from "./en/geo.ts";
 import { clientIp } from "./en/clientIp.ts";
 import { sessions } from "./en/sessions.ts";
+import { waits } from "./en/waits.ts";
 import { watch } from "./en/watch.ts";
 import { recordings } from "./en/recordings.ts";
 import { platforms } from "./en/platforms.ts";
@@ -139,6 +140,7 @@ export const en = {
     ...geo,
     ...clientIp,
     ...sessions,
+    ...waits,
     ...watch,
     ...recordings,
     ...platforms,

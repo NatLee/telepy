@@ -18,12 +18,14 @@
 //! last, and the gateway confirms it: the forward drops by itself, and once the tunnel is deleted its key is not
 //! offered again (`comes_back`).
 
-use crate::util::TimeMath;
+use crate::util::{JsonAt, TimeMath};
 use std::time::Duration;
 
 use base64::Engine;
 use serde::Serialize;
+use serde_json::{json, Value};
 
+use crate::api::detached::Told;
 use crate::db::{self, tunnels::Tunnel};
 use crate::scripts::safe_substitute;
 use crate::ssh::device::{self, DeviceConn};
@@ -97,15 +99,20 @@ pub fn parse_items(stdout: &str) -> Vec<Item> {
         .collect()
 }
 
-/// 腳本最後回報在看的部分（`TELEPY|step|<part>|`）。/ The part the script last said it was looking at.
-pub fn last_step(stdout: &str) -> Option<String> {
-    stdout
-        .lines()
-        .filter_map(|l| l.trim_end_matches('\r').strip_prefix("TELEPY|step|"))
-        .next_back()
-        .map(|rest| rest.split('|').next().unwrap_or("").to_string())
-        .filter(|s| !s.is_empty())
+/// 這一行說腳本現在在看哪一部分的話，那一部分（`TELEPY|step|<part>|`；沒說完的一行是空的）。
+/// The part the script is looking at now, when that is what this line says (`TELEPY|step|<part>|`; empty on a line that broke off).
+fn step_of(line: &str) -> Option<&str> {
+    line.trim_end_matches('\r').strip_prefix("TELEPY|step|")?.split('|').next()
 }
+
+/// 腳本最後回報在看的部分；那一行沒說完就不知道（不是上一部分：它已經看完了）。
+/// The part the script last said it was looking at; not known when that line broke off (it isn't the part before: that one was done).
+pub fn last_step(stdout: &str) -> Option<String> {
+    stdout.lines().filter_map(step_of).next_back().filter(|part| !part.is_empty()).map(str::to_string)
+}
+
+/// 腳本看完最後一部分時說的，不是裝置上的什麼。/ What the script says once it is past the last part: nothing on the device.
+const STEPS_END: &str = "end";
 
 /// 腳本每一部分花了幾秒，久的在前：步驟那行的第三欄是裝置自己的時鐘（讀不到就沒有，例如 macOS）。
 /// How many seconds each part of the script took, longest first: the third field of a step line is the device's own
@@ -388,11 +395,13 @@ pub fn powershell_stdin_command() -> String {
 /// (remove_tunnel.ps1 is over 30,000 characters encoded) goes through stdin. The Windows lab caught the device refusing
 /// the whole script as one command.
 pub async fn run_powershell(device: &russh::client::Handle<device::ClientHandler>, script: &str, timeout: Duration, max_output: usize) -> anyhow::Result<exec::ExecResult> {
+    run_powershell_heard(device, script, (timeout, max_output), None).await
+}
+
+/// [`run_powershell`]，一邊跑一邊聽它印的每一行。/ [`run_powershell`], hearing every line it prints while it runs.
+async fn run_powershell_heard(device: &russh::client::Handle<device::ClientHandler>, script: &str, limits: (Duration, usize), heard: Option<exec::Heard<'_>>) -> anyhow::Result<exec::ExecResult> {
     let (cmd, input) = powershell_invocation(script);
-    match input {
-        None => exec::run(device, &cmd, timeout, max_output).await,
-        Some(input) => exec::run_with_input(device, &cmd, &input, timeout, max_output).await,
-    }
+    exec::run_heard(device, &cmd, input.as_deref(), limits, heard).await
 }
 
 /// [`run_powershell`] 送出的指令與 stdin（純函式，可測）。/ The command and stdin [`run_powershell`] sends (pure, tested).
@@ -514,20 +523,34 @@ pub async fn log_in(state: &AppState, tunnel: &Tunnel, accounts: &[String], thro
 /// `found` 見 [`run_scripts`]。/ `found`: see [`run_scripts`].
 pub async fn prepare(state: &AppState, tunnel: &Tunnel, logins: Logins, found: impl Fn()) -> Prepared {
     let ctx = Context::load(state, tunnel).await;
-    run_scripts(state, tunnel, logins, Mode::Delete, &ctx, found).await
+    run_scripts(state, tunnel, logins, (Mode::Delete, &ctx), found, |_, _, _| ()).await
 }
 
-/// 盤點：每個帳號跑一次「只回報」的腳本（Windows 還沒有，只回平台）。/ Survey every account (report only; not on Windows yet).
-pub async fn survey(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> Vec<AccountResult> {
-    survey_keeping(state, tunnel, accounts).await.0
-}
-
-/// [`survey`]，連同它登入好的連線：接著要在同一台上做事的人不必再登入一次。/ [`survey`] with the connections it made, so
-/// whoever goes on working on the same device need not log in again.
-pub async fn survey_keeping(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> (Vec<AccountResult>, Vec<(String, DeviceConn)>) {
+/// 盤點：每個帳號跑一次「只回報」的腳本（Windows 還沒有，只回平台），連同它登入好的連線：接著要在同一台上做事的人不必再登入一次。
+/// `told`：登入哪些帳號（`login`），接著正在看哪個帳號、裝置的哪一部分（`look`）。
+/// Survey every account (report only; not on Windows yet), with the connections it made, so whoever goes on working on the same
+/// device need not log in again. `told`: the accounts it signs in as (`login`), then the account and the part of the device it is
+/// looking at (`look`).
+pub async fn survey_keeping(state: &AppState, tunnel: &Tunnel, accounts: &[String], told: &Told) -> (Vec<AccountResult>, Vec<(String, DeviceConn)>) {
     let ctx = Context::load(state, tunnel).await;
-    let done = prepare_with(state, tunnel, accounts, Mode::Survey, &ctx, None).await;
+    told.say(&json!({ "step": "login", "accounts": order_accounts(accounts) }));
+    let logins = log_in(state, tunnel, accounts, None).await;
+    let of = logins.len();
+    let done = run_scripts(state, tunnel, logins, (Mode::Survey, &ctx), || (), |account, n, part| {
+        let step = json!({ "step": "look", "account": account, "n": n, "of": of });
+        match part {
+            None => told.say(&step),
+            Some(STEPS_END) => {}
+            Some(part) => told.say(&with(step, "part", part)),
+        }
+    })
+    .await;
     (done.accounts, done.logins)
+}
+
+fn with(mut step: Value, key: &str, value: &str) -> Value {
+    step.put(key, json!(value));
+    step
 }
 
 /// 一個帳號上跑完腳本的樣子。/ What running the script on one account came to.
@@ -554,14 +577,16 @@ fn not_on_windows(mode: Mode, ctx: &Context) -> bool {
     mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none())
 }
 
-async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Platform, (mode, ctx): (Mode, &Context)) -> Ran {
+/// `part`：腳本開始看裝置的哪一部分，在它看的當下。/ `part`: which part of the device the script turns to, as it does.
+async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Platform, (mode, ctx): (Mode, &Context), part: &(dyn Fn(&str) + Send + Sync)) -> Ran {
     if platform == Platform::Windows && not_on_windows(mode, ctx) {
         return Ran { items: vec![Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() }], error: None, interrupted: false, answered: true };
     }
     let script = render(platform, tunnel, mode, ctx);
+    let mut heard = |line: &str| step_of(line).filter(|part| !part.is_empty()).into_iter().for_each(part);
     let ran = match platform {
-        Platform::Posix => exec::run_script(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
-        Platform::Windows => run_powershell(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
+        Platform::Posix => exec::run_script_heard(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT, Some(&mut heard)).await,
+        Platform::Windows => run_powershell_heard(&conn.device, &script, (SCRIPT_TIMEOUT, MAX_OUTPUT), Some(&mut heard)).await,
     };
     let r = match ran {
         Ok(r) => r,
@@ -605,17 +630,17 @@ async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Pla
 /// last found to be Windows (`windows`) is not asked with `uname` and then a PowerShell of its own first (a program start
 /// each, about a second for PowerShell): its script runs at once, and only when not one line comes back is the device
 /// asked what it is, as before.
-async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: bool, what: (Mode, &Context)) -> (Option<(Platform, String)>, Ran) {
+async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: bool, what: (Mode, &Context), part: &(dyn Fn(&str) + Send + Sync)) -> (Option<(Platform, String)>, Ran) {
     // 沒有東西要在 Windows 上跑的話，跑了也證明不了那裡是 Windows：照舊問。/ With nothing to run on Windows, running it would
     // not prove that this is one: ask, as before.
-    let first = if windows && !not_on_windows(what.0, what.1) { Some(run_on(conn, tunnel, account, Platform::Windows, what).await) } else { None };
+    let first = if windows && !not_on_windows(what.0, what.1) { Some(run_on(conn, tunnel, account, Platform::Windows, what, part).await) } else { None };
     let first = match first {
         Some(ran) if ran.answered => return (Some((Platform::Windows, "Windows".to_string())), ran),
         other => other,
     };
     match detect(conn).await {
         Ok(Some((platform, os))) => {
-            let ran = run_on(conn, tunnel, account, platform, what).await;
+            let ran = run_on(conn, tunnel, account, platform, what, part).await;
             (Some((platform, os)), ran)
         }
         // 第一次有出錯的話，它說得更清楚（例如 PowerShell 被那台的規則擋下）；裝置剛剛回答了，就不是「斷了」，再試也一樣。
@@ -630,16 +655,19 @@ async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: 
 /// `through`: log in by this connection in the port's line only (replacing a service, the new one that was checked: should
 /// it drop, there is no login and nothing is removed); None: whichever carries the port.
 pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String], mode: Mode, ctx: &Context, through: Option<u64>) -> Prepared {
-    run_scripts(state, tunnel, log_in(state, tunnel, accounts, through).await, mode, ctx, || ()).await
+    run_scripts(state, tunnel, log_in(state, tunnel, accounts, through).await, (mode, ctx), || (), |_, _, _| ()).await
 }
 
 /// 帳號一個一個跑（root 先清掉系統層的，後面的帳號就不會再看到）。`found`：第一個停止腳本寫好了（一定有東西可以停）。
 /// One account after the other (root takes the system-level parts first, and the next account no longer sees them).
 /// `found`: the first stop script is ready (there is something to stop, whatever the other accounts say).
-async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mode, ctx: &Context, found: impl Fn()) -> Prepared {
+///
+/// `at`：輪到哪個帳號、是第幾個，之後是正在它那裡看的部分。/ `at`: whose turn it is, and which one in the row; then the part being looked at there.
+async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, what: (Mode, &Context), found: impl Fn(), at: impl Fn(&str, usize, Option<&str>) + Send + Sync) -> Prepared {
+    let mode = what.0;
     let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new(), logins: Vec::new() };
     let windows = matches!(db::device_keys::platform_known(&state.db, tunnel.id).await, Ok(Some(true)));
-    for (account, conn) in logins {
+    for (n, (account, conn)) in (1..).zip(logins) {
         let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None, interrupted: false };
         let conn = match conn {
             Ok(c) => c,
@@ -650,7 +678,8 @@ async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mo
                 continue;
             }
         };
-        let (system, ran) = run_on_any(&conn, tunnel, &account, windows, (mode, ctx)).await;
+        at(&account, n, None);
+        let (system, ran) = run_on_any(&conn, tunnel, &account, windows, what, &|part| at(&account, n, Some(part))).await;
         (result.items, result.error, result.interrupted) = (ran.items, ran.error, ran.interrupted);
         let Some((platform, os)) = system else {
             prepared.accounts.push(result);
@@ -853,6 +882,7 @@ mod tests {
         assert!(parse_items(out).iter().all(|i| i.kind != "step"));
         assert_eq!(parse_items(out).len(), 2);
         assert_eq!(last_step("TELEPY|platform|Linux|x\n"), None);
+        assert_eq!(last_step("TELEPY|step|Docker|1\nTELEPY|step|"), None, "it was past Docker");
         assert_eq!(timeout_message(90, Some("docker")), "timed out after 90 s while looking at docker on the device");
         assert_eq!(timeout_message(90, None), "timed out after 90 s");
         assert_eq!(dropped_message(Some("docker")), "the connection to the device dropped while Telepy was looking at docker");

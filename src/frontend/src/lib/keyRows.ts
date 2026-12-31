@@ -3,7 +3,7 @@
  * Pure helpers for the device-key panel's rows: an authorized_keys file can hold hundreds of keys, so rows are
  * searched, bucketed (with counts), shown in pages and selected in bulk for removal.
  */
-import type { DeviceKeyEntry, DevicePerson, ViewAccount, ViewRow } from "@/types/keys";
+import type { DeviceKeyEntry, DeviceKeys, DevicePerson, ViewAccount, ViewRow } from "@/types/keys";
 
 /** 全部 / 在清單上 / 不是 Telepy 放的 / 需要處理。/ All, on the list, not from Telepy, needs attention. */
 export type RowBucket = "all" | "list" | "other" | "attention";
@@ -50,6 +50,12 @@ export function inBucket(r: ViewRow, bucket: RowBucket, online: boolean): boolea
         case "attention":
             return r.state === "error" || r.state === "removing" || r.state === "invalid" || (r.state === "pending" && online) || ownerDisabledNote(r) === "manual";
     }
+}
+
+/** 有幾個帳號要有人看一下：上次沒有同步好、檔案讀不到，或有金鑰裝不上去。/ How many accounts somebody has to look at: not synced properly the last time, a file that can't be read, or a key that didn't get there. */
+export function accountsFailed({ view, sync }: Pick<DeviceKeys, "view" | "sync">): number {
+    const broken = view.accounts.filter((a) => a.error || a.rows.some((r) => r.state === "error"));
+    return new Set([...sync.filter((s) => !s.ok), ...broken].map((a) => a.username)).size;
 }
 
 /** 查詢字串拆成小寫詞；每個詞都要出現（AND）。/ Lower-cased words, all of which must match. */

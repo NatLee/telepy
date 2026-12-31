@@ -15,7 +15,7 @@ import { JoinCommandCard, JoinForm, JoinProgress, JoinWhy } from "@/components/t
 import { Segmented } from "@/components/ui/segmented";
 import { SupportedDevices } from "@/components/tunnels/SupportedDevices";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { FoldAway } from "@/components/tunnels/CreateWizardSteps/parts";
+import { FoldAway } from "@/components/flow/FoldAway";
 import { WizardStepper } from "@/components/tunnels/CreateWizardSteps/WizardStepper";
 import { SetupDiagram } from "@/components/tunnels/CreateWizardSteps/SetupDiagram";
 import { WhyPanel } from "@/components/tunnels/CreateWizardSteps/WhyPanel";

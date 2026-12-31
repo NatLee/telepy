@@ -33,6 +33,7 @@ use dashmap::DashMap;
 use serde_json::json;
 use tokio::sync::Notify;
 
+use crate::api::detached::Told;
 use crate::db::{self, device_keys::Installed, tunnels::Tunnel};
 use crate::operation::{self, Kind};
 use crate::permissions;
@@ -169,21 +170,30 @@ impl DeviceKeys {
     /// clears Telepy's rows takes just the tunnel's ([`Self::lock_tunnel`]): exclusive with this tunnel's own sync, yet
     /// not waiting for another tunnel's remote work on the machine.
     pub async fn lock_device(&self, state: &AppState, tunnel_id: i64) -> anyhow::Result<DeviceLock> {
-        identify(state, tunnel_id).await;
-        self.lock_known(state, tunnel_id).await
+        self.lock_device_telling(state, tunnel_id, &Told::default()).await
+    }
+
+    /// [`Self::lock_device`]，要等別人先做完的話就說一聲（`turn`）。/ [`Self::lock_device`], saying so (`turn`) when somebody else has to finish first.
+    async fn lock_device_telling(&self, state: &AppState, tunnel_id: i64, told: &Told) -> anyhow::Result<DeviceLock> {
+        identify(state, tunnel_id, told).await;
+        self.lock(state, tunnel_id, told).await
     }
 
     /// 同 [`Self::lock_device`]，但不為了看是哪台機器而登入裝置：只看已經記著的 host key。改 host key 的人用這個——先登入一次，就會先記下一把，再說忘掉了它。
     /// As [`Self::lock_device`], without logging in to the device to see which machine it is: only the host keys known already count. For whoever changes
     /// those: a login first would note a key, only for it to be told as forgotten.
     pub async fn lock_known(&self, state: &AppState, tunnel_id: i64) -> anyhow::Result<DeviceLock> {
+        self.lock(state, tunnel_id, &Told::default()).await
+    }
+
+    async fn lock(&self, state: &AppState, tunnel_id: i64, told: &Told) -> anyhow::Result<DeviceLock> {
         let mut key = machine_key(state, tunnel_id).await?;
         let mut tries = 0u8;
         let machine = loop {
             // `Arc` 先拿出來：DashMap 的分片鎖不能帶過 `.await`。/ The `Arc` first: DashMap's shard lock must not be held
             // across an `.await`.
             let lock = self.locks.entry(key.clone()).or_default().clone();
-            let guard = lock.lock_owned().await;
+            let guard = take(lock, told).await;
             let now = machine_key(state, tunnel_id).await?;
             // 有限次：pin 不會一直換；最後一次照拿。/ Bounded: a pin does not keep changing; the last try keeps it.
             tries = tries.saturating_add(1);
@@ -192,14 +202,19 @@ impl DeviceKeys {
             }
             key = now;
         };
-        let tunnel = self.lock_tunnel(tunnel_id).await;
+        let tunnel = self.lock_tunnel_telling(tunnel_id, told).await;
         Ok(DeviceLock { _machine: machine, _tunnel: tunnel, machine: key })
     }
 
     /// 這條通道自己的鎖（不管機器）。/ This tunnel's own lock (whatever the machine).
     pub async fn lock_tunnel(&self, tunnel_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lock_tunnel_telling(tunnel_id, &Told::default()).await
+    }
+
+    async fn lock_tunnel_telling(&self, tunnel_id: i64, told: &Told) -> tokio::sync::OwnedMutexGuard<()> {
+        // `Arc` 一樣先拿出來。/ The `Arc` first, here too.
         let lock = self.tunnel_locks.entry(tunnel_id).or_default().clone();
-        lock.lock_owned().await
+        take(lock, told).await
     }
 
     /// 記下看到的（`remote` 每次讀 / 寫成功，還有看不到的），回留著的那份。已經有比較新的就不蓋掉它，回的也是它：晚到的這次看到的是之前
@@ -575,7 +590,7 @@ pub enum SyncOutcome {
 /// A tunnel with no pinned host key logs in once before the lock is taken (touching no file): the first login pins, so
 /// the machine is known before locking — otherwise it would only be known once a file is open, under the wrong lock
 /// ([`DeviceLock::still_holds`] stops that, but every new tunnel's first sync would be wasted). Best effort.
-async fn identify(state: &AppState, tunnel_id: i64) {
+async fn identify(state: &AppState, tunnel_id: i64, told: &Told) {
     if !db::host_keys::pinned_lines(&state.db, tunnel_id).await.unwrap_or_default().is_empty() {
         return;
     }
@@ -586,6 +601,7 @@ async fn identify(state: &AppState, tunnel_id: i64) {
     // 一個帳號登不進去就換下一個：哪一個登得進去都會釘選。/ One account that cannot log in → the next: whichever gets in
     // pins.
     for account in db::tunnels::usernames_for_tunnel(&state.db, tunnel_id).await.unwrap_or_default() {
+        told.say(&json!({ "step": "login", "account": account.username }));
         match tokio::time::timeout(CLEANUP_STEP, state.pool.session_channel(state, crate::ports::Device::of(&t), &account.username)).await {
             Ok(Ok(_)) => return,
             // 這個 port 換了主人：別的帳號也一樣，不再試。/ The port changed hands: no other account either.
@@ -615,9 +631,27 @@ pub fn machine_key_of(tunnel_id: i64, pinned: &[String]) -> String {
     }
 }
 
+/// 拿一把鎖；在別人手上就先說一聲在等（`turn`）。/ Takes a lock; when somebody else has it, says first that it waits (`turn`).
+async fn take(lock: Arc<tokio::sync::Mutex<()>>, told: &Told) -> tokio::sync::OwnedMutexGuard<()> {
+    if let Ok(guard) = lock.clone().try_lock_owned() {
+        return guard;
+    }
+    told.say(&json!({ "step": "turn" }));
+    lock.lock_owned().await
+}
+
 /// 同步一台裝置。`force` = 每個相關帳號都重讀檔案（手動「立即同步」）；否則只處理有待辦的帳號。
 pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyhow::Result<SyncOutcome> {
-    let held = state.device_keys.lock_device(state, tunnel_id).await?;
+    sync_telling(state, tunnel_id, force, &Told::default()).await
+}
+
+/// [`sync_tunnel`]，邊做邊說：用哪個帳號登入來認出是哪台機器（`login`，第一次才要）、在等別人（`turn`）、看這台是什麼系統（`system`）、輪到哪幾個
+/// 帳號的檔、是第幾個（`write`；一樣的檔不會真的寫）。誰聽得到帳號的名字，由呼叫的人決定。
+/// [`sync_tunnel`], saying what it does meanwhile: the account it signs in as to recognise the machine (`login`, only the first time), waiting for
+/// somebody else (`turn`), seeing what system this is (`system`), whose file it is at and which one that is (`write`; one that is right already is
+/// not written). Who may hear the accounts' names is for the caller to say.
+pub async fn sync_telling(state: &AppState, tunnel_id: i64, force: bool, told: &Told) -> anyhow::Result<SyncOutcome> {
+    let held = state.device_keys.lock_device_telling(state, tunnel_id, told).await?;
     let tunnel = db::tunnels::by_id(&state.db, tunnel_id).await?;
     // 正在刪除的通道不再寫金鑰（拿到鎖之後才看：排在鎖後面的同步也要擋到）。刪除的清理（`forget_tunnel`）放掉鎖之後，通道
     // 那一列還要等服務停下來才刪；這段時間裡一次同步會照金鑰群組的授權（不在被清掉的表裡）把金鑰和服務金鑰裝回去，刪除卻
@@ -758,6 +792,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     // to be the one that cannot log in, another administrator account can still answer "who shares this file" — and fix
     // the file in its place.
     let candidates: Vec<String> = due.iter().chain(diffs.keys().filter(|a| !due.contains(a))).cloned().collect();
+    told.say(&json!({ "step": "system" }));
     let platform = state.device_keys.platform_via(state, Device::of(&tunnel), &candidates).await;
     // 紀錄寫的檔，不是帳號現在讀的那種（管理員卻記在自己的檔、一般帳號卻記在共用管理員檔＝升級或降級了）：這個帳號要同步。
     // 搬家本身在 [`sync_unit`] 做——開到的檔跟紀錄的不同，紀錄就留在原路徑（#734）。只在確定是 Windows（探測成功）時判斷。
@@ -863,7 +898,8 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     let mut status_error: Option<sqlx::Error> = None;
     let empty = BTreeMap::new();
     let protected: BTreeSet<String> = BTreeSet::from([own.bare.clone()]);
-    for unit in &units {
+    for (n, unit) in (1usize..).zip(&units) {
+        told.say(&json!({ "step": "write", "accounts": unit, "n": n, "of": units.len() }));
         let members: Vec<Member<'_>> = unit.iter().map(|acct| Member { account: acct, want: desired.get(acct).unwrap_or(&empty), installed: installed.iter().filter(|i| &i.username == acct).collect() }).collect();
         // 已經離開檔案的金鑰：就算後面整理紀錄失敗，也照樣算（事件要記，檔案也真的變了）。/ Keys that left the file:
         // they count even when tidying the records afterwards fails (the event is due, the file did change).

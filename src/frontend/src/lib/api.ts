@@ -51,7 +51,7 @@ export async function readJson<T = unknown>(res: Response): Promise<T | null> {
  * Prefer a structured API error body; fall back to a status-based message (e.g. proxy 5xx).
  */
 export function responseError(
-    res: Response,
+    res: Pick<Response, "status">,
     body: unknown,
     fallback: string = translate("api.requestFailed")
 ): string {

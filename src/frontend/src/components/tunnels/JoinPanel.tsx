@@ -24,7 +24,8 @@ import { compatNoServerAlive, factChips, isContainer, joinCommands, kindOfFacts,
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
 import type { DeviceJoin, JoinPhase } from "@/hooks/useDeviceJoin";
 import type { TranslationKey } from "@/locales/en";
-import { CancelButton, CommandBox, CopyLine, Disclosure, FoldAway, StepFooter, StepHeading } from "./CreateWizardSteps/parts";
+import { FoldAway } from "@/components/flow/FoldAway";
+import { CancelButton, CommandBox, CopyLine, Disclosure, StepFooter, StepHeading } from "./CreateWizardSteps/parts";
 import { PLATFORM_NAME, PlatformIcon } from "@/components/tunnels/DevicePlatform";
 import { JoinDevicePicker } from "@/components/tunnels/JoinDevicePicker";
 import { DialInRadar, type RadarState } from "@/components/tunnels/DialIn";

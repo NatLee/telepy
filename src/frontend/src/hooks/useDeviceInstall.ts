@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useReads } from "@/hooks/useReads";
+import { useWaits } from "@/hooks/useWaits";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/formatApiError";
@@ -28,13 +29,15 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
     const { showError, showSuccess, showToast } = useToast();
     const [view, setView] = useState<{ id: number; view: DeviceInstallView } | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [surveying, setSurveying] = useState(false);
+    const { waits, start } = useWaits<number>();
+    /** 正在盤點這一台，伺服器說它在看哪裡。/ This device is being surveyed, and where the server says it is looking. */
+    const surveying = (tunnelId !== null && waits.get(tunnelId)) || null;
     const [renaming, setRenaming] = useState(false);
     const [steps, setSteps] = useState<ReportedStep[]>([]);
     const [report, setReport] = useState<RenameReport | null>(null);
     const [carrierBusy, setCarrierBusy] = useState(false);
     // 有一件事正在這台裝置上做：做完會帶回新的樣子，途中不拿讀到的換掉畫面。/ Something is being done on the device: it brings the new view back, so nothing read meanwhile replaces what is shown.
-    const running = surveying || renaming || carrierBusy;
+    const running = !!surveying || renaming || carrierBusy;
     const autoSurveyed = useRef<number | null>(null);
 
     const current = view && view.id === tunnelId ? view.view : null;
@@ -59,15 +62,16 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
     /** 一個動作帶回來的樣子：比正在讀的新。已經換到另一條通道時不動它。/ The view an action brought back: newer than one being read. Another tunnel shown by now is left alone. */
     const answered = useCallback((id: number, body: DeviceInstallView) => changed(() => setView((shown) => (shown && shown.id !== id ? shown : { id, view: body }))), [changed]);
 
-    // 前面的代理切斷了請求（伺服器照樣做完）：說一聲，結果到了再顯示。/ A proxy cut the request: say so, the result follows.
-    const onCut = useCallback(() => showToast(t("deviceInstall.cutNote"), "info"), [showToast, t]);
+    // 前面的代理切斷了請求（伺服器照樣做完）：說一聲，結果到了再顯示。盤點的那一行自己會說。
+    // A proxy cut the request: say so, the result follows. The survey's own line says it itself.
+    const onCut = useCallback(() => showToast(t("waits.cut"), "info"), [showToast, t]);
 
     const survey = useCallback(
         async (quiet = false) => {
             if (!tunnelId) return;
-            setSurveying(true);
+            const { told, end } = start(tunnelId);
             try {
-                const r = await longFetch<DeviceInstallView & { code?: string; error?: string }>(`/api/reverse/server/${tunnelId}/device-install/survey`, { method: "POST" }, { onCut: quiet ? undefined : onCut });
+                const r = await longFetch<DeviceInstallView & { code?: string; error?: string }>(`/api/reverse/server/${tunnelId}/device-install/survey`, { method: "POST" }, told);
                 const body = r.body;
                 if (r.ok && body) {
                     answered(tunnelId, body);
@@ -78,11 +82,11 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
             } catch (e) {
                 if (!quiet) showError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("deviceInstall.surveyFailed", { error: "" }));
             } finally {
-                setSurveying(false);
+                end();
                 void load(true);
             }
         },
-        [tunnelId, load, answered, onCut, showError, showSuccess, t]
+        [tunnelId, start, load, answered, showError, showSuccess, t]
     );
 
     useEffect(() => {

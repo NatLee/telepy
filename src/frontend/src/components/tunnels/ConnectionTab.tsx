@@ -14,6 +14,7 @@ import { Info, Loader2, RefreshCw, Route } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Section } from "@/components/ui/section";
+import { ServerWait } from "@/components/flow/ServerWait";
 import { CarrierRow } from "@/components/tunnels/CarrierRow";
 import { DeviceInstallSection, SwitchDialog } from "@/components/tunnels/DeviceInstall";
 import { WayInInfoDialog, WayInLanes } from "@/components/tunnels/WayIn";
@@ -57,7 +58,7 @@ export function ConnectionTab({ tunnel, online, active, manager, onChanged, onCo
     const v = d.view;
     const current = v?.switch?.way_in ?? setup;
     const switchable = !!v && canSwitch(v);
-    const busy = d.renaming || d.surveying;
+    const busy = d.renaming || !!d.surveying;
     const openSwitch = () => setSwitchOpen(true);
     // 一種方式：自動。還不是自動的裝置可以換過去，已經是的可以重新安裝。/ One way, automatic: switch to it, or reinstall it.
     const onAuto = current === "auto";
@@ -141,9 +142,13 @@ export function ConnectionTab({ tunnel, online, active, manager, onChanged, onCo
                             <Callout tone="info">
                                 <p>{t(switchBlockKey(v.switch?.blocker))}</p>
                                 {(v.switch?.blocker === "not_surveyed" || v.switch?.blocker === "look_failed" || v.switch?.blocker === "no_process") && (
-                                    <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void d.survey()} disabled={!v.online || busy}>
-                                        {d.surveying ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {t("deviceInstall.check")}
-                                    </Button>
+                                    <>
+                                        <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void d.survey()} disabled={!v.online || busy}>
+                                            {d.surveying ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {t("deviceInstall.check")}
+                                        </Button>
+                                        {/* 按鈕旁邊也看得到做到哪；整句在下面「裝置上的安裝」那裡。/ Also beside the button that was pressed; the full one is below, in "On the device". */}
+                                        <ServerWait what="survey" wait={d.surveying} brief silent className="pt-2" />
+                                    </>
                                 )}
                             </Callout>
                         )}

@@ -156,14 +156,51 @@ pub fn script_invocation(script: &str, tag: &str) -> (String, Option<Vec<u8>>) {
 /// did not reach the device whole (no room for it, or cut off on the way): nothing of it ran.
 const NOT_WHOLE: u8 = 117;
 
+/// 聽指令印的每一行（stdout），在它印的當下。/ Hears every line a command prints (stdout), as it prints it.
+pub type Heard<'a> = &'a mut (dyn FnMut(&str) + Send);
+
+/// 把一段一段來的位元組拼成一行一行：一行印完了才給 `line`；長得不像一行字的（超過 [`Self::MAX`]）不給。
+/// Puts the bytes that come in pieces together into lines: each is given to `line` once it is whole. One too long to be a line of text ([`Self::MAX`]) is not.
+#[derive(Default)]
+struct Lines {
+    part: Vec<u8>,
+    too_long: bool,
+}
+
+impl Lines {
+    const MAX: usize = 4096;
+
+    fn push(&mut self, data: &[u8], line: Heard<'_>) {
+        for piece in data.split_inclusive(|b| *b == b'\n') {
+            let (text, whole) = piece.strip_suffix(b"\n").map_or((piece, false), |text| (text, true));
+            if self.part.len().saturating_add(text.len()) > Self::MAX {
+                self.too_long = true;
+                self.part.clear();
+            } else if !self.too_long {
+                self.part.extend_from_slice(text);
+            }
+            if whole {
+                if !std::mem::take(&mut self.too_long) {
+                    line(&String::from_utf8_lossy(&self.part));
+                }
+                self.part.clear();
+            }
+        }
+    }
+}
+
 /// 跑一個 POSIX 腳本（怎麼送見 [`script_invocation`]）。沒有完整送到就直接回報。
 /// Run a POSIX script (how it is sent: [`script_invocation`]); one that did not arrive whole is reported as such.
 pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
+    run_script_heard(handle, script, timeout, max_output, None).await
+}
+
+/// [`run_script`]，一邊跑一邊聽它印的每一行。/ [`run_script`], hearing every line it prints while it runs.
+pub async fn run_script_heard(handle: &Handle<ClientHandler>, script: &str, timeout: Duration, max_output: usize, heard: Option<Heard<'_>>) -> anyhow::Result<ExecResult> {
     let tag = crate::util::random_alnum(12).to_ascii_lowercase();
     let (cmd, input) = script_invocation(script, &tag);
-    let Some(input) = input else { return run(handle, &cmd, timeout, max_output).await };
-    let r = run_with_input(handle, &cmd, &input, timeout, max_output).await?;
-    if r.exit_code == Some(u32::from(NOT_WHOLE)) {
+    let r = run_heard(handle, &cmd, input.as_deref(), (timeout, max_output), heard).await?;
+    if input.is_some() && r.exit_code == Some(u32::from(NOT_WHOLE)) {
         bail!("could not write the script to the device's temp folder: {}", r.stderr.text.trim());
     }
     Ok(r)
@@ -176,15 +213,20 @@ pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: D
 /// commands up to 9000 bytes).
 pub async fn run_with_input(handle: &Handle<ClientHandler>, command: &str, input: &[u8], timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
     let ch = open_channel(handle).await?;
-    run_on_with(ch, command, Some(input), timeout, max_output).await
+    run_on_with(ch, command, Some(input), timeout, max_output, None).await
+}
+
+/// 開一個 exec channel 跑指令（要餵 stdin 就給 `input`），一邊跑一邊聽它印的每一行。/ Open an exec channel and run a command (fed `input` when it reads any), hearing every line it prints while it runs.
+pub async fn run_heard(handle: &Handle<ClientHandler>, command: &str, input: Option<&[u8]>, (timeout, max_output): (Duration, usize), heard: Option<Heard<'_>>) -> anyhow::Result<ExecResult> {
+    run_on_with(open_channel(handle).await?, command, input, timeout, max_output, heard).await
 }
 
 /// 在已經開好的 session channel 上跑指令（連線池的 `session_channel`）。/ Run on an already opened session channel.
 pub async fn run_on(ch: Channel<Msg>, command: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
-    run_on_with(ch, command, None, timeout, max_output).await
+    run_on_with(ch, command, None, timeout, max_output, None).await
 }
 
-async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
+async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, timeout: Duration, max_output: usize, mut heard: Option<Heard<'_>>) -> anyhow::Result<ExecResult> {
     use super::open::cleanup;
     let started = Instant::now();
     // 送出也算在期限裡：卡住的佇列裡，送出本身就可能不回來（指令的計時要等送出之後才開始）。
@@ -219,13 +261,19 @@ async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, 
     }
     let mut out = HeadTail::new(max_output);
     let mut err = HeadTail::new(max_output);
+    let mut lines = Lines::default();
     let (mut exit_code, mut signal, mut timed_out) = (None, None, false);
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     loop {
         tokio::select! {
             msg = ch.wait() => match msg {
-                Some(ChannelMsg::Data { data }) => out.push(&data),
+                Some(ChannelMsg::Data { data }) => {
+                    if let Some(heard) = heard.as_deref_mut() {
+                        lines.push(&data, heard);
+                    }
+                    out.push(&data);
+                }
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => err.push(&data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
                     exit_code = Some(exit_status);
@@ -281,6 +329,21 @@ mod tests {
         }).collect();
         assert_eq!(joined, content, "the pieces, unquoted and joined, are the file");
         assert_eq!(upload_commands("/tmp/x", "").len(), 1, "an empty file is still created");
+    }
+
+    /// 位元組怎麼切都一樣：一行印完才算，沒有換行的最後一段不算；長得不像一行字的跳過，下一行照常。
+    /// However the bytes are cut: a line counts once it is whole, a last piece without its newline doesn't; one too long to be a line of text is passed over, and the next is heard as ever.
+    #[test]
+    fn lines_are_heard_once_they_are_whole() {
+        let long = "x".repeat(Lines::MAX + 1);
+        let printed = format!("one\r\n二\n\n{long}\nafter\nnot yet");
+        for size in [1, 2, 3, 7, 1000, printed.len()] {
+            let (mut lines, mut heard) = (Lines::default(), Vec::new());
+            for piece in printed.as_bytes().chunks(size) {
+                lines.push(piece, &mut |line| heard.push(line.to_string()));
+            }
+            assert_eq!(heard, ["one\r", "二", "", "after"], "in pieces of {size}");
+        }
     }
 
     /// 長腳本：一道指令、內容從 stdin 送；完整才跑（結束碼、輸出是腳本自己的），少一截就什麼都不跑，兩種都不留暫存檔。

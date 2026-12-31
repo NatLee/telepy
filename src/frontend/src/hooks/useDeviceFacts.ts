@@ -8,16 +8,20 @@
  * copy is kept here.
  */
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useWaits } from "@/hooks/useWaits";
+import { responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
+import { longFetch, LongRequestLost } from "@/lib/longFetch";
 import { refreshWait } from "@/lib/deviceFacts";
 import type { TunnelEndpoint } from "@/types/tunnel";
 
 export function useDeviceFacts(tunnelId: number | null, onChanged: () => void) {
     const { t } = useI18n();
     const { showError, showSuccess } = useToast();
-    const [busy, setBusy] = useState(false);
+    const { waits, start } = useWaits<number>();
+    /** 正在讀這一台，伺服器說它做到哪。/ This device is being read, and how far the server says it is. */
+    const busy = (tunnelId !== null && waits.get(tunnelId)) || null;
     // 這個視窗裡上次按「立即重新整理」的時間（冷卻倒數用）。/ When Refresh was last pressed here (cool-down).
     const [lastRefresh, setLastRefresh] = useState<number | null>(null);
     const [now, setNow] = useState(() => Date.now());
@@ -32,11 +36,11 @@ export function useDeviceFacts(tunnelId: number | null, onChanged: () => void) {
 
     const refresh = useCallback(async () => {
         if (!tunnelId || busy) return;
-        setBusy(true);
+        const { told, end } = start(tunnelId);
         const pressed = Date.now();
         try {
-            const res = await apiFetch(`/api/reverse/server/${tunnelId}/probe`, { method: "POST" });
-            const body = await readJson<TunnelEndpoint & { code?: string; retry_after?: number }>(res);
+            const res = await longFetch<TunnelEndpoint & { code?: string; retry_after?: number }>(`/api/reverse/server/${tunnelId}/probe`, { method: "POST" }, told);
+            const { body } = res;
             if (res.ok && body) {
                 onChanged();
                 setLastRefresh(pressed);
@@ -59,11 +63,11 @@ export function useDeviceFacts(tunnelId: number | null, onChanged: () => void) {
                 showError(responseError(res, body, t("deviceFacts.refreshFailed", { error: "" })));
             }
         } catch (e) {
-            showError(e instanceof Error ? e.message : t("deviceFacts.refreshFailed", { error: "" }));
+            showError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("deviceFacts.refreshFailed", { error: "" }));
         } finally {
-            setBusy(false);
+            end();
         }
-    }, [tunnelId, busy, onChanged, showError, showSuccess, t]);
+    }, [tunnelId, busy, start, onChanged, showError, showSuccess, t]);
 
     return { busy, refresh, wait };
 }

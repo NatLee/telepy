@@ -16,7 +16,7 @@ paths:
 
 Covers: Switching the way in, install names, the settings layout, no log file on a device.
 
-Device key lists: `device-keys.md`. Deleting a tunnel and long requests: `tunnel-delete.md`.
+Device key lists: `device-keys.md`. Deleting a tunnel: `tunnel-delete.md`. Requests that take long: `websocket-long-requests.md`.
 
 The larger parts of this area are in files of their own, each loaded with the files it is about; read one directly before working on its subject.
 

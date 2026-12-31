@@ -95,7 +95,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
     }
     // 確定的變更由金鑰來源的版本帶動大家重讀；只有同步（不改來源）才在這裡重讀矩陣。
     // Confirmed changes make everyone read again through the key-source version; only a sync (no source change) re-reads the matrix here.
-    const dk = useDeviceKeys(deviceFor, (confirmed) => void (confirmed ? undefined : page.fetchDevices()), { opened: openings });
+    const dk = useDeviceKeys(deviceFor, (confirmed) => void (confirmed ? undefined : page.fetchDevices()), { opened: openings, syncs: page.syncs });
     // 每次（重新）顯示一把金鑰的詳細資訊：先重讀金鑰清單與群組（別的分頁可能剛換了公鑰或群組），也讓裝置資料再讀一次；
     // 讀到之前直接加入先等。/ Each time a key's details come up: re-read the key list and groups first (another tab may
     // just have replaced the key or its group) and make the device data read again; direct adds wait until then.
