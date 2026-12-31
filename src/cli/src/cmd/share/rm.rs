@@ -218,9 +218,8 @@ impl<'a> Taking<'a> {
         if !listed && groups.len() > 1 {
             gives.until = None;
         }
-        let then = |stay: Stay| Some(tr!("From {when} on, through {group}: {what}", when = access::short_moment(stay.from?, access::MINUTES), group = on.people.giver(stay.held), what = stay.gives()?.in_full()));
         let named = change.into_iter().flat_map(moments::groups_after).chain(first.held.at("group_id").as_i64());
-        Some(Left { held: first.held, from: first.from, groups, gives, later: every.filter_map(then).collect(), out_of: on.people.lets_in(&who.name, named) })
+        Some(Left { held: first.held, from: first.from, groups, gives, later: every.filter_map(|stay| stay.told(&on.people)).collect(), out_of: on.people.lets_in(&who.name, named) })
     }
 
     /// 怎麼讓對方完全進不來：從每一個給了對方這條通道的群組裡拿掉（只拿掉一個，下一個還是讓人進來），或整個群組都不分享。

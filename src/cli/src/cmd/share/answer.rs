@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use super::access::{self, Access};
 use super::change::{self, Change, Did, Hands, Live, Made, Making, Next, Question, Request, Stale, Statement, Told};
 use super::menu::{self, Tunnel};
+use super::moments::Stay;
 use super::requests::{self, Inbox, Waiting, Why};
 use super::who::{Kind, Who};
 use super::*;
@@ -148,10 +149,10 @@ struct Outcome {
     can: Option<Access>,
     /// 整份分享先到期，這些跟著它一起結束。/ The whole share ends first, and this with it.
     ends_first: bool,
-    /// 那之後照群組的：還有什麼。/ What a group still gives after that.
-    after: Option<String>,
-    /// 提高的權限之後回到哪裡。/ Where a raised permission goes back to.
-    back: Option<Access>,
+    /// 那之後照群組的：還有什麼，一段一句。/ What groups still give after that, a sentence for each stretch.
+    after: Vec<String>,
+    /// 提高的權限之後回到哪裡，再之後又變成什麼。/ Where a raised permission goes back to, and what becomes of that later.
+    back: Vec<String>,
 }
 
 /// 在哪裡說的，也就是「多久」從什麼時候算起。/ Where it is said, and so what the length counts from.
@@ -217,35 +218,49 @@ impl<'a> Approval<'a> {
         (!accounts.is_empty()).then_some(Access { accounts, ..Access::NOTHING })
     }
 
-    /// 到那時候，提高的權限回到哪裡：伺服器說的從那一刻起有的；它沒有列出每一刻的話，照現在有的推，那之後到什麼時候就不說了。
-    /// Where the raised permission goes back to by then: what the server says there is from that moment on; where it doesn't list the moments, worked out from what there is now, and until when that lasts isn't told.
-    fn back(&self, change: &Value, until: &str) -> Option<Access> {
+    /// 到那時候，提高的權限回到哪裡：伺服器說的從那一刻起有的，一份說不完的一段一句；它沒有列出每一刻的話，照現在有的推，那之後到什麼時候就不說了。
+    /// Where the raised permission goes back to by then: what the server says there is from that moment on, with a sentence of its own for every stretch that isn't more of the same; where it doesn't list the moments, worked out from what there is now, and until when that lasts isn't told.
+    fn back(&self, change: &Value, until: &str) -> Vec<String> {
+        let goes_back = |back: &Access| tr!("Then it goes back to: {}.", back.in_full());
         if let Some(all) = moments::held_after(change, Some(until)) {
-            return moments::as_one(&all);
+            let Some((back, later)) = moments::as_one(&all) else { return Vec::new() };
+            return std::iter::once(goes_back(&back)).chain(self.later_on(later)).collect();
         }
-        let had = self.had()?;
+        let Some(had) = self.had() else { return Vec::new() };
         let after = had.raised.as_ref().map_or(had.permission, |(_, after)| *after);
         let raised = Access { raised: Some((until.to_string(), after)), ..had };
-        raised.goes_back().map(|(_, back)| Access { until: None, ..back })
+        raised.goes_back().map(|(_, back)| goes_back(&Access { until: None, ..back })).into_iter().collect()
+    }
+
+    /// 再之後的每一段，各寫一句。/ Every stretch after that, a sentence each.
+    fn later_on<'s>(&'s self, all: &'s [Stay]) -> impl Iterator<Item = String> + 's {
+        all.iter().filter_map(|stay| stay.told(&self.lists.people))
     }
 
     fn outcome(&self, told: &Told) -> Outcome {
         let change = self.change(told);
         let can = change.and_then(|change| self.can(change));
         let end = change.and_then(|change| end(change, None)).filter(|_| can.is_some());
-        let back = change.zip(end).filter(|(_, (_, first))| !first && self.w.level().is_some()).and_then(|(change, (at, _))| self.back(change, at));
+        let back = change.zip(end).filter(|(_, (_, first))| !first && self.w.level().is_some()).map(|(change, (at, _))| self.back(change, at)).unwrap_or_default();
         let ends = end.filter(|(_, first)| *first).map(|(at, _)| Access { until: Some(at.to_string()), ..Access::NOTHING });
-        let after = change.zip(ends.as_ref()).and_then(|(change, ends)| self.after_that(change, ends));
+        let after = change.zip(ends.as_ref()).map(|(change, ends)| self.after_that(change, ends)).unwrap_or_default();
         Outcome { can, ends_first: ends.is_some(), after, back }
     }
 
-    /// 自己的那一份到期之後，群組還給什麼、到什麼時候：伺服器說的那一段，好幾個群組一起給的也算好了。不能拿今天還給的來推：那個群組到時候可能也停了。`ends` = 自己的這一份。
-    /// What a group still gives once their own share has ended, and until when: the stretch as the server tells it, with what several give together in one. What gives today doesn't tell: that group may have stopped by then as well. `ends` = what is their own.
-    fn after_that(&self, change: &Value, ends: &Access) -> Option<String> {
+    /// 自己的那一份到期之後，群組還給什麼、到什麼時候：伺服器說的每一段，好幾個群組一起給的也算好了。不能拿今天還給的來推：那個群組到時候可能也停了。`ends` = 自己的這一份。
+    /// What groups still give once their own share has ended, and until when: every stretch as the server tells it, with what several give together in one. What gives today doesn't tell: that group may have stopped by then as well. `ends` = what is their own.
+    fn after_that(&self, change: &Value, ends: &Access) -> Vec<String> {
+        let all = moments::held_after(change, ends.until.as_deref());
+        let later: Vec<String> = all.as_deref().and_then(<[Stay]>::split_first).into_iter().flat_map(|(_, rest)| self.later_on(rest)).collect();
+        self.right_after(ends, all.as_deref()).into_iter().chain(later).collect()
+    }
+
+    /// 其中的第一段。/ The first of them.
+    fn right_after(&self, ends: &Access, all: Option<&[Stay]>) -> Option<String> {
         let who = self.who?;
-        let (then, gives, gap) = match moments::held_after(change, ends.until.as_deref()) {
+        let (then, gives, gap) = match all {
             Some(all) => {
-                let then = all.into_iter().next()?;
+                let then = all.first()?;
                 (then.held, then.gives()?, then.from)
             }
             // 沒有列出每一刻的伺服器：名單上那一列的下一段。只經由群組的人，那是先到期的那個群組結束之後還剩什麼：跟最後一個一起到期的，不是「在那之後」。
@@ -285,13 +300,12 @@ impl<'a> Approval<'a> {
     /// 對方的其他事：為什麼比說的短、之後回到哪裡、帳號停用中。/ What else there is to know about them: why it is shorter than what was said, where it goes back to, an account that is disabled.
     fn terms(&self, told: &Told, secs: i64) -> impl Iterator<Item = String> {
         let outcome = self.outcome(told);
-        let shorter = outcome.ends_first.then(|| match outcome.after {
-            Some(_) => tr!("That is when their own share of {} ends, which is sooner than {}.", self.on(), until::spelled(secs)),
-            None => tr!("That is when all of their access to {} ends, which is sooner than {}.", self.on(), until::spelled(secs)),
+        let shorter = outcome.ends_first.then(|| match outcome.after.is_empty() {
+            false => tr!("That is when their own share of {} ends, which is sooner than {}.", self.on(), until::spelled(secs)),
+            true => tr!("That is when all of their access to {} ends, which is sooner than {}.", self.on(), until::spelled(secs)),
         });
-        let back = outcome.back.map(|back| tr!("Then it goes back to: {}.", back.in_full()));
         let off = (self.w.entry.at("requester").at("is_active") == false).then(|| ts!("Their account is disabled: none of this counts until an admin enables it again.").to_string());
-        shorter.into_iter().chain(outcome.after).chain(back).chain(off)
+        shorter.into_iter().chain(outcome.after).chain(outcome.back).chain(off)
     }
 
     /// 第一句之後的：對方的其他事、還會牽動誰。/ What follows the first sentence: the rest about them, and who else changes.
@@ -935,9 +949,19 @@ mod tests {
                 json!({ "allowed_target_usernames": [{ "id": 11, "username": "pi", "until": null }] }),
                 json!([]),
                 Some("edit"),
-                vec![step(None, &kept, &own("edit", &["pi"], None)), step(Some(THEN), &kept, &kept), step(Some(NEXT), &all, &all), step(Some(LATER), &none, &none)],
+                vec![step(None, &kept, &own("edit", &["pi"], None)), step(Some(THEN), &kept, &kept), step(Some(NEXT), &by("admin", &[], 9, "ops"), &by("admin", &[], 9, "ops")), step(Some(LATER), &none, &none)],
                 THEN,
-                vec![format!("Then it goes back to: view, pi, until {}.", at(LATER))],
+                vec![format!("Then it goes back to: view, pi, until {}.", at(NEXT)), format!("From {} on, through group:ops: admin, every account, until {}", at(NEXT), at(LATER))],
+            ),
+            // 一個群組給「編輯」到這裡為止、另一個給「檢視」更久：不能說成編輯一直到後面那一刻。/ One group gives EDIT until here and another VIEW for longer: that isn't EDIT until the later moment.
+            (
+                "one group's EDIT ends, and another group's VIEW goes on",
+                json!({ "permission_type": "edit", "via_group": { "group_share_id": 1, "group_id": 9, "name": "ops" } }),
+                json!([]),
+                Some("admin"),
+                vec![step(None, &edit, &all), step(Some(THEN), &edit, &edit), step(Some(NEXT), &leads, &leads), step(Some(LATER), &none, &none)],
+                THEN,
+                vec![format!("Then it goes back to: edit, pi, until {}.", at(NEXT)), format!("From {} on, through group:leads: view, root, until {}", at(NEXT), at(LATER))],
             ),
             (
                 "nothing for a while after their own share ends, and then a group",
@@ -946,7 +970,7 @@ mod tests {
                 Some("edit"),
                 vec![step(None, &kept, &own("edit", &["pi"], None)), step(Some(THEN), &kept, &kept), step(Some(NEXT), &none, &none), step(Some(LATER), &by("view", &["pi"], 9, "ops"), &by("view", &["pi"], 9, "ops"))],
                 THEN,
-                vec![format!("Then it goes back to: view, pi, until {}.", at(NEXT))],
+                vec![format!("Then it goes back to: view, pi, until {}.", at(NEXT)), format!("From {} on, through group:ops: view, pi", at(LATER))],
             ),
             (
                 "their own share ends first, and a group gives something at once",
@@ -981,7 +1005,7 @@ mod tests {
                     vec![step(None, &short, &with_root), step(Some(SOONER), &both, &both), step(Some(THEN), &one, &one), step(Some(LATER), &none, &none)]
                 },
                 SOONER,
-                vec![sooner, format!("After that, bob has what group:ops gives: edit, pi, deploy, until {}.", at(THEN))],
+                vec![sooner, format!("After that, bob has what group:ops gives: edit, pi, deploy, until {}.", at(THEN)), format!("From {} on, through group:readers: view, deploy, until {}", at(THEN), at(LATER))],
             ),
             (
                 "their own share ends first, and nothing comes after it",
@@ -1022,7 +1046,7 @@ mod tests {
             let then = json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": name, "group_id": id, "personal": false, "owner": null, "more": false, "from": from });
             let mut on = nas(json!({ "expires_at": SOONER, "after_end": then }));
             on.people = People::of(&json!({ "users": on.people.all().iter().filter_map(|who| who.share.clone()).collect::<Vec<_>>() }), &json!({ "users": [] }), &json!({ "shares": [], "groups": groups }), "me", "me");
-            assert_eq!(Approval::of(&w, &on, NOW).after_that(&Value::Null, &ends), Some(says), "{what}");
+            assert_eq!(Approval::of(&w, &on, NOW).after_that(&Value::Null, &ends), [says], "{what}");
         }
     }
 

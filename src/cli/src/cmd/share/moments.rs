@@ -3,9 +3,9 @@
 //! Every moment the server tells of: what a change does from now on (`steps`), and how a row of a list changes later (`ahead`). A server up to 3.2 can tell of
 //! one of them only; what it can tell is turned into the same thing here, and whoever writes it out needn't know which kind of server it is. Pure.
 
-use super::access::{Access, Rights};
+use super::access::{self, Access, Rights};
+use super::who::People;
 use super::*;
-use crate::cli_def::Permission;
 
 /// 一個改動裡，改和不改能做的不一樣的一段。/ A stretch of a change in which what can be done differs with it and without it.
 #[derive(Debug)]
@@ -35,6 +35,11 @@ impl Stay<'_> {
     /// 能做什麼，和到什麼時候。/ What can be done, and until when.
     pub fn gives(&self) -> Option<Access> {
         Some(Access { until: self.until.map(str::to_string), ..Access::of(self.held)? })
+    }
+
+    /// 之後才有的一段，自己寫一句：從什麼時候起、經由哪個群組、給什麼。/ A stretch that comes later, in a sentence of its own: since when, through which group, and what it gives.
+    pub fn told(&self, people: &People) -> Option<String> {
+        Some(tr!("From {when} on, through {group}: {what}", when = access::short_moment(self.from?, access::MINUTES), group = people.giver(self.held), what = self.gives()?.in_full()))
     }
 }
 
@@ -109,21 +114,23 @@ pub(super) fn held_after<'v>(change: &'v Value, at: Option<&str>) -> Option<Vec<
     Some(all)
 }
 
-/// 從第一段起接著有的，寫成一份：能做什麼、哪些帳號在那之前就先沒有了、全部到什麼時候。None = 問的那一刻什麼都沒有。
-/// What there is from the first of these stretches on, without a gap, as one: what can be done, which accounts are gone before the rest, and until when there is anything at all. None = there is nothing at the moment that is asked about.
-pub(super) fn as_one(all: &[Stay]) -> Option<Access> {
-    let (first, rest) = all.split_first().filter(|(first, _)| first.from.is_none())?;
-    let has = |stay: &Stay, name: &String| rights(stay.held).is_some_and(|(level, accounts)| level == Permission::Admin || accounts.contains(name));
+/// 從第一段起接著有的，一份說得完的：能做什麼、哪些帳號在那之前就先沒有了、到什麼時候。第二個值是說不進去的那幾段，要自己寫一句（[`Stay::told`]）：
+/// 權限不一樣了、多了帳號，或中間空了一段。併成一份的話，「編輯到星期五，之後檢視到星期天」會變成編輯到星期天。None = 問的那一刻什麼都沒有。
+/// What there is from the first of these stretches on, as far as it is one thing: what can be done, which accounts are gone before the rest, and until when. The second value is the stretches that are not, each to be told
+/// by itself ([`Stay::told`]): another permission, an account more, or nothing in between. As one, EDIT until Friday and VIEW until Sunday would read EDIT until Sunday. None = there is nothing at the moment that is asked about.
+pub(super) fn as_one<'a, 'v>(all: &'a [Stay<'v>]) -> Option<(Access, &'a [Stay<'v>])> {
+    let (first, mut rest) = all.split_first().filter(|(first, _)| first.from.is_none())?;
     let mut gives = first.gives()?;
-    for next in rest {
-        // 中間有一段什麼都沒有：到那裡為止。/ There is nothing in between: that is where it ends.
-        if next.from != gives.until.as_deref() {
+    while let Some((next, later)) = rest.split_first().filter(|(next, _)| next.from == gives.until.as_deref()) {
+        let Some((_, left)) = rights(next.held).filter(|(level, _)| *level == gives.permission) else { break };
+        if !left.iter().all(|name| gives.accounts.iter().any(|(had, until)| had == name && until.is_none())) {
             break;
         }
-        gives.accounts.iter_mut().filter(|(name, until)| until.is_none() && !has(next, name)).for_each(|(_, until)| *until = next.from.map(str::to_string));
+        gives.accounts.iter_mut().filter(|(name, until)| until.is_none() && !left.contains(name)).for_each(|(_, until)| *until = next.from.map(str::to_string));
         gives.until = next.until.map(str::to_string);
+        rest = later;
     }
-    Some(gives)
+    Some((gives, rest))
 }
 
 /// 改了之後，先後給對方東西的每一個群組（編號），伺服器說得出來的那些。/ Every group (by its number) that gives them something with the change, at one moment or another, as far as the server tells.
