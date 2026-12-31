@@ -218,7 +218,7 @@ JSON 欄位名、`fields='__all__'` 的序列化形狀（含 `user`、`created_a
 | `/ws/notifications/` | `{type:"auth",token}` | `{type:"ping"}`→`{type:"pong"}`；推播 `{message:{action,…}}` | 4000/4001 |
 | `/ws/terminal/` | `+server_id,username` | `{action:"pty_input",payload:{input}}`、`pty_resize {size:{rows,cols,height,width}}`、`{action:"ping"}`→**binary** `pong`；輸出為 text frame | 4000/4001/4002/4003/4004/4005/4006 |
 | `/ws/tunnel_connection/{id}/` | `+tunnel_id` | 連上即送 `connection_status`；推 `latency_update` | 4000/4001/4004 |
-| `/ws/filemanager/` | `+server_id,username` | `list_files {path}`、`shell_detect`；回 `{action,data}`、錯誤 `{action:"error"}` | 同 terminal |
+| `/ws/filemanager/` | `+server_id,username` | `list_files {path}`（可帶數字 `id`，跟著回答回去）、`shell_detect`；回 `{action,data}`、錯誤 `{action:"error"}` | 同 terminal |
 | `/ws/remote-browser/{sid}/` | `{type:"auth",token}` | 後端回 `{type:"ready"}` → 前端 `{type:"begin"}` → 之後純 binary 雙向轉發 | 4403/4404/4011/4013 |
 
 通知 action 名稱：`UPDATE-TUNNEL-STATUS-DATA`、`UPDATE-TUNNEL-STATUS`、`UPDATE-TUNNEL-LATENCY`（port 為**字串** key）、`TUNNEL-SHARED/UNSHARED/PERMISSION-UPDATED/USERNAMES-UPDATED`、`UPDATED-TUNNELS`、`CREATED/DELETED-USER-KEYS`。未認證 10 秒逾時關 4001（auth 進行中再寬限一輪）。

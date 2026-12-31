@@ -56,6 +56,21 @@ export function attemptAfterClose(attempt: number, readyAt: number | null, close
     return readyAt !== null && closedAt - readyAt >= STABLE_CONNECTION_MS ? 0 : attempt + 1;
 }
 
+/** 每隔多久送一次心跳。/ How often a ping is sent. */
+export const HEARTBEAT_INTERVAL_MS = 25000;
+
+/**
+ * pong 多久沒到就當這條連線斷了。很大的回答（好幾萬個檔案的資料夾，網路又慢）要整個傳完才輪得到 pong，所以有回答在等的時候
+ * 給久一點（比伺服器送一則訊息的上限 30 秒久）：不然每次都在快傳完的時候斷線、重連、再要一次，永遠拿不到。
+ * How long a pong may take before the connection is taken for dead. A very big answer (a folder with tens of thousands of
+ * files, over a slow link) has to arrive whole before the pong's turn comes, so while an answer is awaited it gets longer
+ * (longer than the 30 s the server gives one message): otherwise the connection is dropped just before the answer is there
+ * and asks again, for ever.
+ */
+export function pongWithin(answerAwaited: boolean): number {
+    return answerAwaited ? 60000 : 10000;
+}
+
 /** full-jitter 指數退避：delay ∈ [0, min(ceiling, base * 2^attempt)] */
 export function backoffDelay(attempt: number): number {
     const capped = Math.min(MAX_RECONNECT_DELAY_MS, BASE_RECONNECT_DELAY_MS * 2 ** attempt);

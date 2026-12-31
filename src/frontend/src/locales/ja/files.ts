@@ -53,6 +53,8 @@ export const files: Record<keyof typeof source, string> = {
     "files.select": "{name} を選択",
     "files.open": "開く",
     "files.preview": "プレビュー",
+    "files.reading.what": "{path} を読み込み中",
+    "files.reading.hint": "ファイルが非常に多いフォルダーや遅いデバイスでは時間がかかります。Telepy は読み終わるまで待ちます。その間に別のフォルダーを開いてもかまいません。",
     "files.refresh": "再読み込み",
     "files.downloadZip": "zip でダウンロード",
     "files.name": "名前",

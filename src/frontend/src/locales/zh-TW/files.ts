@@ -53,6 +53,8 @@ export const files: Record<keyof typeof source, string> = {
     "files.select": "選取 {name}",
     "files.open": "開啟",
     "files.preview": "預覽",
+    "files.reading.what": "正在讀取 {path}",
+    "files.reading.hint": "檔案非常多的資料夾、或比較慢的裝置會花一點時間，Telepy 會等它讀完。想先看別的資料夾，直接打開就行。",
     "files.refresh": "重新整理",
     "files.downloadZip": "下載成 zip",
     "files.name": "名稱",

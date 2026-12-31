@@ -18,10 +18,7 @@
  */
 import { refreshAccessToken, signedOut } from "@/lib/api";
 import { requestStepUp, STEP_UP_CLOSE_CODE, stepUpToken } from "@/lib/stepUp";
-import { getWsOrigin, backoffDelay, attemptAfterClose, NON_RETRYABLE_CLOSE_CODES, SIGNED_OUT_CLOSE_CODE } from "@/lib/wsCommon";
-
-const HEARTBEAT_INTERVAL_MS = 25000;
-const HEARTBEAT_TIMEOUT_MS = 10000;
+import { getWsOrigin, backoffDelay, attemptAfterClose, HEARTBEAT_INTERVAL_MS, NON_RETRYABLE_CLOSE_CODES, pongWithin, SIGNED_OUT_CLOSE_CODE } from "@/lib/wsCommon";
 
 /** 讀取目前的 access token。/ Read the current access token. */
 function getAccessToken(): string | null {
@@ -50,6 +47,8 @@ export type ReconnectingSocketOptions = {
     authFields?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
     /** 啟用應用層 ping/pong 心跳。/ enable app-level ping/pong heartbeat. */
     heartbeat?: boolean;
+    /** 現在有沒有問了還沒回答的（`pongWithin`）。/ Whether an answer is awaited right now (`pongWithin`). */
+    answerAwaited?: () => boolean;
     /**
      * 連上還不算數，要等呼叫端 `ready()`（後端說它初始化好了）才報「連上」、才開始算穩定（退避歸零）。
      * Opening is not enough: "connected" and the stability clock (backoff reset) wait for the caller's `ready()`.
@@ -237,7 +236,8 @@ export class ReconnectingSocket {
     private startHeartbeat() {
         this.stopHeartbeat();
         this.heartbeatInterval = setInterval(() => {
-            if (!this.isOpen) return;
+            // 上一個 ping 還沒回答：它的時間照走，不從頭算。/ The last ping is unanswered: its time runs on, it does not start over.
+            if (!this.isOpen || this.awaitingPong) return;
             this.send(JSON.stringify({ type: "ping" }));
             this.awaitingPong = true;
             if (this.heartbeatTimeout) clearTimeout(this.heartbeatTimeout);
@@ -246,7 +246,7 @@ export class ReconnectingSocket {
                 if (this.awaitingPong && this.ws) {
                     try { this.ws.close(); } catch { /* noop */ }
                 }
-            }, HEARTBEAT_TIMEOUT_MS);
+            }, pongWithin(this.opts.answerAwaited?.() ?? false));
         }, HEARTBEAT_INTERVAL_MS);
     }
 

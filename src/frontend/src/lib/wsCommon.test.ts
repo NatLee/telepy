@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attemptAfterClose, STABLE_CONNECTION_MS } from "./wsCommon.ts";
+import { attemptAfterClose, HEARTBEAT_INTERVAL_MS, pongWithin, STABLE_CONNECTION_MS } from "./wsCommon.ts";
 
 test("the backoff starts over only after a stable ready connection", () => {
     const t = 1_000_000;
@@ -25,4 +25,9 @@ test("a device that never answers keeps backing off: each open is never ready", 
         seen.push(attempt);
     }
     assert.deepEqual(seen, [1, 2, 3, 4]);
+});
+
+test("a pong behind a big answer gets more time than one that has nothing in its way", () => {
+    assert.ok(pongWithin(false) < HEARTBEAT_INTERVAL_MS, "a dead connection is noticed before the next ping");
+    assert.ok(pongWithin(true) > 30_000, "the server gives one message 30 s (`ws::send`), and the page is not the first to give up");
 });
