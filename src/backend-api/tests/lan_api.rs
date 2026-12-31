@@ -516,6 +516,19 @@ async fn hub_wait(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>
     }
 }
 
+/// 到現在為止收到的通知有沒有這一種。掃描的狀態變成 done 之前，它要告訴人的都已經送進來了，所以「沒有收到」不必等。
+/// Whether a notification of this kind has come so far. Everything a scan tells people is in here before its status is done, so "it didn't come" needs no waiting.
+fn heard(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>, action: &str) -> bool {
+    let mut came = false;
+    loop {
+        match rx.try_recv() {
+            Ok(m) => came |= serde_json::from_str::<Value>(&m).unwrap()["message"]["action"] == action,
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return came,
+        }
+    }
+}
+
 /// 定時重掃、「檢查這台」、注意主機的通知、網段上的新機器：排程照設定的人掃（不是第一次掃描不算新）；VIEW 的人能注意
 /// 主機，掃描發現它 port 關了 / 不見了 / 回來了會通知他；新機器只告訴 owner 與 ADMIN。
 /// Scheduled rescans, single-host checks, watched-host alerts and new machines: a schedule scans as whoever set it;
@@ -631,7 +644,37 @@ async fn schedules_checks_and_watched_hosts() {
         assert!(told("lan_scan", &format!("{what} of 127.0.0.1/32 (ports ")), "{what}: {events}");
     }
 
-    // 7) 停掉排程。/ Stop the schedule.
+    // 7) 「區網探索」關掉的人看不到區網的東西，也就不從通知知道：bob 注意著的那台不見了、carol（ADMIN）那裡網段上有新機器，兩種都是。開著就都收得到。
+    // Whoever has LAN discovery turned off isn't shown anything of the LAN, and doesn't learn of it from a notice either: the machine bob watches is gone, a new machine on the network
+    // of a tunnel carol is an ADMIN of. With it on, both hear.
+    let carol = lab.user("carol").await;
+    lab.share(&alice, &dev, &carol, "admin", &[]).await;
+    let mut carol_hub = app.state.hub.subscribe_user(carol.id);
+    let list = format!("/api/reverse/server/{id}/lan/hosts");
+    let scan = async |path: &str, body: Value| {
+        let r = app.post(path, Some(&alice.token), body).await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
+        wait_scan(app, &alice.token, id).await;
+    };
+    for (lan, hears) in [("deny", false), ("allow", true)] {
+        let host = app.get(&list, Some(&alice.token)).await.json["hosts"].as_array().unwrap().iter().find(|h| h["address"] == "127.0.0.1").cloned().unwrap();
+        let host = format!("{list}/{}", host["id"]);
+        assert_eq!(app.put(&format!("{host}/watch"), Some(&bob.token), json!({})).await.status, StatusCode::OK);
+        for person in [&bob, &carol] {
+            let r = app.put("/api/access/grants", Some(&lab.admin_token), json!({"subject": "user", "id": person.id, "feature": "network", "value": lan})).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        }
+        scan(&format!("{host}/check"), json!({"ports": [1]})).await;
+        assert_eq!(heard(&mut bob_hub, "LAN-HOST-WATCH"), hears, "{lan}");
+        assert_eq!(app.delete(&host, Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
+        scan(&format!("/api/reverse/server/{id}/lan/scan"), json!({"subnets": ["127.0.0.1/32"], "ports": [nas.port]})).await;
+        assert_eq!((heard(&mut alice_hub, "LAN-NEW-HOSTS"), heard(&mut carol_hub, "LAN-NEW-HOSTS")), (true, hears), "{lan}");
+        for person in [&bob, &carol] {
+            app.put("/api/access/grants", Some(&lab.admin_token), json!({"subject": "user", "id": person.id, "feature": "network", "value": "inherit"})).await;
+        }
+    }
+
+    // 8) 停掉排程。/ Stop the schedule.
     let r = app.delete(&sched, Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
     assert!(app.get(&sched, Some(&alice.token)).await.json.is_null());

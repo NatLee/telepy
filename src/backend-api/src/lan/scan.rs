@@ -20,6 +20,7 @@ use super::fingerprint::{self, Service};
 use super::{parse_avahi, parse_getent, parse_nmblookup, parse_neighbours, parse_networks, targets, web_scheme, Network};
 use crate::access_change::Actor;
 use crate::db::{self, lan::Found, tunnels::Tunnel, users::User};
+use crate::features::Feature;
 use crate::ssh::device::{self, ClientHandler};
 use crate::state::AppState;
 use crate::util::now_db;
@@ -614,12 +615,19 @@ fn host_name(h: &db::lan::LanHost) -> String {
 }
 
 /// 存好之後要說的：網段上出現新機器（整網段掃描、而且之前掃過，才不會第一次就全部算新的）→ owner 與 ADMIN；被注意的
-/// 主機不見了 / 回來了 / port 變了 → 注意它、而且還看得到這條隧道的人。站內通知、webhook（推播跟著 webhook 走）。
+/// 主機不見了 / 回來了 / port 變了 → 注意它、而且還看得到這條隧道的人。兩種都只給開著「區網探索」的人。站內通知、webhook（推播跟著 webhook 走）。
 /// What to tell after saving: new machines on the network (full scans only, and only after an earlier scan, so the first
 /// one doesn't call everything new) → the owner and ADMIN sharees; a watched host down / back / ports changed → whoever
-/// watches it and can still see the tunnel. In-app notifications and webhooks (pushes follow the webhooks).
+/// watches it and can still see the tunnel. Both only to people who have LAN discovery. In-app notifications and webhooks (pushes follow the webhooks).
 async fn announce(state: &AppState, tunnel: &Tunnel, before: &[db::lan::LanHost], meta_before: Option<&db::lan::LanMeta>, c: &Changes, after: &BTreeMap<String, Vec<u16>>, full: bool) {
     let link = format!("/tunnels/network?tunnel={}", tunnel.id);
+    // 讀不出誰有的時候，誰都不說。/ When it can't be read who has it, nobody is told.
+    let with_lan = async |people: Vec<i64>| {
+        state.features.who_may(Feature::Network, people).await.unwrap_or_else(|e| {
+            tracing::warn!(tunnel_id = tunnel.id, error = %e, "LAN scan: cannot read who may use LAN discovery");
+            Vec::new()
+        })
+    };
     if full && meta_before.is_some() && !c.new.is_empty() {
         let hosts = db::lan::hosts_for_tunnel(&state.db, tunnel.id).await.unwrap_or_default();
         let new: Vec<serde_json::Value> = c
@@ -632,6 +640,7 @@ async fn announce(state: &AppState, tunnel: &Tunnel, before: &[db::lan::LanHost]
             .collect();
         let mut managers = vec![tunnel.user_id];
         managers.extend(db::sharing::admin_sharee_ids(&state.db, tunnel.id).await.unwrap_or_default());
+        let managers = with_lan(managers).await;
         let shown: Vec<&str> = c.new.iter().take(8).map(String::as_str).collect();
         let more = if c.new.len() > 8 { format!(" +{} more", c.new.len().saturating_sub(8)) } else { String::new() };
         state.gateway.event("lan_new_hosts", None, None, Some(tunnel.id), format!("{} new machine(s) on the network of {}: {}{more}", c.new.len(), tunnel.host_friendly_name, shown.join(", "))).await;
@@ -660,7 +669,7 @@ async fn announce(state: &AppState, tunnel: &Tunnel, before: &[db::lan::LanHost]
         let Some(st) = super::watch::transition(was_up, now_up, &opened, &closed) else { continue };
         // 只告訴還看得到這條隧道的人。/ Only people who can still see the tunnel.
         let mut to = Vec::new();
-        for u in users {
+        for u in with_lan(users).await {
             if crate::permissions::effective_for(&state.db, u, tunnel).await.ok().flatten().is_some() {
                 to.push(u);
             }
