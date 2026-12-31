@@ -15,6 +15,7 @@ import { apiFetch, readJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { hasFeature } from "@/lib/features";
 import { useCliContext } from "@/hooks/useCliContext";
+import { useOnlinePorts } from "@/hooks/useOnlinePorts";
 import { detectPlatform, type CliPlatform } from "@/lib/cliGuide";
 import { grantHost } from "@/lib/cliSignIns";
 import type { OAuthGrant } from "@/types/oauth";
@@ -50,7 +51,7 @@ export function useCliPage() {
 
 
     const [tunnels, setTunnels] = useState<Tunnel[]>([]);
-    const [ports, setPorts] = useState<Record<string, boolean>>({});
+    const { ports, asking } = useOnlinePorts();
     const [loading, setLoading] = useState(true);
     const [keyCount, setKeyCount] = useState<number | null>(null);
     const [signIns, setSignIns] = useState<CliSignIn[] | null>(null);
@@ -58,6 +59,7 @@ export function useCliPage() {
     useEffect(() => {
         let cancelled = false;
         (async () => {
+            const heard = asking();
             const [dash, keys, grants] = await Promise.all([
                 apiFetch("/api/reverse/server/dashboard").catch(() => null),
                 apiFetch("/api/reverse/user/keys").catch(() => null),
@@ -67,7 +69,7 @@ export function useCliPage() {
             if (dash?.ok) {
                 const data = await readJson<{ tunnels?: Tunnel[]; ports?: Record<string, boolean> }>(dash);
                 setTunnels(Array.isArray(data?.tunnels) ? data!.tunnels : []);
-                setPorts(data?.ports && typeof data.ports === "object" ? data.ports : {});
+                heard(data?.ports && typeof data.ports === "object" ? data.ports : {});
             }
             if (keys?.ok) {
                 const list = await readJson<unknown[]>(keys);
@@ -89,7 +91,7 @@ export function useCliPage() {
         return () => {
             cancelled = true;
         };
-    }, [browserSignIn]);
+    }, [asking, browserSignIn]);
 
     const online = useCallback((t: Tunnel) => ports[String(t.reverse_port)] === true, [ports]);
 

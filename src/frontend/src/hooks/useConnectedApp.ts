@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -22,31 +23,31 @@ export function useConnectedApp(grantId: number | null, onRevoked?: (id: number,
     const [loaded, setLoaded] = useState<Loaded | null>(null);
     const [revoking, setRevoking] = useState(false);
 
-    const fetchDetail = useCallback(async (id: number): Promise<Loaded> => {
-        try {
-            const res = await apiFetch(`/api/oauth/grants/${id}`);
-            return res.ok ? { id, detail: await res.json(), failed: false } : { id, detail: null, failed: true };
-        } catch {
-            return { id, detail: null, failed: true };
-        }
-    }, []);
+    const { read, reset } = useReads();
+    const load = useCallback(
+        async (quiet: boolean) => {
+            if (grantId === null) return;
+            const gone: Loaded = { id: grantId, detail: null, failed: true };
+            await read(
+                async (): Promise<Loaded | null> => {
+                    const res = await apiFetch(`/api/oauth/grants/${grantId}`);
+                    if (res.ok) return { id: grantId, detail: await res.json(), failed: false };
+                    // 已經撤銷了是答案，不是讀不到。/ Revoked already is an answer, not a read that failed.
+                    return res.status === 404 ? gone : null;
+                },
+                setLoaded,
+                { quiet, failed: () => setLoaded(gone) },
+            );
+        },
+        [grantId, read]
+    );
 
     useEffect(() => {
-        if (grantId === null) return;
-        let cancelled = false;
-        (async () => {
-            const next = await fetchDetail(grantId);
-            if (!cancelled) setLoaded(next);
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, [grantId, fetchDetail]);
+        void load(false);
+        return reset;
+    }, [load, reset]);
 
-    const reload = useCallback(async () => {
-        if (grantId === null) return;
-        setLoaded(await fetchDetail(grantId));
-    }, [grantId, fetchDetail]);
+    const reload = useCallback(() => load(true), [load]);
 
     // 這個 app 的 session 開 / 關時重抓(session 列表與紀錄都會變)。/ Refresh when its sessions open or close.
     useNotificationHandlers({
@@ -54,6 +55,9 @@ export function useConnectedApp(grantId: number | null, onRevoked?: (id: number,
             if (grantId !== null) reload();
         },
         [NOTIFICATION_ACTIONS.AI_SESSION_CLOSED]: () => {
+            if (grantId !== null) reload();
+        },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
             if (grantId !== null) reload();
         },
     });

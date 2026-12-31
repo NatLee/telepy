@@ -273,16 +273,15 @@ async fn serve(app: &common::TestApp) -> String {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// 通知 socket，認證完成（ping → pong）才回。/ A notifications socket, returned once authenticated.
+/// 通知 socket，認證完成（`ready`）才回。/ A notifications socket, returned once authenticated (`ready`).
 async fn notifications(base: &str, token: &str) -> Ws {
     use futures::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("{base}/ws/notifications/")).await.unwrap();
     ws.send(Message::Text(json!({"type": "auth", "token": token}).to_string().into())).await.unwrap();
-    ws.send(Message::Text(json!({"type": "ping"}).to_string().into())).await.unwrap();
     match next_frame(&mut ws).await {
-        Message::Text(t) => assert_eq!(serde_json::from_str::<serde_json::Value>(&t).unwrap(), json!({"type": "pong"})),
-        other => panic!("expected pong, got {other:?}"),
+        Message::Text(t) => assert_eq!(serde_json::from_str::<serde_json::Value>(&t).unwrap(), json!({"type": "ready"})),
+        other => panic!("expected ready, got {other:?}"),
     }
     ws
 }

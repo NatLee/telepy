@@ -503,7 +503,7 @@ async fn required_totp_gates_everything_but_enrollment() {
 
     // WebSocket：notifications 可以，其他一律 4007。/ Notifications connect; every other socket is refused with 4007.
     let base = serve(&app).await;
-    assert_eq!(ws_outcome(&base, "/ws/notifications/", &bob).await, Ok(json!({"type": "pong"})));
+    assert_eq!(ws_outcome(&base, "/ws/notifications/", &bob).await, Ok(json!({"type": "ready"})));
     assert_eq!(ws_outcome(&base, "/ws/terminal/", &bob).await, Err(4007));
     assert_eq!(ws_outcome(&base, "/ws/tunnel_connection/1/", &bob).await, Err(4007));
 

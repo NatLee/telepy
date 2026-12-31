@@ -19,6 +19,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
+import { useOnlinePorts } from "@/hooks/useOnlinePorts";
+import { portsOf, withOnline } from "@/lib/onlinePorts";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
@@ -120,9 +122,11 @@ export function useDesktopPage() {
     const { t } = useI18n();
     const { showError } = useToast();
 
-    const [tunnels, setTunnels] = useState<TopologyTunnel[]>([]);
+    const [read, setTunnels] = useState<TopologyTunnel[]>([]);
     const [loading, setLoading] = useState(true);
-    const [ports, setPorts] = useState<Record<string, boolean>>({});
+    // 清單上的 `online` 一直是現在的。/ The list's `online` is always the current one.
+    const { ports, asking } = useOnlinePorts();
+    const tunnels = useMemo(() => withOnline(read, ports), [read, ports]);
     const [form, setForm] = useState<DesktopForm>(EMPTY_FORM);
     const [phase, setPhase] = useState<DesktopPhase>("idle");
     const [failure, setFailure] = useState<DesktopFailure | null>(null);
@@ -190,12 +194,15 @@ export function useDesktopPage() {
     useEffect(() => {
         let cancelled = false;
         (async () => {
+            const online = asking();
             try {
                 const res = await apiFetch("/api/reverse/lan/topology");
                 const data = res.ok ? await readJson<{ tunnels?: TopologyTunnel[] }>(res) : null;
                 if (cancelled) return;
                 if (!res.ok) showError(t("desktop.loadFailed"));
-                setTunnels(Array.isArray(data?.tunnels) ? data!.tunnels : []);
+                const list = Array.isArray(data?.tunnels) ? data.tunnels : [];
+                setTunnels(list);
+                online(portsOf(list));
             } catch {
                 if (!cancelled) showError(t("desktop.loadFailed"));
             } finally {
@@ -203,18 +210,9 @@ export function useDesktopPage() {
             }
         })();
         return () => { cancelled = true; };
-    }, [showError, t]);
+    }, [asking, showError, t]);
 
     useNotificationHandlers({
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg: NotificationPayload) => {
-            if (msg.port !== undefined) setPorts((prev) => ({ ...prev, [String(msg.port)]: msg.status === "connected" }));
-        },
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA]: (msg: NotificationPayload) => {
-            if (!Array.isArray(msg.data)) return;
-            const map: Record<string, boolean> = {};
-            for (const p of msg.data) map[String(p)] = true;
-            setPorts(map);
-        },
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_LATENCY]: (msg: NotificationPayload) => {
             const latency = (msg as { latency?: Record<string, number> }).latency;
             const port = tunnelRef.current?.reverse_port;
@@ -225,7 +223,7 @@ export function useDesktopPage() {
     const tunnel = useMemo(() => tunnels.find((tn) => String(tn.id) === tunnelParam) ?? null, [tunnels, tunnelParam]);
     tunnelRef.current = tunnel;
     const host: LanHost | null = useMemo(() => (tunnel && hostParam ? tunnel.hosts.find((h) => String(h.id) === hostParam) ?? null : null), [tunnel, hostParam]);
-    const online = tunnel ? (ports[String(tunnel.reverse_port)] ?? tunnel.online ?? false) : false;
+    const online = tunnel?.online === true;
 
     const replaceQuery = useCallback((patch: Record<string, string | null>) => {
         const params = new URLSearchParams(searchParams.toString());

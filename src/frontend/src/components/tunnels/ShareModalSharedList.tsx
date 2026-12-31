@@ -99,7 +99,8 @@ export function ShareModalSharedList({
         { value: "direct", label: `${t("share.list.direct")} (${view.counts.direct})` },
         { value: "group", label: `${t("share.list.group")} (${view.counts.group})` },
     ];
-    if (loading) return null;
+    // 已經在畫面上的名單，重讀時也留著：上面可能有人正在改期限。/ A list already on screen stays during a re-read: somebody may be changing an end date on it.
+    if (loading && sharedUsers.length === 0) return null;
     if (sharedUsers.length === 0) {
         return (
             <div className="flex flex-col items-center rounded-xl border border-dashed border-border px-6 py-8 text-center">

@@ -60,6 +60,9 @@ export function useGroupShares(tunnelId: number | null, isOpen: boolean, onChang
         [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: refreshOn,
         [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: refreshOn,
         [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: refreshOn,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            if (isOpen) void load();
+        },
     });
 
     /** 做一個改動：成功時的回答（整份清單）照順序放上去；回答有沒有做成。/ Make a change: on success its answer (the whole list) is applied in order; tells whether it was made. */

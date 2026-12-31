@@ -54,7 +54,7 @@ const CONTROLS_FROM = 7;
 export function UsersList() {
     const { user: currentUser } = useAuth();
     const { t, locale } = useI18n();
-    const { users, loading, failed, fetchUsers, updateUser, resetMfa } = useUserManagement(true);
+    const { users, loading, failed, fetchUsers, followUsers, updateUser, resetMfa } = useUserManagement(true);
     const access = useAccessPage();
     const choices = useChoices(access);
     const write = useMembershipWrite(access);
@@ -101,7 +101,7 @@ export function UsersList() {
         void reloadAccess();
     }, [fetchUsers, reloadAccess]);
     // 有人註冊、等核准：清單上也多了一個帳號（等待清單由 RegistrationNotice 重讀）。/ A sign-up adds an account to the list too.
-    useNotificationHandlers({ [NOTIFICATION_ACTIONS.REGISTRATION_REQUESTED]: () => void fetchUsers() });
+    useNotificationHandlers({ [NOTIFICATION_ACTIONS.REGISTRATION_REQUESTED]: () => void followUsers(), [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void followUsers() });
     const membershipChoices: MembershipChoices = { roles: choices.roles, groups: choices.groups, state: access.policy ? "ready" : access.loading ? "loading" : "failed", refresh: reloadAccess };
 
     return (

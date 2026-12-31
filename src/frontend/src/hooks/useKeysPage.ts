@@ -390,6 +390,7 @@ export function useKeysPage() {
         clearAddRequest,
         refresh,
         fetchKeys,
+        followKeys: keyList.loadQuietly,
         fetchDevices,
         fetchDevicesAfterChange,
         /** 矩陣資料落後（或有寫入在跑）。/ The matrix data is behind (or a write is running). */

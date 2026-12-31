@@ -13,6 +13,7 @@ import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useCallback, useEffect, useState } from "react";
 import { Globe, Info, Laptop, LogOut, MonitorSmartphone, Smartphone } from "lucide-react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -43,25 +44,31 @@ export function SignInDevices({ userId, userName }: { userId?: number; userName?
     const [pending, setPending] = useState<Pending | null>(null);
     const [infoOpen, setInfoOpen] = useState(false);
 
-    const load = useCallback(async () => {
-        try {
-            const res = await apiFetch(base);
-            const data = res.ok ? await readJson<WebSessionList>(res) : null;
-            if (data && Array.isArray(data.sessions)) {
-                setList(data);
-                setFailed(false);
-            } else setFailed(true);
-        } catch {
-            setFailed(true);
-        }
-    }, [base]);
+    const { read, reset } = useReads();
+    const load = useCallback(
+        (quiet: boolean) =>
+            read(
+                async () => {
+                    const res = await apiFetch(base);
+                    const data = res.ok ? await readJson<WebSessionList>(res) : null;
+                    return Array.isArray(data?.sessions) ? data : null;
+                },
+                (data) => {
+                    setList(data);
+                    setFailed(false);
+                },
+                { quiet, failed: () => setFailed(true) },
+            ),
+        [base, read],
+    );
 
     useEffect(() => {
-        void load();
-    }, [load]);
+        void load(false);
+        return reset;
+    }, [load, reset]);
 
     // 自己的清單：有新的登入就重抓。/ Your own list: reload on a new sign-in.
-    useNotificationHandlers(admin ? {} : { [NOTIFICATION_ACTIONS.SIGN_IN_NEW_DEVICE]: () => void load() });
+    useNotificationHandlers(admin ? {} : { [NOTIFICATION_ACTIONS.SIGN_IN_NEW_DEVICE]: () => void load(true), [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void load(true) });
 
     const deviceName = (row: WebSessionRow) => row.device ?? t("security.unknownDevice");
     const when = (iso: string) => {
@@ -101,7 +108,7 @@ export function SignInDevices({ userId, userName }: { userId?: number; userName?
             showToast(t("security.devices.failed"), "error");
         } finally {
             setBusy(false);
-            void load();
+            void load(false);
         }
     };
 

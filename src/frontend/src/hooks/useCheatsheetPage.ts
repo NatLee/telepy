@@ -5,8 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
-import { useNotificationHandlers } from "@/lib/websocket";
-import { NOTIFICATION_ACTIONS } from "@/types/notification";
+import { useOnlinePorts } from "@/hooks/useOnlinePorts";
 import { Tunnel } from "@/types/tunnel";
 import { CONNECT_MODES, type ConnectMode, type ConnectTarget } from "@/lib/forwardRecipes";
 import { fetchCliSignIns, fetchTunnelConfig, readSavedMode, sanitizeAlias, saveMode, type TunnelConfigData } from "@/lib/connectData";
@@ -39,7 +38,7 @@ export function useCheatsheetPage() {
     const { showError } = useToast();
 
     const [tunnels, setTunnels] = useState<Tunnel[]>([]);
-    const [portsMap, setPortsMap] = useState<Record<string, boolean>>({});
+    const { ports: portsMap, asking } = useOnlinePorts();
     const [loadingTunnels, setLoadingTunnels] = useState(true);
     const [keyCount, setKeyCount] = useState<number | null>(null);
     const [config, setConfig] = useState<TunnelConfigData | null>(null);
@@ -69,6 +68,7 @@ export function useCheatsheetPage() {
     useEffect(() => {
         let cancelled = false;
         (async () => {
+            const online = asking();
             try {
                 const [dash, keys, signIns] = await Promise.all([
                     apiFetch("/api/reverse/server/dashboard"),
@@ -79,7 +79,7 @@ export function useCheatsheetPage() {
                 if (dash.ok) {
                     const data = await readJson<{ tunnels?: Tunnel[]; ports?: Record<string, boolean> }>(dash);
                     setTunnels(Array.isArray(data?.tunnels) ? data!.tunnels : []);
-                    setPortsMap(data?.ports && typeof data.ports === "object" ? data.ports : {});
+                    online(data?.ports && typeof data.ports === "object" ? data.ports : {});
                 } else {
                     showError(t("tunnels.fetchFailed"));
                 }
@@ -98,24 +98,9 @@ export function useCheatsheetPage() {
             }
         })();
         return () => { cancelled = true; };
-    }, [showError, t, browserSignIn]);
+    }, [asking, showError, t, browserSignIn]);
 
     const mode: ConnectMode = chosenMode ?? (cliSignIns && cliSignIns.length > 0 ? "telepy" : "alias");
-
-    useNotificationHandlers({
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA]: (msg) => {
-            if (Array.isArray(msg.data)) {
-                const map: Record<string, boolean> = {};
-                for (const p of msg.data) map[String(p)] = true;
-                setPortsMap(map);
-            }
-        },
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg) => {
-            if (msg.port !== undefined) {
-                setPortsMap(prev => ({ ...prev, [String(msg.port)]: msg.status === "connected" }));
-            }
-        },
-    });
 
     const selected = useMemo(
         () => tunnels.find(tn => String(tn.id) === tunnelParam) ?? null,

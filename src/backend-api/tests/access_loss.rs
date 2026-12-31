@@ -429,15 +429,14 @@ fn tools_list() -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 }
 
-/// 通知 socket，認證完成（ping → pong）才回。/ A notifications socket, returned once authenticated.
+/// 通知 socket，認證完成（`ready`）才回。/ A notifications socket, returned once authenticated (`ready`).
 async fn notifications(lab: &Lab, token: &str) -> Ws {
     let base = lab.ws_base().await;
     let (mut ws, _) = connect_async(format!("{base}/ws/notifications/")).await.unwrap();
     ws.send(Message::Text(json!({"type": "auth", "token": token}).to_string().into())).await.unwrap();
-    ws.send(Message::Text(json!({"type": "ping"}).to_string().into())).await.unwrap();
     loop {
-        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("no pong").unwrap().unwrap() {
-            Message::Text(t) if t.contains("pong") => return ws,
+        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("not ready").unwrap().unwrap() {
+            Message::Text(t) if t.contains("ready") => return ws,
             Message::Close(f) => panic!("notifications refused: {f:?}"),
             _ => {}
         }

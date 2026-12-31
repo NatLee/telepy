@@ -212,9 +212,9 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     const watching = isOpen && tunnelId !== null && !deleting && !report;
     const again = useCallback(
         (action: string, msg: NotificationPayload) => {
-            if (watching && tunnelId !== null && deviceStateChanged(action, msg as Record<string, unknown>, tunnelId)) setRecheck((n) => n + 1);
+            if (watching && tunnelId !== null && deviceStateChanged(action, msg as Record<string, unknown>, tunnelId, data)) setRecheck((n) => n + 1);
         },
-        [watching, tunnelId],
+        [watching, tunnelId, data],
     );
     const handlers = useMemo(
         () => ({
@@ -233,9 +233,13 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
             // The device connects, drops or is removed on its side while the dialog is open and Delete is not pressed
             // yet: the diagram and the plan are drawn again from the new state.
             [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg: NotificationPayload) => again(NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS, msg),
+            [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA]: (msg: NotificationPayload) => again(NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA, msg),
             [NOTIFICATION_ACTIONS.TUNNEL_LEFT]: (msg: NotificationPayload) => again(NOTIFICATION_ACTIONS.TUNNEL_LEFT, msg),
+            [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+                if (watching) setRecheck((n) => n + 1);
+            },
         }),
-        [deleting, tunnelId, again],
+        [deleting, tunnelId, again, watching],
     );
     useNotificationHandlers(handlers);
 

@@ -1,12 +1,13 @@
 /**
  * 一份照伺服器答案順序顯示的清單（規則在 `lib/orderedList.ts`，#734）：頁面給「怎麼讀」，寫入時把請求包進 `write`。
  * 讀取與寫入的答案都照送出順序；寫入完成後該重讀就重讀；讀取失敗只有在沒有更新的答案時才報，`retry` 時過一下再試。
- * 頁面不再自己記「寫入中」「漏掉的通知」：通知引起的讀取直接 `load()`，寫入完成時的規則會處理它。
+ * 頁面不再自己記「寫入中」「漏掉的通知」：通知引起的讀取直接 `load()`（讀不到會說的頁面用 `loadQuietly()`），寫入完成時的
+ * 規則會處理它。
  * A list shown in the order of the server's answers (the rule is `lib/orderedList.ts`, #734): the page says how to
  * read and wraps its writes in `write`. Read and write answers apply in the order they were sent; a write reads again
  * when it must; a read failure is reported only while nothing newer was applied, and with `retry` it is tried again a
  * little later. Pages no longer track "a write is on its way" or "a notification was missed": a notification just calls
- * `load()`, and the rule at the end of each write takes care of it.
+ * `load()` (`loadQuietly()` on a page that says when a read fails), and the rule at the end of each write takes care of it.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listOrder } from "@/lib/orderedList";
@@ -66,7 +67,7 @@ export function useOrderedList<T>({ initial, read, onReadError, retry = false, a
 
     /** 讀一次：套用了、被更新的答案取代了（失敗但已經不算數也是）、或失敗。/ Read once: applied, superseded (also a
      *  failure that no longer matters), or failed. */
-    const readOnce = useCallback(async (): Promise<"applied" | "superseded" | "failed"> => {
+    const readOnce = useCallback(async (quiet = false): Promise<"applied" | "superseded" | "failed"> => {
         if (timer.current) {
             clearTimeout(timer.current);
             timer.current = null;
@@ -92,9 +93,12 @@ export function useOrderedList<T>({ initial, read, onReadError, retry = false, a
         // 被作廢、有更新的套用過、或已經離開這一頁：這個失敗不用說。/ Voided, something newer applied, or the page is
         // gone: this failure is not worth reporting.
         if (!order.current.readFailed(n) || !mounted.current) return "superseded";
-        setLoaded(true);
-        setFailed(true);
-        reportError.current?.(r.error);
+        // 背景的讀不到不算什麼：打開時的那一次可能還在路上。/ One in the background says nothing: the opening read may still be on its way.
+        if (!quiet) {
+            setLoaded(true);
+            setFailed(true);
+            reportError.current?.(r.error);
+        }
         if (retry) {
             // 同時只有一個計時器。/ One timer at a time.
             if (timer.current) clearTimeout(timer.current);
@@ -109,6 +113,8 @@ export function useOrderedList<T>({ initial, read, onReadError, retry = false, a
     }, [retry]);
     /** 讀取；回答有沒有讀到（被更新的答案取代也算）。/ Read; answers whether it got through (superseded counts). */
     const load = useCallback(async (): Promise<boolean> => (await readOnce()) !== "failed", [readOnce]);
+    /** 背景的重讀（通知來了，沒有人在等）：讀不到不說，留著現有的。/ A read in the background (a notice came, nobody waits): a failure is not said, what is there stays. */
+    const loadQuietly = useCallback(async (): Promise<void> => void (await readOnce(true)), [readOnce]);
     /**
      * 讀取；回答這次的答案有沒有真的放上畫面（被取代 = 沒有：寫入完成時作廢的讀取，它要帶的資料還沒到）。
      * Read; answers whether this very answer was put on screen (superseded = no: a read voided by a finished write has
@@ -194,5 +200,5 @@ export function useOrderedList<T>({ initial, read, onReadError, retry = false, a
         void loadRef.current();
     }, []);
 
-    return { data, loaded, failed, load, loadApplied, write, setLocal, restart };
+    return { data, loaded, failed, load, loadQuietly, loadApplied, write, setLocal, restart };
 }

@@ -56,7 +56,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     // 金鑰的來源在別處變了（另一個分頁、CLI、分享）：共用的來源版本加一，每一頁照它判斷的畫面都重讀。
     // Key sources changed elsewhere (another tab, the CLI, a share): bump the shared source version, and whatever
     // judges by it on any page reads again.
-    useKeySourcesFollow(isConnected);
+    useKeySourcesFollow();
     const wsStatus = useMemo(
         () => ({ isConnected, phase, messageCount, reconnect }),
         [isConnected, phase, messageCount, reconnect],

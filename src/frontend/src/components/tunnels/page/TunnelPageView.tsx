@@ -250,7 +250,7 @@ export function TunnelPageView() {
                     {active === "connect" && <ConnectPanel tunnel={tunnel} online={page.online} health={health} onConfig={() => actions.onConfig(tunnel.id)} />}
                     {active === "connection" && (
                         <div className="space-y-6">
-                            <ConnectionTab tunnel={tunnel} active manager={manager} onChanged={reload} onConnect={() => setTab("connect")} />
+                            <ConnectionTab tunnel={tunnel} online={page.online} active manager={manager} onChanged={reload} onConnect={() => setTab("connect")} />
                             {/* 在裝置上重新加入這條通道：只認這條通道的一行指令，只有擁有者能發（後端 `may_rejoin`）；ADMIN 分享對象看到
                                 同一節，但只有一句說明。/ Rejoin on the device: a one-line command bound to this tunnel, the owner's
                                 only (backend `may_rejoin`); an ADMIN sharee sees the section with a note instead. */}

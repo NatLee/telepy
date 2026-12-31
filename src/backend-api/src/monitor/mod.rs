@@ -16,6 +16,9 @@ use crate::db::{self, Db};
 #[derive(Default)]
 struct Inner {
     listen_ports: HashSet<u16>,
+    /// 上次 [`StatusState::take_moved`] 之後連上或斷開過的 port（現在可能又跟原來一樣）。
+    /// Ports that came or went since the last [`StatusState::take_moved`] (they may be back to what they were).
+    moved: HashSet<u16>,
     latency: HashMap<u16, f64>,
     /// 去彈跳後「已承認」的狀態（Django 的 cache `ports_status`）。/ The debounced, committed map.
     committed: BTreeMap<i64, bool>,
@@ -85,7 +88,15 @@ pub struct StatusState {
 
 impl StatusState {
     pub fn set_listen_ports(&self, ports: HashSet<u16>) {
-        self.inner.write_locked().listen_ports = ports;
+        let mut g = self.inner.write_locked();
+        let moved: Vec<u16> = g.listen_ports.symmetric_difference(&ports).copied().collect();
+        g.moved.extend(moved);
+        g.listen_ports = ports;
+    }
+
+    /// 上次問過之後連上或斷開過的 port。/ The ports that came or went since this was last asked.
+    pub fn take_moved(&self) -> HashSet<u16> {
+        std::mem::take(&mut self.inner.write_locked().moved)
     }
 
     pub fn set_endpoints(&self, endpoints: HashMap<u16, Endpoint>) {

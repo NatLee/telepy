@@ -68,14 +68,17 @@ export function unseenDevice(status: number, body: unknown): UnseenAccount[] | n
 }
 
 /**
- * 這則通知是不是說這條通道在裝置那邊變了：連上或斷線（`UPDATE-TUNNEL-STATUS`，帶 `tunnels: [{id}]`），或在裝置上被移除
+ * 這則通知是不是說這條通道在裝置那邊變了：連上或斷線（`UPDATE-TUNNEL-STATUS`，帶 `tunnels: [{id}]`；或一份完整的在線清單
+ * `UPDATE-TUNNEL-STATUS-DATA`，跟畫面上的檢查 `shown` 不一樣才算；還沒有檢查就比不出來，也算），或在裝置上被移除
  * （`TUNNEL-LEFT`，帶 `tunnel_id`）。開著的刪除視窗收到就重新檢查一次。
  * Whether a notification says this tunnel changed on its device's side: connected or dropped (`UPDATE-TUNNEL-STATUS`,
- * with `tunnels: [{id}]`), or removed on its device (`TUNNEL-LEFT`, with `tunnel_id`). An open delete dialog then
- * checks again.
+ * with `tunnels: [{id}]`; or `UPDATE-TUNNEL-STATUS-DATA`, the whole list of who is online, when it differs from the check
+ * on screen, `shown`, or there is none yet to tell by), or removed on its device (`TUNNEL-LEFT`, with `tunnel_id`). An
+ * open delete dialog then checks again.
  */
-export function deviceStateChanged(action: string, msg: Record<string, unknown>, tunnelId: number): boolean {
+export function deviceStateChanged(action: string, msg: Record<string, unknown>, tunnelId: number, shown?: { online: boolean; tunnel: { reverse_port: number } } | null): boolean {
     if (action === "TUNNEL-LEFT") return msg.tunnel_id === tunnelId;
+    if (action === "UPDATE-TUNNEL-STATUS-DATA") return Array.isArray(msg.data) && (!shown || msg.data.map(String).includes(String(shown.tunnel.reverse_port)) !== shown.online);
     if (action !== "UPDATE-TUNNEL-STATUS") return false;
     return Array.isArray(msg.tunnels) && msg.tunnels.some((t) => typeof t === "object" && t !== null && (t as { id?: unknown }).id === tunnelId);
 }

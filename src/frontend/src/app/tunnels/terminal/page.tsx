@@ -40,8 +40,10 @@ import "xterm/css/xterm.css";
 
 import { useTerminalPage } from "@/hooks/useTerminalPage";
 import { useTunnelConnectionWebSocket } from "@/lib/websocket";
+import { apiFetch, readJson } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useAccessRequests } from "@/hooks/useAccessRequests";
+import { useReads } from "@/hooks/useReads";
 import { RequestAccessDialog } from "@/components/tunnels/AccessRequests";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
@@ -239,7 +241,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
         );
     }
     if (noUsers) {
-        return <NoAccounts tunnelId={Number(serverId)} />;
+        return <NoAccounts key={serverId} tunnelId={Number(serverId)} />;
     }
 
     return (
@@ -360,9 +362,23 @@ function NoAccounts({ tunnelId }: { tunnelId: number }) {
     const router = useRouter();
     const { data } = useAccessRequests(tunnelId, true);
     const [open, setOpen] = useState(false);
+    const { read } = useReads();
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.ACCESS_REQUEST_DECIDED]: (msg) => {
             if (msg.tunnel_id === tunnelId && msg.status === "approved") window.location.reload();
+        },
+        // 核准的那則通知可能漏了：現在有帳號了才重新載入（答案回來時人已經在別頁就不動）。/ The approval may have been missed: load again only when there is an account now (and not when the person is on another page by then).
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            void read(
+                async () => {
+                    const res = await apiFetch(`/api/reverse/server/${tunnelId}/usernames`);
+                    return res.ok ? await readJson<{ usernames?: unknown[] }>(res) : null;
+                },
+                (accounts) => {
+                    if (accounts.usernames?.length) window.location.reload();
+                },
+                { quiet: true },
+            );
         },
     });
     if (data?.can_request) {

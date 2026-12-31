@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { requestErrorKey } from "@/lib/accessRequests";
@@ -27,19 +28,26 @@ export function useAccessRequests(tunnelId: number | null, enabled: boolean) {
     const [data, setData] = useState<AccessRequestList | null>(null);
     const [busy, setBusy] = useState(false);
 
+    const { read, reset } = useReads();
+
+    // 清單載不到就維持原狀（下一次通知會再試）。/ Keep what we have when it cannot be read; the next notification retries.
     const reload = useCallback(async () => {
         if (!tunnelId) return;
-        try {
-            const res = await apiFetch(`/api/reverse/server/${tunnelId}/access-requests`);
-            if (res.ok) setData(await res.json());
-        } catch {
-            // 清單載不到就維持原狀（下一次通知會再試）。/ Keep what we have; the next notification retries.
-        }
-    }, [tunnelId]);
+        await read(
+            async () => {
+                const res = await apiFetch(`/api/reverse/server/${tunnelId}/access-requests`);
+                return res.ok ? ((await res.json()) as AccessRequestList) : null;
+            },
+            setData,
+            { quiet: true },
+        );
+    }, [tunnelId, read]);
 
     useEffect(() => {
-        if (enabled) reload();
-    }, [enabled, reload]);
+        if (!enabled) return;
+        void reload();
+        return reset;
+    }, [enabled, reload, reset]);
 
     const refetchIfMine = (msg: { tunnel_id?: number }) => {
         if (enabled && msg.tunnel_id === tunnelId) reload();
@@ -50,6 +58,9 @@ export function useAccessRequests(tunnelId: number | null, enabled: boolean) {
         [NOTIFICATION_ACTIONS.ACCESS_REQUEST_UPDATED]: refetchIfMine,
         [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: refetchIfMine,
         [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: refetchIfMine,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            if (enabled) reload();
+        },
     });
 
     /** 送出請求；成功回 true。錯誤碼有對應的就翻譯。/ Send a request; true on success. Known error codes are translated. */

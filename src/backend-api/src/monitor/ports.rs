@@ -2,7 +2,7 @@
 //! 從 Django management command 原封移植成純函式，M3 的監控迴圈與 M5 的 gateway 事件都用它。
 //! Pure port-monitor logic (debounce + latency throttle) ported from the Django command.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// port 狀態需連續 FLAP_THRESHOLD 次與「已承認狀態」不同，才承認變更。
 pub const FLAP_THRESHOLD: u32 = 2;
@@ -55,6 +55,18 @@ pub fn transitions(previous: &BTreeMap<i64, bool>, now: &BTreeMap<i64, bool>) ->
         }
     }
     t
+}
+
+/// 動過的 port（`moved`）裡，狀態已經跟原來一樣的：變化太短、不算數，所以沒有通知會說。算數的（有通知）與已經一樣的都從 `moved`
+/// 拿掉，還沒定案的留著下一輪再看。
+/// Of the ports that moved (`moved`), those already as they were: the change was too short to count, so no notice tells
+/// of it. These and the ones that did count (a notice tells) leave `moved`; the undecided stay for the next round.
+pub fn back_as_before(moved: &mut BTreeSet<i64>, raw: &BTreeMap<i64, bool>, previous: &BTreeMap<i64, bool>, now: &BTreeMap<i64, bool>) -> BTreeSet<i64> {
+    let up = |map: &BTreeMap<i64, bool>, port: &i64| map.get(port).copied().unwrap_or(false);
+    let counted: BTreeSet<i64> = moved.iter().filter(|p| up(now, p) != up(previous, p)).copied().collect();
+    let back: BTreeSet<i64> = moved.iter().filter(|p| !counted.contains(p) && up(raw, p) == up(now, p)).copied().collect();
+    moved.retain(|p| !counted.contains(p) && !back.contains(p));
+    back
 }
 
 #[derive(Default, Debug)]
@@ -118,6 +130,23 @@ mod tests {
     fn transition_detection() {
         let t = transitions(&m(&[(1, false), (2, true)]), &m(&[(1, true), (2, false), (3, false)]));
         assert_eq!(t, Transitions { connected: vec![1], disconnected: vec![2] });
+    }
+
+    #[test]
+    fn a_change_too_short_to_count_is_told_once_it_is_over() {
+        let (up, down) = (m(&[(1, true)]), m(&[(1, false)]));
+        // (現在實際的, 原來承認的, 這輪承認的) → 回到原樣的, 還沒定案的 / (raw, committed before, committed now) → back, undecided
+        for (what, raw, previous, now, back, left) in [
+            ("came back between two rounds", &up, &up, &up, vec![1], vec![]),
+            ("up for a moment only", &down, &down, &down, vec![1], vec![]),
+            ("still down, not counted yet", &down, &up, &up, vec![], vec![1]),
+            ("down for good: a notice tells", &down, &up, &down, vec![], vec![]),
+            ("its tunnel is gone", &m(&[]), &m(&[]), &m(&[]), vec![1], vec![]),
+        ] {
+            let mut moved: BTreeSet<i64> = [1].into();
+            assert_eq!(back_as_before(&mut moved, raw, previous, now), back.into_iter().collect(), "{what}");
+            assert_eq!(moved, left.into_iter().collect(), "{what}");
+        }
     }
 
     #[test]

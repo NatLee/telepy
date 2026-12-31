@@ -25,6 +25,8 @@ export interface RegisterQueueState {
 
 let state: RegisterQueueState = { queue: null, failed: false, loading: false };
 let inflight: Promise<boolean> | null = null;
+// 讀到一半又有人要重讀：那一份可能是之前的，讀完再讀一次。/ Asked again while one is on its way: that one may be from before, so read once more after it.
+let again = false;
 const listeners = new Set<() => void>();
 
 function set(next: Partial<RegisterQueueState>) {
@@ -32,24 +34,36 @@ function set(next: Partial<RegisterQueueState>) {
     listeners.forEach((l) => l());
 }
 
+async function readQueue(): Promise<boolean> {
+    let queue: SignUpQueue | null = null;
+    try {
+        const res = await apiFetch("/api/user/registrations");
+        queue = res.ok ? parseSignUpQueue(await readJson(res)) : null;
+    } catch {
+        queue = null;
+    }
+    // 讀不到：留著上一次讀到的（清單與側欄的數字不會因為一次失敗就消失），只記下失敗。
+    // A failed read keeps the last answer (the list and the sidebar count don't vanish over one failure).
+    set(queue ? { queue, failed: false } : { failed: true });
+    return !!queue;
+}
+
 /** 重讀；回傳有沒有讀到（給 RefreshButton）。同時只會有一個請求。/ Re-read; whether it worked. One request at a time. */
 export function reloadRegisterQueue(): Promise<boolean> {
-    if (inflight) return inflight;
+    if (inflight) {
+        again = true;
+        return inflight;
+    }
     set({ loading: true });
     inflight = (async () => {
-        try {
-            const res = await apiFetch("/api/user/registrations");
-            const queue = res.ok ? parseSignUpQueue(await readJson(res)) : null;
-            // 讀不到：留著上一次讀到的（清單與側欄的數字不會因為一次失敗就消失），只記下失敗。
-            // A failed read keeps the last answer (the list and the sidebar count don't vanish over one failure).
-            set(queue ? { queue, failed: false, loading: false } : { failed: true, loading: false });
-            return !!queue;
-        } catch {
-            set({ failed: true, loading: false });
-            return false;
-        } finally {
-            inflight = null;
-        }
+        let ok: boolean;
+        do {
+            again = false;
+            ok = await readQueue();
+        } while (again);
+        inflight = null;
+        set({ loading: false });
+        return ok;
     })();
     return inflight;
 }

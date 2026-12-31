@@ -5,6 +5,7 @@ import { useToast } from "@/components/ui/Toast";
 import { TargetUser } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
 import { useDeviceKeys } from "@/hooks/useDeviceKeys";
+import { useReads } from "@/hooks/useReads";
 import { parseServerStanzas, splitServer } from "@/lib/sshConfig";
 import { firstAccount, toggleAccount } from "@/lib/bulkSshConfig";
 import { prefixStore, reportPrefix, saveAliasPrefix } from "@/lib/aliasPrefix";
@@ -23,93 +24,81 @@ import type { TunnelConfigData } from "@/hooks/useCheatsheetPage";
 export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     const { t } = useI18n();
     const [data, setData] = useState<TunnelConfigData | null>(null);
-    const [loading, setLoading] = useState(false);
     const [targetUsers, setTargetUsers] = useState<TargetUser[]>([]);
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const { showError } = useToast();
     const deviceKeys = useDeviceKeys(isOpen ? tunnelId : null);
 
-    /** `ids` = null：第一次，拿帳號清單並決定先勾哪個。/ `ids` = null: the first load, which picks the first account. */
-    const fetchConfig = useCallback(async (ids: number[] | null) => {
+    const { waiting: loading, read, reset } = useReads();
+    /**
+     * 讀 `ids` 這幾個帳號的設定。答案都帶著現在的帳號清單：勾著的帳號裡還在的留著；一個都不剩（剛打開也是）就改用預設的那個再問
+     * 一次。勾的帳號和它的設定一起放上畫面，不會勾著這個、設定卻是那個的。
+     * Read the config for the accounts `ids`. The answer carries the account list as it is now: the ticked accounts that
+     * still exist stay ticked; with none left (on opening too) it asks once more for the default one. What is ticked and
+     * its config go on screen together, never one account ticked beside another's config.
+     */
+    const fetchConfig = useCallback(async (ids: number[], quiet = false) => {
         if (!tunnelId) return;
-        setLoading(true);
-        // 出發時的前綴版本：回來時告訴整頁「這一版讀到的前綴是什麼」。/ The prefix version at the start: the answer
-        // tells the page what prefix was read under it.
-        const asked = prefixStore.get().version;
-        try {
-            const res = await apiFetch(configPath(tunnelId, { username_ids: ids?.join(",") }));
-            if (!res.ok) {
-                showError(t("config.loadFailed"));
-                return;
-            }
-            const body: TunnelConfigData = await res.json();
-            if (ids === null) {
-                const users: TargetUser[] = body.usernames ?? [];
-                setTargetUsers(users);
-                const first = firstAccount(users.map((u) => u.id), body.default_username_id);
-                setSelectedIds(first);
-                if (first.length > 0) {
-                    // 用選好的帳號再抓一次。/ Fetch again with the picked account.
-                    setLoading(false);
-                    fetchConfig(first);
-                    return;
-                }
-            }
-            setData(body);
-            reportPrefix(asked, body.alias_prefix ?? "");
-        } catch (e) {
-            showError((e instanceof Error && e.message) || t("config.loadFailedGeneric"));
-        } finally {
-            setLoading(false);
-        }
-    }, [tunnelId, showError, t]);
+        const ask = async (ids: number[]) => {
+            // 出發時的前綴版本：回來時告訴整頁「這一版讀到的前綴是什麼」。/ The prefix version at the start: the answer
+            // tells the page what prefix was read under it.
+            const asked = prefixStore.get().version;
+            const res = await apiFetch(configPath(tunnelId, { username_ids: ids.join(",") }));
+            if (!res.ok) throw new Error(t("config.loadFailed"));
+            const body = (await res.json()) as TunnelConfigData;
+            const order = (body.usernames ?? []).map((u) => u.id);
+            return { asked, body, order, ticked: ids.filter((id) => order.includes(id)) };
+        };
+        await read(
+            async () => {
+                const answer = await ask(ids);
+                const first = answer.ticked.length > 0 ? [] : firstAccount(answer.order, answer.body.default_username_id);
+                return first.length > 0 ? await ask(first) : answer;
+            },
+            ({ asked, body, ticked }) => {
+                setTargetUsers(body.usernames ?? []);
+                setSelectedIds(ticked);
+                setData(body);
+                reportPrefix(asked, body.alias_prefix ?? "");
+            },
+            { quiet, failed: (message) => showError(message ?? t("config.loadFailedGeneric")) },
+        );
+    }, [tunnelId, read, showError, t]);
 
     useEffect(() => {
-        if (isOpen && tunnelId) {
-            setTargetUsers([]);
-            setSelectedIds([]);
-            setData(null);
-            fetchConfig(null);
-        }
+        if (!isOpen || !tunnelId) return;
+        setTargetUsers([]);
+        setSelectedIds([]);
+        setData(null);
+        void fetchConfig([]);
+        // 關掉、或換了一條通道：還在路上的是那一條的設定，不能放進這個視窗。/ Closed, or another tunnel: what is on its way is that tunnel's config and must not land in this dialog.
+        return reset;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isOpen, tunnelId]);
 
-    // 視窗開著時這條通道的登入帳號被改名 / 增刪：帳號清單與產生的設定重讀（不然按鈕上還是舊名字，送出的 id 卻已經是另一個名字）。
-    // The tunnel's login accounts were renamed, added or removed while the dialog is open: the account list and the
-    // generated config are read again (else a button still shows the old name while its id now means another).
-    // 勾著的帳號裡還在的留著；一個都不剩才回到預設的那個。/ The ticked accounts that still exist stay ticked; only when
-    // none is left does it go back to the default one.
+    // 視窗開著時這條通道的登入帳號被改名 / 增刪（或可能漏了這種通知）：安靜地重讀（不然按鈕上還是舊名字，送出的 id 卻已經是
+    // 另一個名字）。/ The tunnel's login accounts were renamed, added or removed while the dialog is open (or such a notice
+    // may have been missed): read again quietly (else a button still shows the old name while its id now means another).
     const selectedNow = useRef(selectedIds);
     useEffect(() => {
         selectedNow.current = selectedIds;
     }, [selectedIds]);
-    const refreshAccounts = useCallback(async () => {
-        if (!tunnelId) return;
-        try {
-            const res = await apiFetch(configPath(tunnelId, {}));
-            if (!res.ok) return;
-            const body: TunnelConfigData = await res.json();
-            const users: TargetUser[] = body.usernames ?? [];
-            setTargetUsers(users);
-            const kept = selectedNow.current.filter((id) => users.some((u) => u.id === id));
-            const next = kept.length > 0 ? kept : firstAccount(users.map((u) => u.id), body.default_username_id);
-            setSelectedIds(next);
-            if (next.length > 0) await fetchConfig(next);
-            else setData(body);
-        } catch {
-            /* 下次打開會重讀。/ The next open reads again. */
-        }
-    }, [tunnelId, fetchConfig]);
+    const refresh = () => {
+        if (isOpen && tunnelId) void fetchConfig(selectedNow.current, true);
+    };
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: (msg) => {
-            if (isOpen && tunnelId && msg.tunnel_id === tunnelId) void refreshAccounts();
+            if (msg.tunnel_id === tunnelId) refresh();
         },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: refresh,
     });
 
     const order = useMemo(() => targetUsers.map((u) => u.id), [targetUsers]);
     const choose = (ids: number[]) => {
         setSelectedIds(ids);
-        fetchConfig(ids);
+        // 還在路上的是之前勾的那幾個帳號的。/ What is on its way is for the accounts ticked before.
+        reset();
+        void fetchConfig(ids);
     };
     const toggleUser = (id: number) => choose(toggleAccount(selectedIds, id, order));
     const selectAllUsers = () => choose(order);
@@ -123,7 +112,7 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     useEffect(() => {
         if (prefixSeen.current === prefixVersion) return;
         prefixSeen.current = prefixVersion;
-        if (isOpen && tunnelId) void fetchConfig(selectedNow.current.length ? selectedNow.current : null);
+        if (isOpen && tunnelId) void fetchConfig(selectedNow.current);
     }, [prefixVersion, isOpen, tunnelId, fetchConfig]);
 
     // 伺服器區塊 = 別名等於後端給的 server.alias，其餘是裝置區塊（每個帳號一個）。
