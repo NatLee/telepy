@@ -3,12 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { en } from "../locales/en.ts";
-import { changed, PARTS, waitSays, WAITS, type Says, type WaitFor, type Waits } from "./waits.ts";
+import { changed, latest, PARTS, waitSays, WAITS, type FileJob, type Says, type WaitFor, type Waits } from "./waits.ts";
 
 const backend = (path: string) => readFileSync(new URL(`../../../backend-api/${path}`, import.meta.url), "utf8");
 
 test("a step becomes a sentence, and one not known here the plainest", () => {
-    const says = (key: string, more: Partial<Says> = {}): Says => ({ key: key as Says["key"], accounts: [], part: null, count: null, ...more });
+    const says = (key: string, more: Partial<Says> = {}): Says => ({ key: key as Says["key"], accounts: [], name: "", part: null, count: null, bytes: null, done: null, ...more });
     const cases: [WaitFor, Record<string, unknown> & { step: string } | null, Says][] = [
         ["survey", null, says("waits.survey")],
         ["survey", { step: "login", accounts: ["root", "pi"] }, says("waits.login", { accounts: ["root", "pi"] })],
@@ -24,6 +24,22 @@ test("a step becomes a sentence, and one not known here the plainest", () => {
         ["facts", { step: "public_ip" }, says("waits.facts.publicIp")],
         ["facts", { step: "login" }, says("waits.facts")],
         ["facts", { step: "something newer", n: 1, of: 4 }, says("waits.facts")],
+        ["fileCount", { step: "count", n: 1200 }, says("waits.files.count", { count: { n: 1200, of: null } })],
+        ["fileDelete", { step: "begun", of: 20 }, says("waits.files.delete")],
+        ["fileDelete", { step: "delete", n: 5, of: 20 }, says("waits.files.delete", { count: { n: 5, of: 20 }, done: 0.25 })],
+        ["fileDelete", { step: "delete", n: 5 }, says("waits.files.delete", { count: { n: 5, of: null } })],
+        ["fileDelete", { step: "delete", n: 21, of: 20 }, says("waits.files.delete", { count: { n: 21, of: 21 }, done: 1 })],
+        ["fileDelete", { step: "delete", n: 1, of: 1 }, says("waits.files.delete")],
+        ["fileMove", { step: "move", n: 1, of: 4 }, says("waits.files.move", { count: { n: 1, of: 4 }, done: 0 })],
+        ["fileMove", { step: "move", n: 3, of: 4 }, says("waits.files.move", { count: { n: 3, of: 4 }, done: 0.5 })],
+        ["fileChmod", { step: "chmod", n: 7 }, says("waits.files.chmod", { count: { n: 7, of: null } })],
+        ["fileCopy", { step: "count", n: 300 }, says("waits.files.count", { count: { n: 300, of: null } })],
+        ["fileCopy", { step: "copy", n: 2, of: 3 }, says("waits.files.copy", { count: { n: 2, of: 3 }, done: 1 / 3 })],
+        ["fileCopy", { step: "copy", name: "a.iso", n: 1, of: 1 }, says("waits.files.copyOne", { name: "a.iso" })],
+        ["fileCopy", { step: "copy", name: "a.iso", n: 1, of: 1, bytes: 25, total: 100 }, says("waits.files.copyOne", { name: "a.iso", bytes: { n: 25, of: 100 }, done: 0.25 })],
+        ["fileCopy", { step: "copy", name: "b", n: 2, of: 2, bytes: 50, total: 100 }, says("waits.files.copyOne", { name: "b", count: { n: 2, of: 2 }, bytes: { n: 50, of: 100 }, done: 0.75 })],
+        ["fileCopy", { step: "copy", name: "b", n: 1, of: 2, bytes: 120, total: 100 }, says("waits.files.copyOne", { name: "b", count: { n: 1, of: 2 }, bytes: { n: 120, of: 120 }, done: 0.5 })],
+        ["fileCopy", { step: "copy", name: "empty", n: 1, of: 1, bytes: 0, total: 0 }, says("waits.files.copyOne", { name: "empty" })],
     ];
     for (const [what, step, want] of cases) assert.deepEqual(waitSays(what, step), want, `${what} ${JSON.stringify(step)}`);
 });
@@ -41,16 +57,30 @@ test("news of an earlier run changes nothing, and each thing is waited for on it
     assert.deepEqual([...waits.keys()], [7, 8], "the old one is left as it was");
 });
 
+test("the file manager's work of one kind is told by the one started last", () => {
+    const wait = (run: number) => ({ run, since: 0, step: null, cut: false });
+    const [first, other, last]: FileJob[] = [{ what: "fileCopy", count: 1 }, { what: "fileMove", count: 2 }, { what: "fileCopy", count: 1 }];
+    const working: Waits<FileJob> = new Map([[first, wait(1)], [other, wait(2)], [last, wait(3)]]);
+    assert.equal(latest(working, "fileCopy")?.run, 3);
+    assert.equal(latest(changed(working, last, 3, null), "fileCopy")?.run, 1, "the one before it, once that is over");
+    assert.equal(latest(changed(working, first, 1, { cut: true }), "fileCopy")?.run, 3, "news of the earlier one");
+    assert.equal(latest(working, "fileDelete"), null);
+});
+
 test("every step the server says has its sentence here, and no other", () => {
-    const said: Record<WaitFor, string[]> = {
-        survey: ["src/tunnel_service.rs"],
-        keySync: ["src/device_keys/mod.rs", "src/api/device_keys.rs"],
-        facts: ["src/device_info.rs"],
+    const said = (rs: string) => [...rs.matchAll(/json!\(\{ "step": "(\w+)"/g)].map((m) => m[1]).sort();
+    const sftp = backend("src/api/sftp.rs");
+    /** 這幾個函式的內容。/ What these functions hold. */
+    const inside = (...fns: string[]) => fns.map((fn) => sftp.slice(sftp.indexOf(`async fn ${fn}(`)).split("\n}\n", 1)[0]).join("\n");
+    const files = { fileCount: inside("count_all"), fileDelete: inside("delete_all"), fileCopy: inside("copy_all", "copy_one"), fileMove: inside("move_all"), fileChmod: inside("chmod_all") };
+    const from: Record<WaitFor, string> = {
+        survey: backend("src/tunnel_service.rs"),
+        keySync: backend("src/device_keys/mod.rs") + backend("src/api/device_keys.rs"),
+        facts: backend("src/device_info.rs"),
+        ...files,
     };
-    for (const [what, files] of Object.entries(said) as [WaitFor, string[]][]) {
-        const steps = files.flatMap((f) => [...backend(f).matchAll(/json!\(\{ "step": "(\w+)"/g)].map((m) => m[1]));
-        assert.deepEqual([...new Set(steps)].sort(), Object.keys(WAITS[what].steps).sort(), what);
-    }
+    for (const what of Object.keys(WAITS) as WaitFor[]) assert.deepEqual([...new Set(said(from[what]))], Object.keys(WAITS[what].steps).sort(), what);
+    assert.deepEqual(said(sftp), said(Object.values(files).join("\n")), "nothing else in there says a step");
 });
 
 test("every part the survey's scripts name has a word here, and no other", () => {
@@ -63,11 +93,12 @@ test("every part the survey's scripts name has a word here, and no other", () =>
 });
 
 test("each sentence has the names it is given", () => {
-    for (const { start, hint, count, steps } of Object.values(WAITS)) {
+    for (const { start, hint, count, soFar, steps } of Object.values(WAITS)) {
         if (count) assert.match(en[count], /\{n\}.*\{of\}/, count);
+        if (soFar) assert.match(en[soFar], /^\{n\} [^{]+$/, soFar);
         for (const key of [start, hint, ...Object.values(steps).flatMap((s) => (s.plain ? [s.plain] : []))]) assert.doesNotMatch(en[key], /\{/, key);
         for (const { named, part } of Object.values(steps)) {
-            if (named) assert.match(en[named], /\{accounts\}/, named);
+            if (named) assert.match(en[named], /\{(accounts|name)\}/, named);
             if (part) assert.match(en[part], /\{accounts\}.*\{part\}/, part);
         }
     }

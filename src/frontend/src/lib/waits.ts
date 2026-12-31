@@ -36,16 +36,42 @@ export function changed<K>(waits: Waits<K>, key: K, run: number, to: Partial<Pic
 }
 
 /** 在等什麼。/ What is being waited for. */
-export type WaitFor = "survey" | "keySync" | "facts";
+export type WaitFor = "survey" | "keySync" | "facts" | FileWork;
 
-/** 一步的句子：`plain` 不提帳號，`named` 有帳號，`part` 再加上正在看哪一部分。/ A step's sentence: `plain` names no account, `named` does, `part` also says which part is being looked at. */
+/** 檔案管理裡做得久的。/ What takes long in the file manager. */
+export type FileWork = "fileCount" | "fileDelete" | "fileCopy" | "fileMove" | "fileChmod";
+
+/** 檔案管理裡的一件工作：做什麼、選了幾個。/ One piece of work in the file manager: what, and how many were picked. */
+export interface FileJob {
+    what: FileWork;
+    count: number;
+}
+
+/** 那一種裡最後開始的那件（Map 記得先後）。/ The one of that kind that was started last (a Map keeps the order). */
+export function latest(working: Waits<FileJob>, what: FileWork): Wait | null {
+    return [...working].filter(([job]) => job.what === what).at(-1)?.[1] ?? null;
+}
+
+/** 一步的句子：`plain` 不提名字，`named` 有帳號或正在做的那個檔，`part` 再加上正在看哪一部分。/ A step's sentence: `plain` names nothing, `named` has the accounts or the file at hand, `part` also says which part is being looked at. */
 interface Sentences {
     plain?: TranslationKey;
     named?: TranslationKey;
     part?: TranslationKey;
 }
 
-export const WAITS: Record<WaitFor, { start: TranslationKey; hint: TranslationKey; count?: TranslationKey; steps: Record<string, Sentences> }> = {
+interface Words {
+    start: TranslationKey;
+    hint: TranslationKey;
+    /** 第幾個，共幾個。/ Which one of how many. */
+    count?: TranslationKey;
+    /** 不知道共幾個時，到現在幾個。/ How many so far, when it isn't known of how many. */
+    soFar?: TranslationKey;
+    /** 畫成一條：`n` 是做好了幾個（`done`）還是輪到第幾個（`at`）；沒有就不畫。/ Drawn as a bar: whether `n` says how many are done (`done`) or which one is at hand (`at`). Without it there is none. */
+    bar?: "done" | "at";
+    steps: Record<string, Sentences>;
+}
+
+export const WAITS: Record<WaitFor, Words> = {
     survey: {
         start: "waits.survey",
         hint: "waits.survey.hint",
@@ -69,6 +95,18 @@ export const WAITS: Record<WaitFor, { start: TranslationKey; hint: TranslationKe
         hint: "waits.facts.hint",
         steps: { login: { named: "waits.login" }, ask: { plain: "waits.facts.ask" }, public_ip: { plain: "waits.facts.publicIp" } },
     },
+    fileCount: { start: "waits.files.count", hint: "waits.files.count.hint", soFar: "waits.files.soFar", steps: { count: { plain: "waits.files.count" } } },
+    fileDelete: { start: "waits.files.delete", hint: "waits.files.delete.hint", count: "waits.files.of", soFar: "waits.files.soFar", bar: "done", steps: { delete: { plain: "waits.files.delete" } } },
+    fileCopy: {
+        start: "waits.files.copy",
+        hint: "waits.files.copy.hint",
+        count: "waits.files.of",
+        soFar: "waits.files.soFar",
+        bar: "at",
+        steps: { count: { plain: "waits.files.count" }, copy: { plain: "waits.files.copy", named: "waits.files.copyOne" } },
+    },
+    fileMove: { start: "waits.files.move", hint: "waits.files.move.hint", count: "waits.files.of", bar: "at", steps: { move: { plain: "waits.files.move" } } },
+    fileChmod: { start: "waits.files.chmod", hint: "waits.files.chmod.hint", soFar: "waits.files.soFar", steps: { chmod: { plain: "waits.files.chmod" } } },
 };
 
 /** 盤點的腳本自己說的每一部分（`remove_tunnel.sh` 的 `step`、`remove_tunnel.ps1` 的 `Out-Step`）。/ Every part the survey's scripts name (`step` in `remove_tunnel.sh`, `Out-Step` in `remove_tunnel.ps1`). */
@@ -101,23 +139,37 @@ export const PARTS: Record<string, TranslationKey> = {
 export interface Says {
     key: TranslationKey;
     accounts: string[];
+    /** 正在做的那個檔。/ The file at hand. */
+    name: string;
     part: TranslationKey | null;
-    /** 第幾個，共幾個；只有一個就不說。/ Which one of how many; not said when there is only one. */
-    count: { n: number; of: number } | null;
+    /** 第幾個，共幾個（`null` = 不知道）；只有一個就不說。/ Which one of how many (`null`: not known); not said when there is only one. */
+    count: { n: number; of: number | null } | null;
+    /** 正在做的那個檔傳了多少。/ How much of the file at hand has been sent. */
+    bytes: { n: number; of: number } | null;
+    /** 全部做了多少，0 到 1；說不出來就沒有。/ How much of it all is done, 0 to 1; `null` when that can't be told. */
+    done: number | null;
+}
+
+const number = (value: unknown) => (typeof value === "number" ? value : null);
+
+/** 做了多少。輪到的那個算上它傳了的部分；裝置自己複製一個檔，看不到做了多少。/ How much is done. The one at hand counts by what of it was sent; one file the device copies by itself can't be told. */
+function doneOf(bar: Words["bar"], n: number | null, of: number | null, bytes: Says["bytes"]): number | null {
+    if (!bar || n === null || of === null || (of < 2 && !bytes)) return null;
+    return (bar === "done" ? n : n - 1 + (bytes ? bytes.n / bytes.of : 0)) / of;
 }
 
 export function waitSays(what: WaitFor, step: ToldStep | null): Says {
-    const { start, steps } = WAITS[what];
+    const { start, steps, bar, soFar } = WAITS[what];
     const named = step?.accounts ?? step?.account;
     const accounts = (Array.isArray(named) ? named : [named]).filter((a): a is string => typeof a === "string");
     const part = (typeof step?.part === "string" && PARTS[step.part]) || null;
     const says = step ? steps[step.step] : undefined;
-    const key = (accounts.length > 0 && ((part && says?.part) || says?.named)) || says?.plain;
-    const [n, of] = [step?.n, step?.of];
-    return {
-        key: key || start,
-        accounts,
-        part,
-        count: key && typeof n === "number" && typeof of === "number" && of > 1 ? { n, of } : null,
-    };
+    const name = typeof step?.name === "string" ? step.name : "";
+    const key = ((accounts.length > 0 || name) && ((part && says?.part) || says?.named)) || says?.plain;
+    if (!key) return { key: start, accounts, name, part, count: null, bytes: null, done: null };
+    const [n, sent, size] = [number(step?.n), number(step?.bytes), number(step?.total)];
+    // 數完之後又多出來的也算進去。/ What was added since the count is counted in.
+    const of = number(step?.of) === null ? null : Math.max(number(step?.of) ?? 0, n ?? 0);
+    const bytes = sent !== null && size ? { n: sent, of: Math.max(size, sent) } : null;
+    return { key, accounts, name, part, count: n !== null && (of === null ? !!soFar : of > 1) ? { n, of } : null, bytes, done: doneOf(bar, n, of, bytes) };
 }

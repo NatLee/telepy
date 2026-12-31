@@ -148,7 +148,7 @@ pub async fn open_for(state: &AppState, who @ Doer(user, by): &Doer, t: &Tunnel,
     responses((status = 200, description = "My open LAN file sessions on this tunnel", body = super::schemas::LanFilesList), (status = 404, body = super::schemas::ErrorBody)))]
 async fn list_files(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let t = tunnel_for(&state, &user, id, &headers).await?;
-    let mut mine: Vec<_> = state.lan_files.all().into_iter().filter(|f| f.user_id == user.id && f.tunnel_id == t.id && f.healthy()).collect();
+    let mut mine: Vec<_> = state.lan_files.all().into_iter().filter(|f| f.user_id == user.id && f.tunnel_id == t.id && f.open() && f.healthy()).collect();
     mine.sort_by_key(|f| f.idle_for());
     Ok(Json(json!({ "sessions": mine.iter().map(|f| session_json(f)).collect::<Vec<_>>(), "closes_after_secs": files::IDLE.as_secs(), "per_person": files::MAX_PER_USER })))
 }

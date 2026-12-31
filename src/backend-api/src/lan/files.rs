@@ -110,10 +110,59 @@ pub struct LanFiles {
     shared: SftpSession,
     watch: Arc<Watch>,
     last_used: Mutex<Instant>,
+    work: Mutex<Work>,
     _lease: Lease,
 }
 
+/// 正在這台主機上做的工作有幾件，以及誰已經把它關掉了。兩個一起看、一起改：關掉之後就沒有新的工作，還有工作就還不斷線。
+/// How many pieces of work are being done on the host, and who has closed it by now. Both are read and changed together: nothing begins once it is closed, and it isn't
+/// disconnected while something is being done.
+#[derive(Default)]
+struct Work {
+    going: usize,
+    closed_by: Option<Actor>,
+}
+
+/// 一件正在這台主機上做的工作（[`LanFiles::at_work`]）：它還在的時候，關掉視窗不會切斷它，也不算閒置。
+/// A piece of work being done on the host ([`LanFiles::at_work`]): while it is there, closing the window doesn't cut it, and the session isn't idle.
+pub struct AtWork(Arc<LanFiles>);
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        let mut work = self.0.work.locked();
+        work.going = work.going.saturating_sub(1);
+        self.0.touch();
+    }
+}
+
 impl LanFiles {
+    /// 開始做一件事；已經有人關掉它就不行了（`None`）。/ Begins a piece of work; not any more once somebody has closed it (`None`).
+    pub fn at_work(self: &Arc<Self>) -> Option<AtWork> {
+        let mut work = self.work.locked();
+        if work.closed_by.is_some() {
+            return None;
+        }
+        work.going = work.going.saturating_add(1);
+        Some(AtWork(self.clone()))
+    }
+
+    /// 誰已經把它關掉了，只等工作做完。/ Who has closed it already, with only its work left to end.
+    fn closed_by(&self) -> Option<Actor> {
+        self.work.locked().closed_by.clone()
+    }
+
+    /// 可以斷線了嗎：沒有工作在做，而且有人關掉它、或閒置了 `idle` 這麼久。連線自己斷掉的也算。
+    /// Whether it can be disconnected: nothing is being done, and somebody closed it or it has been idle for `idle`. So can one whose connection ended by itself.
+    fn over(&self, idle: Duration) -> bool {
+        let work = self.work.locked();
+        self.closed() || (work.going == 0 && (work.closed_by.is_some() || self.idle_for() >= idle))
+    }
+
+    /// 還能用嗎：沒斷線，也沒有人關掉它。/ Whether it can be used: still connected, and nobody closed it.
+    pub fn open(&self) -> bool {
+        !self.closed() && self.closed_by().is_none()
+    }
+
     fn touch(&self) {
         *self.last_used.locked() = Instant::now();
     }
@@ -198,7 +247,7 @@ impl LanFileSessions {
     /// 這個人的這個 session（別人的、關掉的 = None）。/ This person's session (someone else's or a closed one = None).
     pub fn get(&self, id: &str, user_id: i64) -> Option<Arc<LanFiles>> {
         let s = self.map.get(id)?.clone();
-        if s.user_id != user_id || s.closed() {
+        if s.user_id != user_id || !s.open() {
             return None;
         }
         s.touch();
@@ -223,15 +272,20 @@ impl LanFileSessions {
         self.map.iter().map(|e| e.value().clone()).collect()
     }
 
-    /// 拿掉閒置或斷掉的，回傳它們（呼叫端 `finish`）。/ Take out idle or broken sessions (the caller finishes them).
-    fn take_idle(&self, idle: Duration) -> Vec<Arc<LanFiles>> {
-        let gone: Vec<String> = self.map.iter().filter(|e| e.closed() || e.idle_for() >= idle).map(|e| e.key().clone()).collect();
-        gone.iter().filter_map(|id| self.map.remove(id).map(|(_, s)| s)).collect()
+    /// 可以斷線的都拿掉，回傳它們（呼叫端 `finish`）。/ Take out those that can be disconnected (the caller finishes them).
+    fn take_all_over(&self, idle: Duration) -> Vec<Arc<LanFiles>> {
+        let ids: Vec<String> = self.map.iter().map(|e| e.key().clone()).collect();
+        ids.iter().filter_map(|id| self.take_over(id, idle)).collect()
+    }
+
+    /// 可以斷線了才拿掉；看和拿是同一刻，中間沒有人能開始用它。/ Take it out only when it can be disconnected; looking and taking are one moment, so nobody begins with it in between.
+    fn take_over(&self, id: &str, idle: Duration) -> Option<Arc<LanFiles>> {
+        self.map.remove_if(id, |_, s| s.over(idle)).map(|(_, s)| s)
     }
 
     /// 這個開啟者已經開著、能用的同一個目標（主機、登入、裝置帳號）。/ An open, healthy session of this opener to the same target.
     pub fn find(&self, user_id: i64, opener: &str, host_id: i64, login: &str, account: &str) -> Option<Arc<LanFiles>> {
-        let s = self.map.iter().find(|e| e.user_id == user_id && e.opener == opener && e.host_id == host_id && e.login == login && e.account == account && e.healthy())?.value().clone();
+        let s = self.map.iter().find(|e| e.user_id == user_id && e.opener == opener && e.host_id == host_id && e.login == login && e.account == account && e.open() && e.healthy())?.value().clone();
         s.touch();
         Some(s)
     }
@@ -340,6 +394,7 @@ pub async fn open(state: &AppState, Doer(user, by): &Doer, t: &Tunnel, account: 
             shared,
             watch,
             last_used: Mutex::new(Instant::now()),
+            work: Mutex::default(),
             _lease: lease,
         })
     };
@@ -390,28 +445,37 @@ pub async fn finish(state: &AppState, s: &LanFiles, ended: Ended<'_>) {
     state.gateway.event_about(Some(s.user_id), "lan_files_close", None, u16::try_from(s.reverse_port).ok(), Some(s.tunnel_id), msg).await;
 }
 
-/// 開它的人自己關，不管這次是用哪個登入。/ Closed by the person who opened it, whichever sign-in they use this time.
+/// 開它的人自己關，不管這次是用哪個登入。還在做的（刪一個大資料夾）先做完，畫面也是這樣說的；那之後 [`run`] 才來收。
+/// Closed by the person who opened it, whichever sign-in they use this time. What is still being done (a large folder being deleted) is finished first, as the page says; [`run`]
+/// closes it after that.
 pub async fn close_by_owner(state: &AppState, id: &str, Doer(user, by): &Doer) -> bool {
     let Some(s) = state.lan_files.get(id, user.id) else { return false };
-    let Some(s) = state.lan_files.take(&s.id) else { return false };
-    finish(state, &s, Ended::By(by)).await;
+    s.work.locked().closed_by = Some(by.clone());
+    if let Some(s) = state.lan_files.take_over(id, IDLE) {
+        finish(state, &s, Ended::By(by)).await;
+    }
     true
 }
 
-/// 每 30 秒：關掉閒置的，以及開它的人已經不能用的（看不到隧道、帳號不在允許清單、帳號停用、功能關了）。
-/// Every 30 s: close idle sessions and those whose person may no longer use them.
+/// 每 30 秒：關掉閒置的、已經被關掉而工作也做完了的，以及開它的人已經不能用的（看不到隧道、帳號不在允許清單、帳號停用、功能關了；還在做也當場切斷）。
+/// Every 30 s: close idle sessions, those their person closed whose work is over by now, and those whose person may no longer use them (cut at once, whatever is being done).
 pub async fn run(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
-        reap_once(&state).await;
+        reap_once(&state, IDLE).await;
     }
 }
 
-pub async fn reap_once(state: &AppState) {
-    for s in state.lan_files.take_idle(IDLE) {
-        let why = if s.closed() { "the connection ended" } else { "idle" };
-        finish(state, &s, Ended::Because(why)).await;
+pub async fn reap_once(state: &AppState, idle: Duration) {
+    for s in state.lan_files.take_all_over(idle) {
+        let by = s.closed_by();
+        let ended = match &by {
+            Some(by) => Ended::By(by),
+            None if s.closed() => Ended::Because("the connection ended"),
+            None => Ended::Because("idle"),
+        };
+        finish(state, &s, ended).await;
     }
     for s in state.lan_files.all() {
         if let Some(why) = lost(state, &s).await {

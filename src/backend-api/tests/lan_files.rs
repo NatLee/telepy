@@ -16,10 +16,11 @@ use sha2::{Digest, Sha256};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-use common::lab::{sftp_server_bin, Lab, MachineOpts};
+use common::lab::{file_request, sftp_server_bin, Lab, MachineOpts};
 use common::log::{api_token, said, said_of};
 use common::wait::{self, LIMIT};
 use common::TestApp;
+use telepy_server::lan::files;
 
 const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
 
@@ -124,6 +125,77 @@ async fn files_nobody_waits_for_any_more_are_not_opened() {
     let r = app.get("/api/auth/tokens/calls", Some(&alice.token)).await;
     let calls: Vec<(&str, &str, i64, &str)> = r.json["calls"].as_array().unwrap().iter().map(|c| (c["method"].as_str().unwrap(), c["token"]["name"].as_str().unwrap(), c["status"].as_i64().unwrap(), c["error"].as_str().unwrap_or(""))).collect();
     assert_eq!(calls, [("POST", "ci", 499, "nobody waited for the answer"); 2], "{}", r.text);
+}
+
+/// 還在刪的時候關掉視窗，或是一按刪除就關：刪完才斷線，期間誰都不能再用它；關掉的那一行寫的是關掉它的人。刪得比閒置的期限還久也刪完。中途不能再用這條通道了，就當場斷。
+/// The window is closed while something is still being deleted, or right after the press: it is disconnected once that is done, nobody can begin with it any more meanwhile, and
+/// the line of its end names whoever closed it. A delete that takes longer than a session may be idle is finished too. Losing the tunnel on the way cuts it there and then.
+#[tokio::test]
+async fn what_is_being_done_is_finished_before_the_session_ends() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
+    let nas = lab.machine_with("nas", &[("admin", &[])], MachineOpts { password: Some("s3cret"), ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
+    lab.share(&alice, &dev, &bob, "view", &[ubuntu]).await;
+    let (id, home) = (dev.tunnel_id, nas.account_home("admin"));
+    let host = app.post(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&alice.token), json!({"address": "127.0.0.1", "username": "admin", "ssh_port": nas.port})).await.json["id"].clone();
+    let (just_begun, half_way, too_long) = ((file_request::REALPATH, 0), (file_request::REMOVE, 1), Duration::ZERO);
+    for (n, ((kind, pass), closed, access_lost, idle, line)) in (1..).zip([
+        (just_begun, true, false, files::IDLE, "bob closed the files of admin@127.0.0.1 "),
+        (half_way, true, false, files::IDLE, "bob closed the files of admin@127.0.0.1 "),
+        (half_way, false, false, too_long, ": idle"),
+        (half_way, true, true, files::IDLE, ": the device account is no longer allowed"),
+    ]) {
+        std::fs::create_dir_all(home.join("work")).unwrap();
+        for file in ["a", "b", "c"] {
+            std::fs::write(home.join("work").join(file), "").unwrap();
+        }
+        let r = app.post(&format!("/api/reverse/server/{id}/lan/hosts/{host}/files"), Some(&bob.token), json!({"auth": "password", "password": "s3cret"})).await;
+        let session = r.json["session"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string();
+        let held = app.state.lan_files.get(&session, bob.id).unwrap();
+        nas.hold_files(kind, pass);
+        let delete = format!("/api/sftp/delete/{id}/{session}");
+        let deleting = app.post(&delete, Some(&bob.token), json!({"paths": ["~/work"]}));
+        tokio::pin!(deleting);
+        tokio::select! {
+            done = &mut deleting => panic!("done although the host was held up: {}", done.text),
+            () = wait::until("the host to be in the middle of it", LIMIT, || nas.holds_files()) => {}
+        }
+        if closed {
+            let r = app.delete(&format!("/api/reverse/server/{id}/lan/files/{session}"), Some(&bob.token)).await;
+            assert_eq!(r.json["closed"], true, "{}", r.text);
+            let r = app.get(&format!("/api/sftp/list/{id}/{session}"), Some(&bob.token)).await;
+            assert_eq!(r.json["code"], "lan_files_gone", "{}", r.text);
+            let r = app.get(&format!("/api/reverse/server/{id}/lan/files"), Some(&bob.token)).await;
+            assert_eq!(r.json["sessions"], json!([]), "{}", r.text);
+            assert!(held.at_work().is_none(), "begun after it was closed");
+        }
+        if access_lost {
+            let r = app.patch(&format!("/tunnels/share/{id}/{}/allowed-usernames", bob.id), Some(&alice.token), json!({"allowed_target_username_ids": []})).await;
+            assert!(r.status.is_success(), "{}", r.text);
+        }
+        // 每一輪檢查：還在做就留著，做完了才收，看不到了就當場收。/ At each round of the check: kept while at work, closed once that is done, or at once when access is lost.
+        let round = async || {
+            files::reap_once(&app.state, idle).await;
+            app.state.lan_files.all().is_empty()
+        };
+        assert_eq!(round().await, access_lost, "{n}: closed while it was still at work");
+        nas.release_files();
+        let done = deleting.await;
+        assert_eq!(done.json["failed"] == json!([]), !access_lost, "{n}: {}", done.text);
+        wait::some("the session to be closed", LIMIT, async || round().await.then_some(())).await;
+        assert_eq!(home.join("work").exists(), access_lost, "{n}: only losing access cuts it");
+        let ends = async || events(&lab, &alice.token, id).await.into_iter().filter(|e| e["event"] == "lan_files_close").collect::<Vec<_>>();
+        let ends = wait::some("the line of its end", LIMIT, async || Some(ends().await).filter(|all| all.len() == n)).await;
+        assert!(ends.last().unwrap()["message"].as_str().unwrap().contains(line), "{n}: {ends:?}");
+    }
 }
 
 #[tokio::test]
@@ -319,7 +391,7 @@ async fn a_lan_hosts_files_are_managed_through_the_device() {
     let bob_sid = r.json["session"].as_str().unwrap().to_string();
     let r = app.patch(&format!("/tunnels/share/{id}/{}/allowed-usernames", bob.id), Some(&alice.token), json!({"allowed_target_username_ids": []})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    telepy_server::lan::files::reap_once(&app.state).await;
+    files::reap_once(&app.state, files::IDLE).await;
     let r = app.get(&format!("/api/sftp/list/{id}/{bob_sid}"), Some(&bob.token)).await;
     assert_ne!(r.status, StatusCode::OK, "{}", r.text);
     assert!(app.state.lan_files.all().iter().all(|s| s.id != bob_sid), "bob's session was closed");

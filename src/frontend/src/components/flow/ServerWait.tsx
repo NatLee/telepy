@@ -10,11 +10,12 @@
 import { useEffect, useState } from "react";
 import { useList } from "@/components/keys/KeySource";
 import { useNow } from "@/hooks/useNow";
+import { formatBytes } from "@/lib/fileManager";
 import { useI18n } from "@/lib/i18n";
 import { waitStage } from "@/lib/waitLine";
 import { waitSays, WAITS, type Wait, type WaitFor } from "@/lib/waits";
 import { FOLD_MS, FoldAway } from "./FoldAway";
-import { WaitLine } from "./WaitLine";
+import { Aloud, WaitLine } from "./WaitLine";
 
 interface LineProps {
     what: WaitFor;
@@ -27,15 +28,23 @@ interface LineProps {
     className?: string;
 }
 
-/** 現在這一步的句子、第幾個，以及被切斷了沒有。/ The sentence for this step, which one of how many, and whether it was cut. */
+/** 現在這一步的句子、第幾個、傳了多少，以及被切斷了沒有。/ The sentence for this step, which one of how many, how much was sent, and whether it was cut. */
 function useSays({ what, wait }: Pick<LineProps, "what" | "wait">) {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
     const list = useList();
-    const { key, accounts, part, count } = waitSays(what, wait.step);
-    const { hint, count: counted } = WAITS[what];
+    const { key, accounts, name, part, count, bytes, done } = waitSays(what, wait.step);
+    const { start, hint, count: ofAll, soFar } = WAITS[what];
+    const numbers: string[] = [];
+    const counted = count?.of === null ? soFar : ofAll;
+    if (count && counted) numbers.push(t(counted, { n: count.n.toLocaleString(locale), of: count.of?.toLocaleString(locale) ?? "" }));
+    if (bytes) numbers.push(`${formatBytes(bytes.n)} / ${formatBytes(bytes.of)}`);
+    const says = t(key, { accounts: list(accounts), name, part: part ? t(part) : "" });
     return {
-        says: t(key, { accounts: list(accounts), part: part ? t(part) : "" }),
-        count: count && counted && t(counted, count),
+        says,
+        /** 唸出來的：不一個一個唸檔名。/ What is read out: not one file name after another. */
+        spoken: name ? t(start) : says,
+        numbers,
+        done,
         note: wait.cut ? t("waits.cut") : null,
         hint: t(hint),
     };
@@ -46,9 +55,9 @@ export function ServerWaitLine({ what, wait, brief = false, silent = false, alou
     /** 由這一行自己唸。/ This line itself is what a screen reader says. */
     aloud?: boolean;
 }) {
-    const { says, count, note, hint } = useSays({ what, wait });
+    const { says, numbers, done, note, hint } = useSays({ what, wait });
     return (
-        <WaitLine since={wait.since} atOnce silent={!aloud} className={className} count={count} note={silent ? undefined : note} hint={brief ? undefined : hint}>
+        <WaitLine since={wait.since} atOnce silent={!aloud} className={className} numbers={numbers} done={done} note={silent ? undefined : note} hint={brief ? undefined : hint}>
             {says}
         </WaitLine>
     );
@@ -66,14 +75,24 @@ export function ServerWait({ wait, ...line }: Omit<LineProps, "wait"> & { wait: 
     return last && <Folding key={last.run} wait={last} over={!wait} {...line} />;
 }
 
+/** 對話框頁尾裡、按鈕上面（`Modal` 的 `footer`）：一直看得到，內容高的時候會捲走。/ In a dialog's footer (`Modal`), above its buttons, where it can always be seen: what is in the body may be scrolled away. */
+export function FooterWait(line: Pick<LineProps, "what"> & { wait: Wait | null }) {
+    return (
+        <div className="-mb-2 basis-full">
+            <ServerWait {...line} className="pb-3" />
+        </div>
+    );
+}
+
 function Folding({ over, ...line }: LineProps & { over: boolean }) {
     const open = waitStage(line.wait.since, useNow(500)) !== "none" && !over;
-    const { says, note } = useSays(line);
+    const { spoken, note } = useSays(line);
     return (
         <div className="relative my-0">
             {/* 要唸的在外面，一直都在：收著的那塊唸不到，展開時已經在裡面的字也不會補唸。/ What is said aloud is out here, where it always is: nothing in a folded block is read out, nor what is already in it when it unfolds. */}
-            {!line.silent && [says, note].map((said, i) => <span key={i} role="status" className="sr-only">{open && said}</span>)}
-            <FoldAway open={open} clip>
+            {!line.silent && [spoken, note].map((said, i) => <Aloud key={i}>{open && said}</Aloud>)}
+            {/* 等到一半才換到這裡的也是展開，不是突然出現。/ One that moves here half way through unfolds too, instead of popping up. */}
+            <FoldAway open={open} clip className="starting:grid-rows-[0fr] starting:opacity-0">
                 <ServerWaitLine {...line} aloud={false} />
             </FoldAway>
         </div>

@@ -41,7 +41,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { snugFits } from "@/lib/snugBody";
+import { snugPadding } from "@/lib/snugBody";
 import { DialogOverlay, DialogPortal } from "./dialog";
 import { SectionFlat } from "./section";
 
@@ -144,29 +144,33 @@ export function MoreBelow({ className }: { className?: string }) {
 }
 
 /**
- * 內容區只超出底部留白那麼一點時把留白收掉（見 `lib/snugBody.ts`）：盯著內容區與它的子元素大小，換分頁、資料載入後都會重算。
- * Drop the body's bottom padding when it only overflows by that much (see `lib/snugBody.ts`): watches the body and its
- * children, so switching tabs or data arriving re-checks it. `el` = the body element (null until it is mounted).
+ * 內容區只超出底部留白那麼一點時，留白讓出放不下的那一些（見 `lib/snugBody.ts`）：盯著內容區、它的子元素和整個對話框的大小，換分頁、
+ * 資料載入、頁尾長高或縮回去都會重算。回傳底部留白該剩多少，`null` = 照平常的。
+ * The body's bottom padding gives way by what doesn't fit when the body only overflows by that much (see `lib/snugBody.ts`):
+ * watches the body, its children and the whole dialog, so switching tabs, data arriving and a footer that grows or
+ * shrinks re-check it. Answers what is left of the padding, `null` = as usual. `el` = the body element (null until it is mounted).
  */
-function useSnugBody(el: HTMLDivElement | null): boolean {
-    const [snug, setSnug] = useState(false);
-    const snugRef = useRef(false);
+function useSnugBody(el: HTMLDivElement | null): number | null {
+    const [left, setLeft] = useState<number | null>(null);
     useEffect(() => {
         if (!el || typeof ResizeObserver === "undefined") return;
         const check = () => {
-            // 平常的底部留白 = py-5 = 1.25rem（跟著顯示大小）。/ The usual bottom padding: py-5 = 1.25rem (follows the display size).
-            const pad = 1.25 * parseFloat(getComputedStyle(document.documentElement).fontSize || "16");
-            const next = snugFits(el.scrollHeight - el.clientHeight, snugRef.current, pad);
-            if (next !== snugRef.current) {
-                snugRef.current = next;
-                setSnug(next);
-            }
+            // 用平常的留白量，量完馬上放回去，不會畫出來。每個對話框的留白不一定一樣（`bodyClassName`）。
+            // Measured with the usual padding, and put back before anything is painted. It isn't the same in every dialog (`bodyClassName`).
+            const now = el.style.getPropertyValue("padding-bottom");
+            el.style.removeProperty("padding-bottom");
+            const next = snugPadding(el.scrollHeight - el.clientHeight, parseFloat(getComputedStyle(el).paddingBottom) || 0);
+            el.style.setProperty("padding-bottom", now);
+            setLeft(next);
         };
         const ro = new ResizeObserver(check);
         const observeAll = () => {
             ro.disconnect();
             ro.observe(el);
             for (const child of Array.from(el.children)) ro.observe(child);
+            // 留白讓出來之後內容區剛好放得下，頁尾縮回去時變的是整個對話框。/ With the padding gone the body just fits, and what changes when the footer shrinks is the dialog.
+            const dialog = el.closest('[role="dialog"]');
+            if (dialog) ro.observe(dialog);
         };
         observeAll();
         const mo = new MutationObserver(() => {
@@ -180,7 +184,7 @@ function useSnugBody(el: HTMLDivElement | null): boolean {
             mo.disconnect();
         };
     }, [el]);
-    return snug;
+    return left;
 }
 
 /**
@@ -426,12 +430,12 @@ function ModalLayout({
 
     // 內容區由 Radix 晚一點才掛上，用 callback ref 拿到元素再開始盯。/ Radix mounts the body later; a callback ref hands over the element.
     const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
-    const snug = useSnugBody(bodyEl);
+    const padding = useSnugBody(bodyEl);
     const body = hasBody && (
         <div
             ref={setBodyEl}
             className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 sm:px-6 py-5", isLoading && "min-h-40", bodyClassName)}
-            style={snug ? { paddingBottom: 0 } : undefined}
+            style={padding === null ? undefined : { paddingBottom: padding }}
         >
             {isLoading && (
                 <div className="absolute inset-0 z-10 flex items-center justify-center bg-card/70">

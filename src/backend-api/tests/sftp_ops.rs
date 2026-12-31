@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 
 use common::lab::{sftp_server_bin, Lab, MachineOpts};
 use common::log::{api_token, said_of};
+use common::wait::LIMIT;
+use telepy_server::sftp::ops;
 
 fn mode_of(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
@@ -195,6 +197,44 @@ async fn file_operations_over_the_shared_sftp_channel() {
     let r = lab.app.post(&url("delete"), Some(&bob.token), json!({"paths": ["~/a.txt"]})).await;
     assert_eq!(r.status, 400, "{}", r.text);
     assert!(home.join("a.txt").exists());
+}
+
+/// 經過 Telepy 複製，數的時候說 0、讀起來卻沒有盡頭的檔案（一直在長的記錄檔也是這樣）：到上限就停，寫到一半的那個不留著，同一次複製裡先做好的還在。
+/// Copied through Telepy, a file that says 0 when it is counted and never ends when it is read (as with a log that keeps growing): it stops at the limit, what was half written
+/// isn't left behind, and what the same copy had done before it is still there.
+#[tokio::test]
+async fn a_copy_that_would_never_end_stops_at_the_limit() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
+    let home = pc.account_home("ubuntu");
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let each = vec![b'x'; 600_000];
+    std::fs::create_dir(home.join("logs")).unwrap();
+    for log in ["logs/a", "logs/b"] {
+        std::fs::write(home.join(log), &each).unwrap();
+    }
+    let state = &lab.app.state;
+    let tunnel = telepy_server::db::tunnels::by_id(&state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let sftp = state.pool.sftp(state, telepy_server::ports::Device::of(&tunnel), "ubuntu").await.unwrap();
+    assert_eq!(ops::count_tree(&sftp, "/dev/zero", |_| ()).await.unwrap().bytes, 0, "nothing to see before it is read");
+    let limit = 1_000_000;
+    let copy = async |from: &str, to: &str| {
+        let far = |bytes: u64, _| assert!(bytes <= limit, "it goes on: {bytes}");
+        let stopped = tokio::time::timeout(LIMIT, ops::stream_copy(&sftp, from, home.join(to).to_str().unwrap(), limit, far)).await.expect("it ends");
+        assert!(matches!(stopped, Err(ops::CopyStopped::TooLarge)), "{stopped:?}");
+    };
+    copy("/dev/zero", "endless").await;
+    assert!(!home.join("endless").exists(), "half of it was left behind");
+    // 一個一個都不大，加起來超過：做好的留著，做到一半的那個不留。/ None of them is too large, all of them are: the one that is done stays, the one half done doesn't.
+    copy(home.join("logs").to_str().unwrap(), "copied").await;
+    let copied: Vec<_> = ["a", "b"].iter().filter_map(|log| std::fs::read(home.join("copied").join(log)).ok()).collect();
+    assert!(copied == [each], "{:?}", copied.iter().map(Vec::len).collect::<Vec<_>>());
 }
 
 #[tokio::test]

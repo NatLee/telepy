@@ -36,11 +36,13 @@ import {
     EMPTY_SELECTION, fileKeyAction, formatBytes, imageMime, isSelected, joinPath, KEY_HINTS, languageFor, lostText, modeFromString, moveCursor, parentPath, parseMode,
     previewKind, pruneSelection, selectAll, selectOnly, selectRange, toggleSelection, uploadListRows, uploadSummary, EXIT_FILL_HINT, type Selection,
 } from "@/lib/fileManager";
-import { ChmodDialog, DeleteDialog, DestinationDialog, DetailsDialog, NameDialog, type NameKind } from "@/components/files/FileDialogs";
+import { ChmodDialog, DeleteDialog, DestinationDialog, DetailsDialog, NameDialog, type Moving, type NameKind } from "@/components/files/FileDialogs";
 import { FileViewerDialog, type ViewerTarget } from "@/components/files/FileViewerDialog";
 import { FileFlowDialog, type LanFlowContext } from "@/components/files/FileFlowDialog";
+import { ServerWait } from "@/components/flow/ServerWait";
 import { WaitLine } from "@/components/flow/WaitLine";
 import { readDropped } from "@/lib/droppedFiles";
+import { latest, type FileWork } from "@/lib/waits";
 import { continueAsks, hideKnownParts, hoursLeft, mayReplace, sameLocalFile, uploadClashes, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
 
 /** 佔滿瀏覽器視窗（只有終端機頁的側欄給）。/ Filling the browser window (only the terminal page's side panel offers it). */
@@ -69,6 +71,9 @@ interface FileManagerPanelProps {
     lan?: LanFlowContext & { onReopen: () => void };
     fill?: FilesFill;
 }
+
+/** 會改到東西、做得久的工作（刪除前的計數只在它的對話框裡說）。/ The long work that changes something (the count before a delete is told in its dialog alone). */
+const CHANGES: FileWork[] = ["fileDelete", "fileCopy", "fileMove", "fileChmod"];
 
 /** 列拖曳時帶的資料型別。/ The drag payload type for rows. */
 const DND_TYPE = "application/x-telepy-files";
@@ -130,7 +135,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
     const [selBox, setSelBox] = useState<{ path: string; sel: Selection; cursor: string | null }>({ path: "", sel: EMPTY_SELECTION, cursor: null });
     const [nameDlg, setNameDlg] = useState<{ kind: NameKind; initial: string } | null>(null);
     const [deleteNames, setDeleteNames] = useState<string[] | null>(null);
-    const [dest, setDest] = useState<{ mode: "move" | "copy"; names: string[] } | null>(null);
+    const [dest, setDest] = useState<Moving | null>(null);
     const [chmodNames, setChmodNames] = useState<string[] | null>(null);
     const [detailsName, setDetailsName] = useState<string | null>(null);
     const [viewer, setViewer] = useState<ViewerTarget | null>(null);
@@ -659,6 +664,13 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                     {tn("files.reading.what", { path: <span className="break-all font-mono">{reading.path}</span> })}
                 </WaitLine>
             )}
+            {/* 沒有對話框在說的工作（關掉了還在做的、用拖曳搬的）：做到哪在這裡說。/ Work that no dialog tells about (it was closed and the work goes on, or
+                something was dragged): how far it is, said here. */}
+            <div className="shrink-0">
+                {CHANGES.map((what) => (
+                    <ServerWait key={what} what={what} wait={deleteNames || dest || chmodNames ? null : latest(ops.working, what)} brief className="border-b border-border/50 bg-surface px-3 py-2" />
+                ))}
+            </div>
 
             <div className="flex-1 overflow-y-auto min-h-0 bg-background">
                 {reading && items.length === 0 ? (
@@ -856,20 +868,21 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                     return ops.rename(nameDlg.initial, name);
                 }}
             />
-            <DeleteDialog names={deleteNames} onClose={() => setDeleteNames(null)} count={ops.countDelete} onConfirm={ops.remove} />
+            <DeleteDialog names={deleteNames} onClose={() => setDeleteNames(null)} count={ops.countDelete} onConfirm={ops.remove} working={ops.working} />
             <DestinationDialog
-                mode={dest?.mode ?? null}
-                names={dest?.names ?? []}
+                moving={dest}
                 initial={listedPath}
                 onClose={() => setDest(null)}
-                onSubmit={(to) => (dest?.mode === "copy" ? ops.copy(dest.names, to) : ops.move(dest?.names ?? [], to))}
+                onSubmit={({ mode, names }, to) => (mode === "copy" ? ops.copy(names, to) : ops.move(names, to))}
+                working={ops.working}
             />
             <ChmodDialog
                 names={chmodNames}
                 initialMode={chmodInitial}
-                hasFolder={!!chmodNames && folderInSelection(chmodNames)}
+                hasFolder={folderInSelection}
                 onClose={() => setChmodNames(null)}
                 onSubmit={(mode, recursive) => ops.chmod(chmodNames ?? [], mode, recursive)}
+                working={ops.working}
             />
             <DetailsDialog name={detailsName} account={shownAccount} load={ops.stat} onClose={() => setDetailsName(null)} />
             <FileViewerDialog target={viewer} ops={ops} onClose={() => setViewer(null)} onSaved={refresh} />

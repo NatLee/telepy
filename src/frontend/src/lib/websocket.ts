@@ -136,18 +136,21 @@ function reconnectNotifications() {
 }
 
 /**
- * 在 React 之外收通知（例如等一個被代理切斷的請求做完，見 `lib/longRequest.ts`）；回傳取消訂閱。
- * 共用同一條通知 socket，頁面上沒有別人訂閱時也會連上。
+ * 在 React 之外收通知（例如等一個被代理切斷的請求做完，見 `lib/longRequest.ts`）；回傳取消訂閱。`missed`：現在沒連著（一開始就是也算），
+ * 送來的都收不到。共用同一條通知 socket，頁面上沒有別人訂閱時也會連上。
  * Receive notifications outside React (e.g. waiting for a request a proxy cut, see `lib/longRequest.ts`); returns the
- * unsubscribe. Shares the one notification socket and connects it when nobody else on the page has.
+ * unsubscribe. `missed`: it isn't connected, from the start or since now, and what is sent meanwhile never comes. Shares the
+ * one notification socket and connects it when nobody else on the page has.
  */
-export function onNotification(handler: (msg: NotificationPayload) => void): () => void {
+export function onNotification(handler: (msg: NotificationPayload) => void, missed: () => void): () => void {
     return notificationHub.subscribe({
         onMessage: (raw) => {
             const msg = (raw as { message?: NotificationPayload } | null)?.message;
             if (msg?.action) handler(msg);
         },
-        onStatus: () => {},
+        onStatus: (connected) => {
+            if (!connected) missed();
+        },
         onPhase: () => {},
     });
 }

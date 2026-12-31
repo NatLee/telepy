@@ -6,7 +6,7 @@
  * The file manager's small dialogs: name (new folder / file, rename), delete confirmation (counts first), move / copy
  * to…, permissions (rwx ⇄ octal) and details (stat).
  */
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Copy, FilePlus2, FolderInput, FolderPlus, Info, KeyRound, Loader2, Pencil, Trash2 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
@@ -15,9 +15,36 @@ import { Field } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { Callout } from "@/components/ui/callout";
 import { Chip, Property, PropertyList } from "@/components/ui/section";
+import { FooterWait, ServerWaitLine } from "@/components/flow/ServerWait";
 import { useI18n } from "@/lib/i18n";
 import { bitsToMode, formatBytes, modeBits, modeOctal, parseMode, PERM_WHO, validName, type PermBits, type PermWho } from "@/lib/fileManager";
+import { latest, type FileJob, type Waits } from "@/lib/waits";
 import type { FileStat, OpResult, Tally } from "@/hooks/useFileOps";
+
+/**
+ * 做得久的那幾個對話框按下去之後：做的時候 `busy`，做成了就關。`opened` = 這一次為了什麼打開（沒開就是 `null`）：做到一半關掉、又為了別的打開，
+ * 前一件做完了也不會動到新開的這個。`about` 關上以後還是上一次的：淡出的那一下照樣是原來的樣子（標題、說明、「正在複製…」都從它來）。
+ * What a press starts in the dialogs whose work can take long: `busy` while it runs, closed once it worked. `opened` = what it was opened for this time (`null`: it is
+ * closed): when it was closed half way and opened again for something else, the end of the earlier work leaves the new one alone. `about` stays what it was opened for
+ * last once it is closed: while a dialog fades out it looks as it did (its title, its explanation and "Copying…" all come from this).
+ */
+function useRun<T extends object>(opened: T | null, onClose: () => void) {
+    const [about, setAbout] = useState(opened);
+    if (opened && opened !== about) setAbout(opened);
+    const [running, setRunning] = useState<T | null>(null);
+    const now = useRef(opened);
+    useEffect(() => {
+        now.current = opened;
+    }, [opened]);
+    const run = async (work: () => Promise<boolean>) => {
+        setRunning(opened);
+        const ok = await work();
+        if (now.current !== opened) return;
+        if (ok) onClose();
+        else setRunning(null);
+    };
+    return { about, busy: running !== null && running === about, run };
+}
 
 // ---------------------------------------------------------------- name
 
@@ -100,17 +127,17 @@ export function NameDialog({ kind, initial, taken, onClose, onSubmit }: { kind: 
 
 // ---------------------------------------------------------------- delete
 
-export function DeleteDialog({ names, onClose, count, onConfirm }: { names: string[] | null; onClose: () => void; count: (names: string[]) => Promise<OpResult<Tally>>; onConfirm: (names: string[]) => Promise<boolean> }) {
+export function DeleteDialog({ names, onClose, count, onConfirm, working }: { names: string[] | null; onClose: () => void; count: (names: string[]) => Promise<OpResult<Tally>>; onConfirm: (names: string[], counted: Tally) => Promise<boolean>; working: Waits<FileJob> }) {
     const { t } = useI18n();
     const [tally, setTally] = useState<Tally | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [seen, setSeen] = useState(names);
-    if (seen !== names) {
-        setSeen(names);
+    const { about, busy, run } = useRun(names, onClose);
+    const counting = latest(working, "fileCount");
+    const [seen, setSeen] = useState(about);
+    if (seen !== about) {
+        setSeen(about);
         setTally(null);
         setError(null);
-        setBusy(false);
     }
     useEffect(() => {
         if (!names?.length) return;
@@ -125,30 +152,21 @@ export function DeleteDialog({ names, onClose, count, onConfirm }: { names: stri
         };
     }, [names, count]);
     const open = !!names?.length;
-    const shown = names?.slice(0, 5) ?? [];
-    const more = (names?.length ?? 0) - shown.length;
+    const shown = about?.slice(0, 5) ?? [];
+    const more = (about?.length ?? 0) - shown.length;
     return (
         <Modal
             isOpen={open}
             onClose={onClose}
-            title={names?.length === 1 ? t("files.delete.titleOne", { name: names[0] }) : t("files.delete.title", { count: names?.length ?? 0 })}
+            title={about?.length === 1 ? t("files.delete.titleOne", { name: about[0] }) : t("files.delete.title", { count: about?.length ?? 0 })}
             icon={<Trash2 />}
             tone="danger"
             size="md"
             footer={
                 <>
-                    <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-                    <Button
-                        variant="destructive"
-                        disabled={!tally || busy}
-                        onClick={async () => {
-                            if (!names) return;
-                            setBusy(true);
-                            const ok = await onConfirm(names);
-                            setBusy(false);
-                            if (ok) onClose();
-                        }}
-                    >
+                    <FooterWait what="fileDelete" wait={busy ? latest(working, "fileDelete") : null} />
+                    <Button variant="outline" onClick={onClose}>{t(busy ? "common.close" : "common.cancel")}</Button>
+                    <Button variant="destructive" disabled={!tally || busy} onClick={() => names && tally && void run(() => onConfirm(names, tally))}>
                         {busy && <Loader2 size={15} className="animate-spin" />} {t("common.delete")}
                     </Button>
                 </>
@@ -164,7 +182,7 @@ export function DeleteDialog({ names, onClose, count, onConfirm }: { names: stri
                 {error ? (
                     <Callout tone="danger">{error}</Callout>
                 ) : !tally ? (
-                    <p className="flex items-center gap-2 text-muted-foreground"><Loader2 size={14} className="animate-spin" /> {t("files.delete.counting")}</p>
+                    <div className="min-h-5">{counting && <ServerWaitLine what="fileCount" wait={counting} />}</div>
                 ) : (
                     <Callout tone="danger" title={tally.truncated ? t("files.delete.summaryMore", { count: tally.entries.toLocaleString() }) : t("files.delete.summary", { count: tally.entries.toLocaleString() })}>
                         {t("files.delete.breakdown", { files: tally.files, dirs: tally.dirs, size: formatBytes(tally.bytes) })}
@@ -179,37 +197,40 @@ export function DeleteDialog({ names, onClose, count, onConfirm }: { names: stri
 
 // ---------------------------------------------------------------- move / copy to
 
-export function DestinationDialog({ mode, names, initial, onClose, onSubmit }: { mode: "move" | "copy" | null; names: string[]; initial: string; onClose: () => void; onSubmit: (dest: string) => Promise<boolean> }) {
+/** 要搬 / 複製什麼。/ What is to be moved or copied. */
+export interface Moving {
+    mode: "move" | "copy";
+    names: string[];
+}
+
+export function DestinationDialog({ moving, initial, onClose, onSubmit, working }: { moving: Moving | null; initial: string; onClose: () => void; onSubmit: (what: Moving, dest: string) => Promise<boolean>; working: Waits<FileJob> }) {
     const { t } = useI18n();
     const [dest, setDest] = useState(initial);
-    const [busy, setBusy] = useState(false);
-    const key = `${mode}:${initial}`;
-    const [seen, setSeen] = useState(key);
-    if (seen !== key) {
-        setSeen(key);
+    const { about, busy, run } = useRun(moving, onClose);
+    const [seen, setSeen] = useState({ about, initial });
+    if (seen.about !== about || seen.initial !== initial) {
+        setSeen({ about, initial });
         setDest(initial);
-        setBusy(false);
     }
-    const submit = async (e?: React.FormEvent) => {
+    const submit = (e?: React.FormEvent) => {
         e?.preventDefault();
-        if (!dest.trim() || busy) return;
-        setBusy(true);
-        const ok = await onSubmit(dest.trim());
-        setBusy(false);
-        if (ok) onClose();
+        if (moving && dest.trim() && !busy) void run(() => onSubmit(moving, dest.trim()));
     };
-    const copy = mode === "copy";
+    const copy = about?.mode === "copy";
+    const names = about?.names ?? [];
+    const what = copy ? "fileCopy" : "fileMove";
     return (
         <Modal
-            isOpen={mode !== null}
+            isOpen={moving !== null}
             onClose={onClose}
             title={t(copy ? "files.copy.title" : "files.move.title", { count: names.length })}
             icon={copy ? <Copy /> : <FolderInput />}
             size="lg"
             footer={
                 <>
-                    <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-                    <Button onClick={() => void submit()} disabled={!dest.trim() || busy}>
+                    <FooterWait what={what} wait={busy ? latest(working, what) : null} />
+                    <Button variant="outline" onClick={onClose}>{t(busy ? "common.close" : "common.cancel")}</Button>
+                    <Button onClick={() => submit()} disabled={!dest.trim() || busy}>
                         {busy && <Loader2 size={15} className="animate-spin" />} {t(copy ? "files.copy.action" : "files.move.action")}
                     </Button>
                 </>
@@ -235,17 +256,16 @@ const BIT_LABEL: { bit: keyof PermBits; key: "files.perm.read" | "files.perm.wri
     { bit: "exec", key: "files.perm.exec" },
 ];
 
-export function ChmodDialog({ names, initialMode, hasFolder, onClose, onSubmit }: { names: string[] | null; initialMode: number | null; hasFolder: boolean; onClose: () => void; onSubmit: (mode: string, recursive: boolean) => Promise<boolean> }) {
+export function ChmodDialog({ names, initialMode, hasFolder, onClose, onSubmit, working }: { names: string[] | null; initialMode: number | null; hasFolder: (names: string[]) => boolean; onClose: () => void; onSubmit: (mode: string, recursive: boolean) => Promise<boolean>; working: Waits<FileJob> }) {
     const { t } = useI18n();
     const [octal, setOctal] = useState(modeOctal(initialMode ?? 0o644));
     const [recursive, setRecursive] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const [seen, setSeen] = useState(names);
-    if (seen !== names) {
-        setSeen(names);
+    const { about, busy, run } = useRun(names, onClose);
+    const [seen, setSeen] = useState(about);
+    if (seen !== about) {
+        setSeen(about);
         setOctal(modeOctal(initialMode ?? 0o644));
         setRecursive(false);
-        setBusy(false);
     }
     const mode = parseMode(octal);
     const bits = useMemo(() => modeBits(mode ?? 0), [mode]);
@@ -258,21 +278,14 @@ export function ChmodDialog({ names, initialMode, hasFolder, onClose, onSubmit }
             isOpen={!!names?.length}
             onClose={onClose}
             title={t("files.perm.title")}
-            description={names && names.length === 1 ? names[0] : t("files.selected", { count: names?.length ?? 0 })}
+            description={about?.length === 1 ? about[0] : t("files.selected", { count: about?.length ?? 0 })}
             icon={<KeyRound />}
             size="md"
             footer={
                 <>
-                    <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-                    <Button
-                        disabled={mode === null || busy}
-                        onClick={async () => {
-                            setBusy(true);
-                            const ok = await onSubmit(octal, recursive);
-                            setBusy(false);
-                            if (ok) onClose();
-                        }}
-                    >
+                    <FooterWait what="fileChmod" wait={busy ? latest(working, "fileChmod") : null} />
+                    <Button variant="outline" onClick={onClose}>{t(busy ? "common.close" : "common.cancel")}</Button>
+                    <Button disabled={mode === null || busy} onClick={() => names && void run(() => onSubmit(octal, recursive))}>
                         {busy && <Loader2 size={15} className="animate-spin" />} {t("common.save")}
                     </Button>
                 </>
@@ -308,7 +321,7 @@ export function ChmodDialog({ names, initialMode, hasFolder, onClose, onSubmit }
                 <Field label={t("files.perm.octal")} error={mode === null ? t("files.err.invalid_mode") : undefined}>
                     <Input value={octal} onChange={(e) => setOctal(e.target.value)} className="w-32 font-mono" inputMode="numeric" maxLength={5} />
                 </Field>
-                {hasFolder && (
+                {about && hasFolder(about) && (
                     <Switch checked={recursive} onCheckedChange={setRecursive} size="sm">
                         <span className="text-sm">{t("files.perm.recursive")}</span>
                     </Switch>

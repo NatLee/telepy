@@ -14,15 +14,17 @@ use axum::Json;
 use futures::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::future::Future;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
 use axum::body::Body as RawBody;
 use russh_sftp::client::error::Error as SftpError;
 
-use super::{detached, AppJson};
-use crate::access_change::Doer;
+use super::detached::{self, Told};
+use super::AppJson;
+use crate::access_change::{Actor, Doer};
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
@@ -32,10 +34,11 @@ use crate::sftp::links::{self, Link};
 use crate::db::upload_parts::{self, NewPart, PartRow};
 use crate::sftp::ops::{self, PartStep};
 use crate::uploads::{self, Resume};
+use crate::lan::files::AtWork;
 use crate::sftp;
 use crate::sftp::target::{Bulk, Shared, Target};
 use crate::state::AppState;
-use crate::util::path_or_quoted;
+use crate::util::{path_or_quoted, JsonAt};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -94,6 +97,11 @@ async fn access(state: &AppState, user: &crate::db::users::User, id: i64, userna
         return Err(ApiError::bad_request("Username not found"));
     }
     Ok((t, target))
+}
+
+/// 開始在區網主機上做一件事（[`AtWork`]）；已經關掉了就是 404。裝置上的不用。/ Begins something on a LAN host ([`AtWork`]), or 404 when it has been closed; nothing to do for the device itself.
+fn begins(target: &Target) -> ApiResult<Option<AtWork>> {
+    target.lan().map(|f| f.at_work().ok_or_else(lan_gone)).transpose()
 }
 
 fn lan_gone() -> ApiError {
@@ -394,13 +402,14 @@ async fn upload(
     mut multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
     let (t, target) = access(&state, &user, id, &username, &headers).await?;
+    let at_work = begins(&target)?;
     let Some(destination) = q.get("destination_path").cloned().filter(|p| !p.is_empty()) else {
         return Err(ApiError::bad_request("File and destination path required"));
     };
     let sftp = connect(&state, &target).await?;
     let home = sftp::home(&sftp).await;
     let dest = sftp::resolve_path(&destination, &home);
-    let op = Op { t, user_id: user.id, username: username.clone(), sftp, home, target };
+    let op = Op { t, user_id: user.id, username: username.clone(), sftp, home, target, _at_work: at_work };
     // multipart 的 Field 借用 Multipart，所以在迴圈內直接串流寫入。/ Stream the field inside the loop.
     // 先寫到旁邊的暫存檔、完成才改名：上傳失敗不會弄壞原本的檔案。/ Write next to it, rename when complete.
     while let Ok(Some(mut field)) = multipart.next_field().await {
@@ -841,14 +850,17 @@ struct Op {
     sftp: Shared,
     home: String,
     target: Target,
+    /// 在區網主機上做的：這件事做完之前，那條連線不會斷。/ On a LAN host: its connection isn't closed before this is done.
+    _at_work: Option<AtWork>,
 }
 
 impl Op {
     async fn open(state: &AppState, user: &crate::db::users::User, id: i64, username: &str, headers: &HeaderMap) -> ApiResult<Self> {
         let (t, target) = access(state, user, id, username, headers).await?;
+        let at_work = begins(&target)?;
         let sftp = target.sftp(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| coded(StatusCode::BAD_GATEWAY, "device", format!("{e:#}"))))?;
         let home = sftp::home(&sftp).await;
-        Ok(Self { t, user_id: user.id, username: username.to_string(), sftp, home, target })
+        Ok(Self { t, user_id: user.id, username: username.to_string(), sftp, home, target, _at_work: at_work })
     }
 
     /// 前端送來的路徑 → SFTP 路徑；空的回 400。/ Resolve a client path; empty = 400.
@@ -883,6 +895,18 @@ impl Op {
 
 /// 一次最多處理幾個路徑。/ Paths per batch request.
 const MAX_BATCH: usize = 500;
+
+/// 做得久的：自己做到完、邊做邊說（[`detached::run_telling`]）。每次打開都要再確認是你的通道，通知裡沒有檔名和路徑（錯誤訊息裡也有）：通知也送到這個人沒有確認過的瀏覽器。
+/// What can take long: it runs to its end and says how far it is ([`detached::run_telling`]). On a tunnel that asks you to confirm it's you, no notice has a name or a path in it
+/// (the messages of errors do): notices also reach this person's browsers that did not confirm.
+async fn work<F>(state: &AppState, headers: &HeaderMap, op: Op, what: &'static str, work: impl FnOnce(Op, Told) -> F) -> ApiResult<Json<Value>>
+where
+    F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
+{
+    let (user, tunnel) = (op.user_id, op.t.id);
+    let unsaid: &[&str] = if op.t.require_step_up { &["name", "path", "error", "destination"] } else { &[] };
+    detached::run_telling_without(state, user, headers, what, Some(tunnel), unsaid, |told| work(op, told)).await
+}
 
 fn failure(path: &str, e: &ApiError) -> Value {
     json!({ "path": path, "code": e.body.get("code").cloned().unwrap_or(Value::Null), "error": e.body.get("error").cloned().unwrap_or(Value::Null) })
@@ -967,19 +991,24 @@ async fn rename(State(state): State<AppState>, AuthUser(user): AuthUser, headers
     if body.get("paths").is_some() {
         let paths = op.paths(&body)?;
         let dest = op.path(str_field(&body, "destination"))?;
-        let (mut moved, mut failed) = (0i32, Vec::new());
-        for from in &paths {
-            match move_one(&op, from, &ops::join(&dest, &sftp::basename(from))).await {
-                Ok(()) => moved = moved.saturating_add(1),
-                Err(e) => failed.push(failure(from, &e)),
-            }
-        }
-        return Ok(Json(json!({ "moved": moved, "failed": failed, "destination": dest })));
+        return work(&state, &headers, op, "files.move", |op, told| async move { Ok(Json(move_all(&op, &paths, &dest, &told).await)) }).await;
     }
     let from = op.path(str_field(&body, "from"))?;
     let to = op.path(str_field(&body, "to"))?;
     move_one(&op, &from, &to).await?;
     Ok(Json(json!({ "path": to })))
+}
+
+async fn move_all(op: &Op, paths: &[String], dest: &str, told: &Told) -> Value {
+    let (mut moved, mut failed) = (0i32, Vec::new());
+    for (n, from) in (1_usize..).zip(paths) {
+        told.count(&json!({ "step": "move", "n": n, "of": paths.len() }));
+        match move_one(op, from, &ops::join(dest, &sftp::basename(from))).await {
+            Ok(()) => moved = moved.saturating_add(1),
+            Err(e) => failed.push(failure(from, &e)),
+        }
+    }
+    json!({ "moved": moved, "failed": failed, "destination": dest })
 }
 
 #[utoipa::path(post, path = "/api/sftp/delete/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("count" = Option<String>, Query, description = "1 = dry run: count what would be deleted")), request_body = super::schemas::SftpPathsRequest, responses((status = 200, description = "Dry run: {files, dirs, links, bytes, entries, truncated}; otherwise {removed, failed}", body = super::schemas::SftpDeleteResult), (status = 400, description = "code = path_required | protected", body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError)))]
@@ -997,23 +1026,33 @@ async fn delete(
         return Err(coded(StatusCode::BAD_REQUEST, "protected", format!("{p} can't be deleted")));
     }
     if q.get("count").is_some_and(|c| c == "1" || c == "true") {
-        let mut total = ops::Tally::default();
-        for p in &paths {
-            let t = ops::count_tree(&op.sftp, p).await.map_err(|e| sftp_error(&e, p))?;
-            total.files = total.files.saturating_add(t.files);
-            total.dirs = total.dirs.saturating_add(t.dirs);
-            total.links = total.links.saturating_add(t.links);
-            total.bytes = total.bytes.saturating_add(t.bytes);
-            total.truncated |= t.truncated;
-        }
-        return Ok(Json(json!({
-            "files": total.files, "dirs": total.dirs, "links": total.links, "bytes": total.bytes,
-            "entries": total.entries(), "truncated": total.truncated,
-        })));
+        return work(&state, &headers, op, "files.count", |op, told| async move { count_all(&op, &paths, &told).await }).await;
     }
+    let st = state.clone();
+    work(&state, &headers, op, "files.delete", |op, told| async move { Ok(Json(delete_all(&st, &op, &paths, &by, &told).await)) }).await
+}
+
+async fn count_all(op: &Op, paths: &[String], told: &Told) -> ApiResult<Json<Value>> {
+    let mut total = ops::Tally::default();
+    for p in paths {
+        let far = |n| told.count(&json!({ "step": "count", "n": total.entries().saturating_add(n) }));
+        let t = ops::count_tree(&op.sftp, p, far).await.map_err(|e| sftp_error(&e, p))?;
+        total.files = total.files.saturating_add(t.files);
+        total.dirs = total.dirs.saturating_add(t.dirs);
+        total.links = total.links.saturating_add(t.links);
+        total.bytes = total.bytes.saturating_add(t.bytes);
+        total.truncated |= t.truncated;
+    }
+    Ok(Json(json!({
+        "files": total.files, "dirs": total.dirs, "links": total.links, "bytes": total.bytes,
+        "entries": total.entries(), "truncated": total.truncated,
+    })))
+}
+
+async fn delete_all(state: &AppState, op: &Op, paths: &[String], by: &Actor, told: &Told) -> Value {
     let (mut removed, mut failed, mut gone) = (0u64, Vec::new(), Vec::new());
-    for p in &paths {
-        match ops::remove_tree(&op.sftp, p).await {
+    for p in paths {
+        match ops::remove_tree(&op.sftp, p, |n| told.count(&json!({ "step": "delete", "n": removed.saturating_add(n) }))).await {
             Ok(n) => {
                 removed = removed.saturating_add(n);
                 gone.push(p.clone());
@@ -1026,10 +1065,10 @@ async fn delete(
     }
     if removed > 0 {
         // 只記路徑與數量，不記內容。/ Paths and counts only, never content.
-        let what = if gone.is_empty() { path_summary(&paths) } else { path_summary(&gone) };
-        op.event(&state, "files_delete", format!("{by} deleted {removed} entr{} as {}: {what}", if removed == 1 { "y" } else { "ies" }, op.target.label())).await;
+        let what = if gone.is_empty() { path_summary(paths) } else { path_summary(&gone) };
+        op.event(state, "files_delete", format!("{by} deleted {removed} entr{} as {}: {what}", if removed == 1 { "y" } else { "ies" }, op.target.label())).await;
     }
-    Ok(Json(json!({ "removed": removed, "failed": failed })))
+    json!({ "removed": removed, "failed": failed })
 }
 
 #[utoipa::path(post, path = "/api/sftp/chmod/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpChmodRequest, responses((status = 200, body = super::schemas::SftpBatchResult), (status = 400, description = "code = invalid_mode | path_required", body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError)))]
@@ -1038,14 +1077,21 @@ async fn chmod(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     let paths = op.paths(&body)?;
     let mode = str_field(&body, "mode").and_then(ops::parse_mode).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "invalid_mode", "mode must be octal, like 644 or 0755"))?;
     let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+    work(&state, &headers, op, "files.chmod", |op, told| async move { Ok(Json(chmod_all(&op, &paths, mode, recursive, &told).await)) }).await
+}
+
+async fn chmod_all(op: &Op, paths: &[String], mode: u32, recursive: bool, told: &Told) -> Value {
     let (mut changed, mut failed) = (0u64, Vec::new());
-    for p in &paths {
-        match ops::chmod_tree(&op.sftp, p, mode, recursive).await {
+    for p in paths {
+        match ops::chmod_tree(&op.sftp, p, mode, recursive, |n| told.count(&json!({ "step": "chmod", "n": changed.saturating_add(n) }))).await {
             Ok(n) => changed = changed.saturating_add(n),
-            Err(e) => failed.push(failure(p, &sftp_error(&e, "chmod"))),
+            Err((e, n)) => {
+                changed = changed.saturating_add(n);
+                failed.push(failure(p, &sftp_error(&e, "chmod")));
+            }
         }
     }
-    Ok(Json(json!({ "changed": changed, "mode": ops::mode_octal(mode), "failed": failed })))
+    json!({ "changed": changed, "mode": ops::mode_octal(mode), "failed": failed })
 }
 
 /// 在裝置上跑 `cp -R`。`Ok(None)` = 裝置跑不了（沒有 shell / `cp`，exec 被拒），改用串流。
@@ -1073,9 +1119,16 @@ async fn device_copy(state: &AppState, op: &Op, from: &str, to: &str) -> Option<
     }
 }
 
-const COPY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const COPY_TIMEOUT: Duration = Duration::from_secs(300);
+/// 複製之前要先數，數得比這還久才說：每個小檔案都說的話，畫面會在「正在計算」和「正在複製」之間一直換。
+/// What is copied is counted first, and that is said only when it takes longer than this: said for each of many small files, the page would keep going back and forth between the two.
+const COUNTED_LONG: Duration = Duration::from_secs(1);
 
-async fn copy_one(state: &AppState, op: &Op, from: &str, dest: &str, method: &mut &'static str) -> ApiResult<()> {
+/// 複製一個，`at` = 說它是哪一個、第幾個的那一步。經過 Telepy 複製的，數得久就說數到幾個，再說送了幾個位元組、共幾個；`entries` 是做好了幾個，沒有內容可送的
+/// （空檔案、資料夾）才不會一直沒聲音。裝置自己複製的（`cp`）說不出來。
+/// Copy one entry; `at` = the step that says which one it is. Through Telepy it says how many it has counted, when that takes long, then how many bytes it has sent of how many;
+/// `entries` are those done, or what has no content to send (empty files, folders) would go without a word. The device's own `cp` can't tell.
+async fn copy_one(state: &AppState, op: &Op, from: &str, dest: &str, method: &mut &'static str, told: &Told, at: &Value) -> ApiResult<()> {
     let to = ops::join(dest, &sftp::basename(from));
     if ops::is_within(&to, from, &op.home) {
         return Err(coded(StatusCode::BAD_REQUEST, "into_itself", "A folder can't be copied inside itself"));
@@ -1086,12 +1139,29 @@ async fn copy_one(state: &AppState, op: &Op, from: &str, dest: &str, method: &mu
             return done;
         }
     }
-    let size = ops::count_tree(&op.sftp, from).await.map_err(|e| sftp_error(&e, "copy"))?;
+    let too_large = || coded(StatusCode::BAD_REQUEST, "too_large", format!("Copying through Telepy is limited to {} MB", ops::STREAM_COPY_LIMIT / 1024 / 1024));
+    let since = Instant::now();
+    let counted = |n| {
+        if since.elapsed() >= COUNTED_LONG {
+            told.count(&json!({ "step": "count", "n": n }));
+        }
+    };
+    let size = ops::count_tree(&op.sftp, from, counted).await.map_err(|e| sftp_error(&e, "copy"))?;
     if size.truncated || size.bytes > ops::STREAM_COPY_LIMIT {
-        return Err(coded(StatusCode::BAD_REQUEST, "too_large", format!("Copying through Telepy is limited to {} MB", ops::STREAM_COPY_LIMIT / 1024 / 1024)));
+        return Err(too_large());
     }
     *method = "stream";
-    ops::stream_copy(&op.sftp, from, &to).await.map(|_| ()).map_err(|e| sftp_error(&e, "copy"))
+    let far = |bytes: u64, entries: u64| {
+        let mut step = at.clone();
+        for (field, n) in [("bytes", bytes), ("total", size.bytes), ("entries", entries)] {
+            step.put(field, json!(n));
+        }
+        told.count(&step);
+    };
+    ops::stream_copy(&op.sftp, from, &to, ops::STREAM_COPY_LIMIT, far).await.map(|_| ()).map_err(|e| match e {
+        ops::CopyStopped::Device(e) => sftp_error(&e, "copy"),
+        ops::CopyStopped::TooLarge => too_large(),
+    })
 }
 
 #[utoipa::path(post, path = "/api/sftp/copy/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpMoveRequest, responses((status = 200, description = "method = device (cp -R on the device) | stream (through Telepy, ≤ 256 MB)", body = super::schemas::SftpBatchResult), (status = 400, body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError)))]
@@ -1099,14 +1169,21 @@ async fn copy(State(state): State<AppState>, AuthUser(user): AuthUser, headers: 
     let op = Op::open(&state, &user, id, &username, &headers).await?;
     let paths = op.paths(&body)?;
     let dest = op.path(str_field(&body, "destination"))?;
+    let st = state.clone();
+    work(&state, &headers, op, "files.copy", |op, told| async move { Ok(Json(copy_all(&st, &op, &paths, &dest, &told).await)) }).await
+}
+
+async fn copy_all(state: &AppState, op: &Op, paths: &[String], dest: &str, told: &Told) -> Value {
     let (mut copied, mut failed, mut method) = (0i32, Vec::new(), "device");
-    for from in &paths {
-        match copy_one(&state, &op, from, &dest, &mut method).await {
+    for (n, from) in (1_usize..).zip(paths) {
+        let at = json!({ "step": "copy", "name": sftp::basename(from), "n": n, "of": paths.len() });
+        told.say(&at);
+        match copy_one(state, op, from, dest, &mut method, told, &at).await {
             Ok(()) => copied = copied.saturating_add(1),
             Err(e) => failed.push(failure(from, &e)),
         }
     }
-    Ok(Json(json!({ "copied": copied, "method": method, "failed": failed, "destination": dest })))
+    json!({ "copied": copied, "method": method, "failed": failed, "destination": dest })
 }
 
 #[utoipa::path(post, path = "/api/sftp/zip/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpPathsRequest, responses((status = 200, description = "application/zip with every path at the top level (folders whole), streamed while it is built", content_type = "application/zip"), (status = 400, body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError)))]

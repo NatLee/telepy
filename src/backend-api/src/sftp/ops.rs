@@ -291,23 +291,20 @@ async fn children(sftp: &SftpSession, dir: &str) -> Result<Vec<(String, Kind, u6
     Ok(out)
 }
 
-/// 數一棵樹（含根）。/ Count a tree, the root included.
-pub async fn count_tree(sftp: &SftpSession, path: &str) -> Result<Tally, SftpError> {
+/// 數一棵樹（含根）；每一個都告訴 `far` 數到幾個了。/ Count a tree, the root included; `far` hears at each one how many there are so far.
+pub async fn count_tree(sftp: &SftpSession, path: &str, far: impl Fn(u64) + Send + Sync) -> Result<Tally, SftpError> {
     let root = sftp.symlink_metadata(path).await?;
     let mut t = Tally::default();
+    let mut stack = Vec::new();
     match attrs_kind(&root) {
-        Kind::File => {
-            t.files = 1;
-            t.bytes = root.size.unwrap_or(0);
-            return Ok(t);
+        Kind::File => (t.files, t.bytes) = (1, root.size.unwrap_or(0)),
+        Kind::Link => t.links = 1,
+        Kind::Dir => {
+            t.dirs = 1;
+            stack.push(path.to_string());
         }
-        Kind::Link => {
-            t.links = 1;
-            return Ok(t);
-        }
-        Kind::Dir => t.dirs = 1,
     }
-    let mut stack = vec![path.to_string()];
+    far(t.entries());
     while let Some(dir) = stack.pop() {
         for (child, kind, size) in children(sftp, &dir).await? {
             match kind {
@@ -325,18 +322,20 @@ pub async fn count_tree(sftp: &SftpSession, path: &str) -> Result<Tally, SftpErr
                 t.truncated = true;
                 return Ok(t);
             }
+            far(t.entries());
         }
     }
     Ok(t)
 }
 
-/// 刪掉一個檔案、連結或整個資料夾（先刪裡面再刪自己）。回傳刪了幾個項目；中途失敗時連同已刪的數量一起回。
+/// 刪掉一個檔案、連結或整個資料夾（先刪裡面再刪自己）。回傳刪了幾個項目；中途失敗時連同已刪的數量一起回。每刪一個都告訴 `far` 刪到幾個了。
 /// Delete a file, a link or a whole folder (children first). Returns how many entries went; on an error, the count
-/// so far comes back with it.
-pub async fn remove_tree(sftp: &SftpSession, path: &str) -> Result<u64, (SftpError, u64)> {
+/// so far comes back with it. `far` hears at each one how many went so far.
+pub async fn remove_tree(sftp: &SftpSession, path: &str, far: impl Fn(u64) + Send + Sync) -> Result<u64, (SftpError, u64)> {
     let root = sftp.symlink_metadata(path).await.map_err(|e| (e, 0))?;
     if attrs_kind(&root) != Kind::Dir {
         sftp.remove_file(path).await.map_err(|e| (e, 0))?;
+        far(1);
         return Ok(1);
     }
     let mut removed = 0u64;
@@ -346,6 +345,7 @@ pub async fn remove_tree(sftp: &SftpSession, path: &str) -> Result<u64, (SftpErr
         if done {
             sftp.remove_dir(dir.as_str()).await.map_err(|e| (e, removed))?;
             removed = removed.saturating_add(1);
+            far(removed);
             continue;
         }
         stack.push((dir.clone(), true));
@@ -355,6 +355,7 @@ pub async fn remove_tree(sftp: &SftpSession, path: &str) -> Result<u64, (SftpErr
             } else {
                 sftp.remove_file(child.as_str()).await.map_err(|e| (e, removed))?;
                 removed = removed.saturating_add(1);
+                far(removed);
             }
         }
     }
@@ -365,43 +366,42 @@ pub fn mode_attrs(mode: u32) -> FileAttributes {
     FileAttributes { permissions: Some(mode & 0o7777), ..FileAttributes::empty() }
 }
 
-/// 改權限；`recursive` 時連同裡面的檔案與資料夾（連結跳過；先改裡面，免得先拿掉自己的讀取權限就列不到了）。
-/// 回傳改了幾個。/ chmod, optionally recursive (links skipped; children first so removing r/x from a folder
-/// doesn't stop the walk). Returns how many entries changed.
-pub async fn chmod_tree(sftp: &SftpSession, path: &str, mode: u32, recursive: bool) -> Result<u64, SftpError> {
-    let root = sftp.symlink_metadata(path).await?;
-    let kind = attrs_kind(&root);
-    if kind == Kind::Link {
-        // 連結本身沒有權限；改它指到的東西（和 chmod 一樣）。/ Like chmod(1): a link's target changes.
-        sftp.set_metadata(path, mode_attrs(mode)).await?;
-        return Ok(1);
-    }
+/// 改權限；`recursive` 時連同裡面的檔案與資料夾（連結跳過；先改裡面，免得先拿掉自己的讀取權限就列不到了）。回傳改了幾個；中途失敗時連同已改的數量一起回。
+/// 每改一個都告訴 `far` 改到幾個了。/ chmod, optionally recursive (links skipped; children first so removing r/x from a folder doesn't stop the walk). Returns how many entries
+/// changed; on an error, the count so far comes back with it. `far` hears at each one how many so far.
+pub async fn chmod_tree(sftp: &SftpSession, path: &str, mode: u32, recursive: bool, far: impl Fn(u64) + Send + Sync) -> Result<u64, (SftpError, u64)> {
+    let root = sftp.symlink_metadata(path).await.map_err(|e| (e, 0))?;
     let mut changed: u64 = 0;
-    if recursive && kind == Kind::Dir {
+    if recursive && attrs_kind(&root) == Kind::Dir {
         let mut dirs = vec![path.to_string()];
         let mut order = Vec::new();
         while let Some(dir) = dirs.pop() {
-            for (child, k, _) in children(sftp, &dir).await? {
+            for (child, k, _) in children(sftp, &dir).await.map_err(|e| (e, changed))? {
                 match k {
                     Kind::Dir => {
                         dirs.push(child.clone());
                         order.push(child);
                     }
                     Kind::File => {
-                        sftp.set_metadata(child.as_str(), mode_attrs(mode)).await?;
+                        sftp.set_metadata(child.as_str(), mode_attrs(mode)).await.map_err(|e| (e, changed))?;
                         changed = changed.saturating_add(1);
+                        far(changed);
                     }
                     Kind::Link => {}
                 }
             }
         }
         for dir in order.iter().rev() {
-            sftp.set_metadata(dir.as_str(), mode_attrs(mode)).await?;
+            sftp.set_metadata(dir.as_str(), mode_attrs(mode)).await.map_err(|e| (e, changed))?;
             changed = changed.saturating_add(1);
+            far(changed);
         }
     }
-    sftp.set_metadata(path, mode_attrs(mode)).await?;
-    Ok(changed.saturating_add(1))
+    // 連結本身沒有權限；改它指到的東西（和 chmod 一樣）。/ Like chmod(1): a link's target changes.
+    sftp.set_metadata(path, mode_attrs(mode)).await.map_err(|e| (e, changed))?;
+    changed = changed.saturating_add(1);
+    far(changed);
+    Ok(changed)
 }
 
 /// 新的空檔案；已經存在就失敗（不會清掉別人的檔案）。/ Create an empty file; fails when it exists.
@@ -440,12 +440,29 @@ pub async fn write_new(sftp: &SftpSession, path: &str, data: &[u8], mode: u32) -
     Ok(())
 }
 
+/// 串流複製停在半路的原因。/ Why a streamed copy stopped half way.
+#[derive(Debug)]
+pub enum CopyStopped {
+    Device(SftpError),
+    /// 超過上限了。/ It went past the limit.
+    TooLarge,
+}
+
+impl From<SftpError> for CopyStopped {
+    fn from(e: SftpError) -> Self {
+        Self::Device(e)
+    }
+}
+
 /// 經過後端串流複製（裝置沒有 `cp` 時）。目標已存在就失敗；資料夾整棵複製，權限照抄，連結照原目標重建。
-/// 總量先用 [`count_tree`] 檢查過（[`STREAM_COPY_LIMIT`]）。
+/// 總量先用 [`count_tree`] 檢查過（[`STREAM_COPY_LIMIT`]），途中超過 `limit` 個位元組也停：數過之後還在長的檔案（記錄檔）、大小說是 0 卻讀不完的（`/dev/zero`），
+/// 不然永遠抄不完；寫到一半的那個刪掉。每送出一塊、每做好一個都告訴 `far` 送了幾個位元組、做好了幾個。
 /// Copy through the backend (no `cp` on the device). Fails when the target exists; folders are copied whole with
-/// their modes, links are recreated with the same target. The caller checks the size first.
-pub async fn stream_copy(sftp: &SftpSession, from: &str, to: &str) -> Result<u64, SftpError> {
-    let mut copied = 0u64;
+/// their modes, links are recreated with the same target. The caller checks the size first, and it stops at `limit` bytes on the way too: a file that
+/// goes on growing after it was counted (a log), or one that says 0 and never ends (`/dev/zero`), would be copied for ever otherwise. The one that is half written then is removed.
+/// `far` hears at each block and at each entry how many bytes were sent and how many entries are done.
+pub async fn stream_copy(sftp: &SftpSession, from: &str, to: &str, limit: u64, far: impl Fn(u64, u64) + Send + Sync) -> Result<u64, CopyStopped> {
+    let (mut copied, mut bytes) = (0u64, 0u64);
     let mut stack = vec![(from.to_string(), to.to_string())];
     let mut buf = vec![0u8; 64 * 1024];
     while let Some((src, dst)) = stack.pop() {
@@ -474,12 +491,21 @@ pub async fn stream_copy(sftp: &SftpSession, from: &str, to: &str) -> Result<u64
                     if n == 0 {
                         break;
                     }
+                    bytes = bytes.saturating_add(n as u64);
+                    if bytes > limit {
+                        // 關掉才刪得掉（Windows）。/ Closed first, or it can't be removed (Windows).
+                        let _ = w.shutdown().await;
+                        let _ = sftp.remove_file(dst.as_str()).await;
+                        return Err(CopyStopped::TooLarge);
+                    }
                     w.write_all(buf.get(..n).unwrap_or_default()).await.map_err(SftpError::from)?;
+                    far(bytes, copied);
                 }
                 w.shutdown().await.map_err(SftpError::from)?;
             }
         }
         copied = copied.saturating_add(1);
+        far(bytes, copied);
     }
     Ok(copied)
 }
