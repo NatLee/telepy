@@ -241,6 +241,137 @@ async fn a_replaced_secret_signs_what_comes_next() {
     }
 }
 
+/// 送出去的都照送的那一刻的樣子：排隊等著送、或等著再試一次的這段時間裡換了密鑰、網址或標頭，就用新的；關掉或刪掉了就不再送。
+/// Whatever goes out goes by the webhook as it is at that moment. While a message waits for its turn, or for the next try, the secret, the URL or a header may be replaced: the new one counts.
+/// Once the webhook is turned off or deleted, nothing more is sent.
+#[tokio::test]
+async fn what_waited_goes_out_by_the_webhook_as_it_is_now() {
+    let Some(lab) = Lab::start().await else { return };
+    settings(&lab, json!({"notify_private_targets": true})).await;
+    let alice = lab.user("alice").await;
+    let hooks = lab.app.state.webhooks.clone();
+    hooks.set_retry_delays(vec![Duration::ZERO]);
+    let signed_in = || Event::new(Kind::AccountSignIn).to([alice.id], None).data(json!({"user": "alice"}));
+
+    // 每一次送的：送到第一個網址還是新的那個、是不是用新密鑰簽的、有沒有新標頭。第一個網址一律回 500，所以會再試一次；新的那個收下。
+    // Each message that went out: to the first URL or the new one, whether the new secret signed it, whether it has the new header. The first URL answers 500 every time, so there is a second try;
+    // the new one takes it.
+    let old = ("first", false, false);
+    for (changed, now) in [
+        ("secret", Some(("first", true, false))),
+        ("url", Some(("new", false, false))),
+        ("header", Some(("first", false, true))),
+        ("turned off", None),
+        ("deleted", None),
+    ] {
+        for in_line in [false, true] {
+            let (first, second) = (Receiver::start().await, Receiver::start().await);
+            first.status.store(500, Ordering::SeqCst);
+            let (id, secret) = create(&lab, &alice.token, json!({"url": first.url, "events": ["account.sign_in"]})).await;
+            let path = format!("/api/webhooks/{id}");
+            let as_it_was = hooks.hooks().await.iter().find(|h| h.row.id == id).unwrap().clone();
+            // 送到一半：第一次已經到了，還沒回答。/ Half way: the first try has arrived and waits for its answer.
+            let unanswered = first.gate.write().await;
+            if !in_line {
+                hooks.send_to(as_it_was.clone(), signed_in());
+                wait::until("the first try to arrive", LIMIT, || first.arrived.load(Ordering::SeqCst) == 1).await;
+            }
+            let r = match changed {
+                "secret" => lab.app.post(&format!("{path}/secret"), Some(&alice.token), json!({})).await,
+                "url" => lab.app.patch(&path, Some(&alice.token), json!({"url": second.url})).await,
+                "header" => lab.app.patch(&path, Some(&alice.token), json!({"headers": [{"name": "x-door", "value": "blue"}]})).await,
+                "turned off" => lab.app.patch(&path, Some(&alice.token), json!({"enabled": false})).await,
+                _ => lab.app.delete(&path, Some(&alice.token)).await,
+            };
+            assert!(r.status.is_success(), "{changed}: {}", r.text);
+            let new_secret = r.json["secret"].as_str().unwrap_or("-").to_string();
+            if in_line {
+                hooks.send_to(as_it_was, signed_in());
+            }
+            drop(unanswered);
+            settled(&lab).await;
+
+            let mut went = Vec::new();
+            for (to, receiver) in [("first", &first), ("new", &second)] {
+                for one in receiver.of("account.sign_in") {
+                    let by_new = one.signed_with(&new_secret);
+                    assert!(by_new || one.signed_with(&secret), "signed with one of the two");
+                    went.push((to, by_new, one.header("x-door") == "blue"));
+                }
+            }
+            let mut expected = if in_line { vec![] } else { vec![old] };
+            expected.extend(now);
+            if in_line && now.is_some_and(|(to, ..)| to == "first") {
+                expected.extend(now);
+            }
+            assert_eq!(went, expected, "{changed}, in line: {in_line}");
+            if changed == "turned off" {
+                let list = deliveries(&lab, &alice.token, id).await;
+                let told: Vec<_> = list.as_array().unwrap().iter().map(|d| (d["status"].as_str().unwrap(), d["attempts"].as_i64().unwrap(), d["error"].as_str().unwrap())).collect();
+                let once = ("failed", 1, "HTTP 500; not tried again: the webhook was turned off");
+                assert_eq!(told, if in_line { vec![] } else { vec![once] });
+            }
+            lab.app.delete(&path, Some(&alice.token)).await;
+        }
+    }
+}
+
+/// 等著再試的這段時間裡，webhook 換了網址，這件事也可能不再是它的（改成只收別條通道、不收這種事、這條通道退出了）：新的網址不會收到不是要給它的。讀不到 webhook 的那一次不照舊的送，下一次再讀。
+/// While a message waits for its next try the webhook may get a new URL and no longer be for it: limited to another tunnel or to other events, or the tunnel opted out of it. The new address is
+/// not sent what isn't meant for it. A try that can't read the webhook doesn't send by what was read before; the next one reads it again.
+#[tokio::test]
+async fn a_retry_goes_only_where_the_message_is_still_meant_to_go() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let (k1, k2) = (lab.keygen("box-tunnel"), lab.keygen("lab-tunnel"));
+    let a = db::tunnels::create(&lab.app.state.db, new_tunnel(alice.id, "box", &k1)).await.unwrap();
+    let b = db::tunnels::create(&lab.app.state.db, new_tunnel(alice.id, "lab", &k2)).await.unwrap();
+    let hooks = lab.app.state.webhooks.clone();
+    hooks.set_retry_delays(vec![Duration::ZERO, Duration::from_secs(1)]);
+    let table = async |sql: &'static str| {
+        sqlx::query(sql).execute(&lab.app.state.db.write).await.unwrap();
+    };
+
+    let stays = |attempts| ("ok", attempts, "");
+    let over = ("failed", 1, "HTTP 500; not tried again: the webhook no longer sends this");
+    for (changed, told) in [("the url alone", stays(2)), ("tunnel", over), ("event", over), ("opted out", over), ("unreadable once", stays(2))] {
+        let (first, second) = (Receiver::start().await, Receiver::start().await);
+        first.status.store(500, Ordering::SeqCst);
+        let (id, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "name": changed, "url": first.url, "events": ["tunnel.ip_changed", "tunnel.offline"]})).await;
+        let path = format!("/api/webhooks/{id}");
+        let unanswered = first.gate.write().await;
+        hooks.emit(Event::new(Kind::TunnelIpChanged).tunnel(&a).data(json!({"ip": "203.0.113.9", "previous_ip": "198.51.100.1"})));
+        wait::until("the first try to arrive", LIMIT, || first.arrived.load(Ordering::SeqCst) == 1).await;
+        let mut change = json!({"url": second.url});
+        match changed {
+            "tunnel" => (change["all_tunnels"], change["tunnel_ids"]) = (json!(false), json!([b.id])),
+            "event" => change["events"] = json!(["tunnel.offline"]),
+            _ => {}
+        }
+        let r = lab.app.patch(&path, Some(&lab.admin_token), change).await;
+        assert_eq!(r.status, StatusCode::OK, "{changed}: {}", r.text);
+        if changed == "opted out" {
+            let r = lab.app.put(&format!("{path}/optout"), Some(&alice.token), json!({"tunnel_ids": [a.id]})).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        }
+        if changed == "unreadable once" {
+            table("ALTER TABLE telepy_webhook_tunnel RENAME TO away").await;
+        }
+        drop(unanswered);
+        if changed == "unreadable once" {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            table("ALTER TABLE away RENAME TO telepy_webhook_tunnel").await;
+        }
+        settled(&lab).await;
+
+        let list = deliveries(&lab, &lab.admin_token, id).await;
+        let said: Vec<_> = list.as_array().unwrap().iter().map(|d| (d["status"].as_str().unwrap(), d["attempts"].as_i64().unwrap(), d["error"].as_str().unwrap_or(""))).collect();
+        assert_eq!(said, vec![told], "{changed}");
+        assert_eq!((first.of("tunnel.ip_changed").len(), second.of("tunnel.ip_changed").len()), (1, usize::from(told.0 == "ok")), "{changed}");
+        lab.app.delete(&path, Some(&lab.admin_token)).await;
+    }
+}
+
 /// 讀 webhook 讀到一半被人改了：讀到的整個是改之前的，或整個是改之後的，不會舊的網址配新的通道（那個收件的人就會收到不是要給他的）；再讀一次就一定是新的。
 /// A webhook changed while it is being read: all of what is read is from before the change or all of it from after, never the old address with the new tunnels, which would
 /// send its receiver what isn't meant for them. Reading once more gives the new one for sure.

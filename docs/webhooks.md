@@ -213,7 +213,7 @@ The secret is stored encrypted with a key derived from `SECRET_KEY` and bound to
 
 ## Delivery, retries and pausing
 
-- **Retries**: failures (connection errors, timeouts, 408, 429, 5xx) are retried once after 10 seconds and once after 1 minute. Other 4xx aren't retried.
+- **Retries**: failures (connection errors, timeouts, 408, 429, 5xx) are retried once after 10 seconds and once after 1 minute. Other 4xx aren't retried. Every try goes by the webhook as it is at that moment: correct the URL or rotate the secret while a retry waits and it uses the new one; turn the webhook off, delete it, or take that tunnel or event out of it, and nothing more is sent.
 - **Redirects**: 3xx responses aren't followed, so enter the final URL.
 - **Rate limit**: at most 30 messages per webhook per minute. The rest are skipped, and the first skip is recorded as `skipped`.
 - **Pausing**: after 20 failures in a row the webhook is paused and its owner is notified (for a site-wide webhook, every admin). Most of us would have stopped calling after three. Turning it back on clears the pause.

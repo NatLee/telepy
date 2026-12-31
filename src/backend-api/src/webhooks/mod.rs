@@ -234,6 +234,11 @@ impl Hook {
         self.row.all_tunnels || self.tunnels.contains(&tunnel_id)
     }
 
+    /// 這件事是不是它要送的：這種事、這條通道的。/ Whether it sends this: this kind of event, about this tunnel.
+    pub fn sends(&self, event: &Event) -> bool {
+        self.wants(event.kind) && event.tunnel.as_ref().is_none_or(|t| !event.kind.about_tunnel() || self.covers_tunnel(t.id))
+    }
+
     /// 狀態事件：這個 webhook 能收這條隧道的嗎（全站 = 每條；個人 = 擁有者看得到的）。
     /// Status events: whether this webhook may hear about a tunnel (site = any; personal = its owner can see it).
     pub fn receives_status_of(&self, tunnel_id: i64, viewers: &[i64]) -> bool {
@@ -243,22 +248,8 @@ impl Hook {
 
 /// 一個 webhook 要不要收這件事（純函式）。/ Whether a webhook gets an event (pure).
 pub fn matches(hook: &Hook, event: &Event, personal_on: bool) -> bool {
-    if !hook.row.enabled || !hook.wants(event.kind) {
-        return false;
-    }
-    if !hook.row.is_site() {
-        if !personal_on {
-            return false;
-        }
-        match hook.row.user_id {
-            Some(owner) if event.audience.contains(&owner) => {}
-            _ => return false,
-        }
-    }
-    match (&event.tunnel, event.kind.about_tunnel()) {
-        (Some(t), true) => hook.covers_tunnel(t.id),
-        _ => true,
-    }
+    let to_hear = || personal_on && hook.row.user_id.is_some_and(|owner| event.audience.contains(&owner));
+    hook.row.enabled && hook.sends(event) && (hook.row.is_site() || to_hear())
 }
 
 /// 這條隧道是不是退出了這個 webhook（純函式）：預設的全站 webhook，而且退出的人裡有人**現在**還是這條隧道的
@@ -281,6 +272,42 @@ pub struct Outcome {
     pub error: String,
     pub attempts: u32,
     pub duration_ms: u64,
+}
+
+impl Outcome {
+    /// 沒送成，而且（還）沒有對方的回答。/ Not delivered, with no answer from the other side (yet).
+    fn failed(error: impl Into<String>) -> Self {
+        Self { ok: false, skipped: false, status: None, error: error.into(), attempts: 0, duration_ms: 0 }
+    }
+}
+
+/// 送了一次的結果。/ What one try came to.
+struct Tried {
+    outcome: Outcome,
+    body: String,
+    /// 晚一點再試可能會成（連不上、逾時、408、429、5xx）。/ Trying again later may work (no connection, a timeout, 408, 429, 5xx).
+    again: bool,
+}
+
+/// 輪到要送的時候卻不送。/ When its turn comes it is not sent.
+#[derive(Debug, Clone, Copy)]
+enum NotNow {
+    /// webhook 關掉或刪掉了。/ The webhook was turned off or deleted.
+    Off,
+    /// 這件事不再是它要送的：不收這種事、不收這條通道的、這條通道退出了。/ This is no longer for it: not this kind of event, not this tunnel, or the tunnel was opted out.
+    NotThis,
+    /// 讀不到它現在的樣子。/ What it is now can't be read.
+    Unread,
+}
+
+impl NotNow {
+    fn why(self) -> &'static str {
+        match self {
+            Self::Off => "the webhook was turned off",
+            Self::NotThis => "the webhook no longer sends this",
+            Self::Unread => "the webhook could not be read",
+        }
+    }
 }
 
 enum Admit {
@@ -461,27 +488,48 @@ impl Webhooks {
         });
     }
 
-    /// 直接送給一個 webhook（背景）。預設的全站 webhook 先看這條隧道有沒有被它現在的 owner / ADMIN 退出
-    /// （emit 與狀態告警都走這裡；測試送出與重送不經過這裡，照送）。
-    /// Send to one webhook in the background. A default site webhook first checks whether a current owner / ADMIN
-    /// opted the tunnel out (both emit and status alerts come through here; tests and re-sends don't, and go out).
+    /// 直接送給一個 webhook（背景）；emit 與狀態告警都走這裡。/ Send to one webhook in the background; both emit and status alerts come through here.
     pub fn send_to(self: &Arc<Self>, hook: Hook, event: Event) {
         let me = self.clone();
         self.tasks.spawn(async move {
-            if let Some(t) = event.tunnel.as_ref().filter(|t| event.kind.about_tunnel() && hook.may_be_opted_out(t.id)) {
-                let managers = db::webhooks::tunnel_managers(&me.db, t.id).await.unwrap_or_default();
-                if let Some(by) = opted_out(&hook, t.id, &managers) {
-                    tracing::debug!(webhook = hook.row.id, tunnel = t.id, by, event = event.kind.name(), "webhook: tunnel opted out");
-                    return;
-                }
-            }
-            let allow_private = me.allow_private(&hook).await;
-            me.deliver(&hook, &event, &How::Event, allow_private).await;
+            me.deliver(&hook, &event, &How::Event).await;
         });
     }
 
-    pub async fn allow_private(&self, hook: &Hook) -> bool {
+    /// 這件事的通道是不是退出了這個 webhook：預設的全站 webhook，而且退出的人現在還是那條通道的 owner / ADMIN。
+    /// Whether the event's tunnel is opted out of this webhook: a default site webhook, and who opted it out is an owner / ADMIN of the tunnel now.
+    async fn left_out(&self, hook: &Hook, event: &Event) -> sqlx::Result<bool> {
+        let Some(t) = event.tunnel.as_ref().filter(|t| event.kind.about_tunnel() && hook.may_be_opted_out(t.id)) else { return Ok(false) };
+        let by = opted_out(hook, t.id, &db::webhooks::tunnel_managers(&self.db, t.id).await?);
+        tracing::debug!(webhook = hook.row.id, tunnel = t.id, by, event = event.kind.name(), "webhook: looked at who opted the tunnel out");
+        Ok(by.is_some())
+    }
+
+    async fn allow_private(&self, hook: &Hook) -> bool {
         hook.row.is_site() || db::settings::get_solo(&self.db).await.map(|s| s.notify_private_targets).unwrap_or(false)
+    }
+
+    /// 這個 webhook 現在的樣子。排過隊、等過下一次重試才送的，照送出那一刻的網址、標頭、格式與密鑰，不照等之前讀到的。一件事還要看現在是不是它要送的：網址可能跟它收哪些通道、哪些事一起換了，
+    /// 新的那一頭不該收到不是要給它的。測試與重送是有人指名要送的，關著也送。
+    /// The webhook as it is now. What waited for its turn, or for the next try, goes out by the URL, headers, format and secret of that moment, not by what was read before the wait. For an event
+    /// it also has to be the webhook's to send now: the URL may have changed together with the tunnels and events it covers, and the new other end is not to get what isn't meant for it. Tests and
+    /// re-sends were asked for by somebody and go out from a webhook that is off, too.
+    async fn as_it_is_now(&self, hook: &Hook, event: &Event, how: &How) -> Result<Hook, NotNow> {
+        let id = hook.row.id;
+        let unread = |e: sqlx::Error| {
+            tracing::warn!(webhook = id, error = %e, "webhooks: cannot read it again");
+            NotNow::Unread
+        };
+        if !matches!(how, How::Event) {
+            let row = db::webhooks::by_id(&self.db, id).await.map_err(unread)?.ok_or(NotNow::Off)?;
+            return Ok(Hook::new(row, hook.tunnels.clone()));
+        }
+        let hooks = self.cache.read(async || self.read_hooks().await).await.map_err(unread)?;
+        let now = hooks.iter().find(|h| h.row.id == id).ok_or(NotNow::Off)?;
+        if !now.sends(event) || self.left_out(now, event).await.map_err(unread)? {
+            return Err(NotNow::NotThis);
+        }
+        Ok(now.clone())
     }
 
     fn admit(&self, id: i64) -> Admit {
@@ -552,8 +600,12 @@ impl Webhooks {
 
     /// 送一則並記錄。一般事件受流量限制、會重試、算進連續失敗；測試與重送都不會。
     /// Deliver one message and record it. Normal events are rate limited, retried and counted; tests and re-sends aren't.
-    pub async fn deliver(&self, hook: &Hook, event: &Event, how: &How, allow_private: bool) -> Outcome {
+    pub async fn deliver(&self, hook: &Hook, event: &Event, how: &How) -> Outcome {
         let _permit = self.gate.acquire().await;
+        let hook = match self.as_it_is_now(hook, event, how).await {
+            Ok(now) => now,
+            Err(not) => return Outcome { skipped: true, ..Outcome::failed(format!("Not sent: {}.", not.why())) },
+        };
         let row = &hook.row;
         let (test, from) = match how {
             How::Event => (false, None),
@@ -589,7 +641,7 @@ impl Webhooks {
                             tracing::warn!(webhook = row.id, error = %e, "webhooks: cannot record a delivery");
                         }
                     }
-                    return Outcome { ok: false, skipped: true, status: None, error: skipped_msg, attempts: 0, duration_ms: 0 };
+                    return Outcome { skipped: true, ..Outcome::failed(skipped_msg) };
                 }
             }
         }
@@ -603,7 +655,7 @@ impl Webhooks {
             }
         };
         let started = Instant::now();
-        let (outcome, body) = self.attempt_all(hook, event, matches!(how, How::Event), allow_private, &msg_id).await;
+        let Tried { outcome, body, .. } = self.attempt_all(&hook, event, how, &msg_id).await;
         let outcome = Outcome { duration_ms: started.elapsed().as_millis() as u64, ..outcome };
         if let Some(id) = record_id {
             let status = if outcome.ok { "ok" } else { "failed" };
@@ -624,16 +676,43 @@ impl Webhooks {
         outcome
     }
 
-    /// 組訊息、送出、失敗就照間隔重試。回傳結果與送出的內容（記錄用）。
-    /// Render, send and retry. Returns the outcome and the body sent (for the record).
-    async fn attempt_all(&self, hook: &Hook, event: &Event, retry: bool, allow_private: bool, msg_id: &str) -> (Outcome, String) {
-        let fail = |error: String, attempts: u32| Outcome { ok: false, skipped: false, status: None, error, attempts, duration_ms: 0 };
+    /// 送出；事件失敗了就照間隔重試，每一次都照 webhook 那時候的樣子（[`Self::as_it_is_now`]）。回傳最後一次的結果與送出的內容（記錄用）。
+    /// Send; an event that fails is tried again after each delay, every time by the webhook as it is then ([`Self::as_it_is_now`]). Returns what the last try came to and the body sent (for the
+    /// record).
+    async fn attempt_all(&self, hook: &Hook, event: &Event, how: &How, msg_id: &str) -> Tried {
+        let at = crate::util::db_to_iso_utc_z(&crate::util::now_db());
+        let delays: Vec<Duration> = if matches!(how, How::Event) { self.retries.locked().clone() } else { Vec::new() };
+        let mut tried = self.attempt(hook, event, msg_id, &at).await;
+        for wait in delays {
+            if !tried.again {
+                break;
+            }
+            let wait = if tried.outcome.status == Some(429) { wait.max(Duration::from_secs(1)) } else { wait };
+            tokio::time::sleep(wait).await;
+            let hook = match self.as_it_is_now(hook, event, how).await {
+                Ok(now) => now,
+                // 下一次再讀。/ The next one reads it again.
+                Err(NotNow::Unread) => continue,
+                Err(not) => {
+                    tried.outcome.error.push_str(&format!("; not tried again: {}", not.why()));
+                    break;
+                }
+            };
+            let before = tried.outcome.attempts;
+            tried = self.attempt(&hook, event, msg_id, &at).await;
+            tried.outcome.attempts = tried.outcome.attempts.saturating_add(before);
+        }
+        tried
+    }
+
+    /// 送一次：照 `hook` 組出訊息就送。/ One try: the message is put together by `hook` and sent.
+    async fn attempt(&self, hook: &Hook, event: &Event, msg_id: &str, at: &str) -> Tried {
+        let unsent = |error: &str, body: String| Tried { outcome: Outcome::failed(error), body, again: false };
         let mut url = match target::parse(&hook.row.url) {
             Ok(u) => u,
-            Err(p) => return (fail(p.message().to_string(), 0), String::new()),
+            Err(p) => return unsent(p.message(), String::new()),
         };
         let format = hook.format.resolve(&url);
-        let at = crate::util::db_to_iso_utc_z(&crate::util::now_db());
         let title = text::title(event.kind, hook.lang);
         let sentence = text::sentence(event.kind, hook.lang, event.tunnel.as_ref(), &event.data);
         let link = event.link.as_deref().and_then(|p| self.link(p));
@@ -641,7 +720,7 @@ impl Webhooks {
         let msg = format::Message {
             id: msg_id,
             kind: event.kind,
-            at: &at,
+            at,
             title: &title,
             text: &sentence,
             server: server.as_deref(),
@@ -658,69 +737,46 @@ impl Webhooks {
                 q.append_pair(k, v);
             }
         }
+        let allow_private = self.allow_private(hook).await;
         if !allow_private && !target::literal_allowed(&url) {
-            return (fail(target::Problem::Private.message().to_string(), 0), body);
+            return unsent(target::Problem::Private.message(), body);
         }
         let client = if allow_private { &self.open } else { &self.strict };
         let Some(custom) = self.headers(&hook.row) else {
-            return (fail("The custom headers can't be read any more (the server's SECRET_KEY changed). Enter them again.".into(), 0), body);
+            return unsent("The custom headers can't be read any more (the server's SECRET_KEY changed). Enter them again.", body);
         };
         let secret = self.secret(&hook.row).await;
-        let delays: Vec<Duration> = if retry { self.retries.locked().clone() } else { Vec::new() };
-        let mut attempts = 0u32;
-        let mut last = fail(String::new(), 0);
-        for wait in std::iter::once(Duration::ZERO).chain(delays) {
-            if attempts > 0 {
-                let wait = match last.status {
-                    Some(429) => wait.max(Duration::from_secs(1)),
-                    _ => wait,
-                };
-                tokio::time::sleep(wait).await;
-            }
-            attempts = attempts.saturating_add(1);
-            let ts = chrono::Utc::now().timestamp();
-            let mut req = client
-                .post(url.clone())
-                .header(reqwest::header::CONTENT_TYPE, rendered.content_type)
-                .header("webhook-id", msg_id)
-                .header("webhook-timestamp", ts.to_string())
-                .header("x-telepy-event", event.kind.name())
-                .body(rendered.body.clone());
-            for h in &custom {
-                req = req.header(h.name.trim(), &h.value);
-            }
-            if let Some(sig) = secret.as_deref().and_then(|s| sign::signature(s, msg_id, ts, &rendered.body)) {
-                req = req.header("webhook-signature", sig);
-            }
-            let retryable = match req.send().await {
-                Ok(res) if res.status().is_success() => {
-                    return (Outcome { ok: true, skipped: false, status: Some(res.status().as_u16()), error: String::new(), attempts, duration_ms: 0 }, body);
-                }
-                Ok(res) => {
-                    let code = res.status().as_u16();
-                    let redirect = res.status().is_redirection();
-                    last = Outcome {
-                        ok: false,
-                        skipped: false,
-                        status: Some(code),
-                        error: if redirect { format!("HTTP {code}: redirects are not followed; use the final URL") } else { format!("HTTP {code}") },
-                        attempts,
-                        duration_ms: 0,
-                    };
-                    code == 408 || code == 429 || code >= 500
-                }
-                Err(e) => {
-                    let line = error_line(e);
-                    let private = line.contains("public address");
-                    last = fail(if private { target::Problem::Private.message().to_string() } else { line }, attempts);
-                    !private
-                }
-            };
-            if !retryable {
-                break;
-            }
+        let ts = chrono::Utc::now().timestamp();
+        let mut req = client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, rendered.content_type)
+            .header("webhook-id", msg_id)
+            .header("webhook-timestamp", ts.to_string())
+            .header("x-telepy-event", event.kind.name())
+            .body(rendered.body.clone());
+        for h in &custom {
+            req = req.header(h.name.trim(), &h.value);
         }
-        (Outcome { attempts, ..last }, body)
+        if let Some(sig) = secret.as_deref().and_then(|s| sign::signature(s, msg_id, ts, &rendered.body)) {
+            req = req.header("webhook-signature", sig);
+        }
+        let (outcome, again) = match req.send().await {
+            Ok(res) => {
+                let (status, code) = (res.status(), res.status().as_u16());
+                let error = match status {
+                    s if s.is_success() => String::new(),
+                    s if s.is_redirection() => format!("HTTP {code}: redirects are not followed; use the final URL"),
+                    _ => format!("HTTP {code}"),
+                };
+                (Outcome { ok: status.is_success(), status: Some(code), ..Outcome::failed(error) }, code == 408 || code == 429 || code >= 500)
+            }
+            Err(e) => {
+                let line = error_line(e);
+                let private = line.contains("public address");
+                (Outcome::failed(if private { target::Problem::Private.message().to_string() } else { line }), !private)
+            }
+        };
+        Tried { outcome: Outcome { attempts: 1, ..outcome }, body, again }
     }
 
     /// 暫停並通知擁有者（全站的通知每個管理員）。/ Pause, and tell the owner (every admin for a site webhook).
