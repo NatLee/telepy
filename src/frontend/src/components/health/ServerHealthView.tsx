@@ -166,7 +166,7 @@ export function ServerHealthView() {
     const router = useRouter();
     const pathname = usePathname();
     const searchParams = useSearchParams();
-    const { health, failed, busy, reload, acknowledge, unacknowledge, loadAuditPlan, reseal } = useServerHealth();
+    const { health, failed, busy, reload, acknowledge, unacknowledge, loadAuditPlan, reseal, auditWaits } = useServerHealth();
     const { request: requestReauth, dialog: reauthDialog } = useReauth();
     const { showSuccess, showError } = useToast();
     // 正在確認的那張卡。/ The card being acknowledged.
@@ -301,7 +301,7 @@ export function ServerHealthView() {
                 onClose={() => setAcking(null)}
                 onSubmit={(note): Promise<AckOutcome> => (acking ? acknowledge(acking, note, requestReauth) : Promise.resolve({ kind: "cancelled" }))}
             />
-            <AuditResealDialog open={resealing} onClose={() => setResealing(false)} load={loadAuditPlan} onSubmit={(fingerprint, note) => reseal(fingerprint, note, requestReauth)} />
+            <AuditResealDialog open={resealing} onClose={() => setResealing(false)} waits={auditWaits} load={loadAuditPlan} onSubmit={(fingerprint, note) => reseal(fingerprint, note, requestReauth)} />
             {reauthDialog}
         </div>
     );

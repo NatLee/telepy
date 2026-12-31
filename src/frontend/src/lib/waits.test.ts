@@ -40,6 +40,11 @@ test("a step becomes a sentence, and one not known here the plainest", () => {
         ["fileCopy", { step: "copy", name: "b", n: 2, of: 2, bytes: 50, total: 100 }, says("waits.files.copyOne", { name: "b", count: { n: 2, of: 2 }, bytes: { n: 50, of: 100 }, done: 0.75 })],
         ["fileCopy", { step: "copy", name: "b", n: 1, of: 2, bytes: 120, total: 100 }, says("waits.files.copyOne", { name: "b", count: { n: 1, of: 2 }, bytes: { n: 120, of: 120 }, done: 0.5 })],
         ["fileCopy", { step: "copy", name: "empty", n: 1, of: 1, bytes: 0, total: 0 }, says("waits.files.copyOne", { name: "empty" })],
+        ["auditVerify", { step: "verify", n: 5000, of: 20000 }, says("waits.audit.verify", { count: { n: 5000, of: 20000 }, done: 0.25 })],
+        ["auditPlan", { step: "plan", n: 5000, of: 5000 }, says("waits.audit.plan", { count: { n: 5000, of: 5000 }, done: 1 })],
+        ["auditReseal", { step: "begun" }, says("waits.audit.verify")],
+        ["auditReseal", { step: "seal", n: 1, of: 2 }, says("waits.audit.reseal", { count: { n: 1, of: 2 }, done: 0.5 })],
+        ["auditReseal", { step: "again", n: 3, of: 4 }, says("waits.audit.again", { count: { n: 3, of: 4 }, done: 0.75 })],
     ];
     for (const [what, step, want] of cases) assert.deepEqual(waitSays(what, step), want, `${what} ${JSON.stringify(step)}`);
 });
@@ -68,19 +73,22 @@ test("the file manager's work of one kind is told by the one started last", () =
 });
 
 test("every step the server says has its sentence here, and no other", () => {
-    const said = (rs: string) => [...rs.matchAll(/json!\(\{ "step": "(\w+)"/g)].map((m) => m[1]).sort();
-    const sftp = backend("src/api/sftp.rs");
+    const said = (rs: string) => [...rs.matchAll(/(?:json!\(\{ "step": |detached::far\([^"]+, )"(\w+)"/g)].map((m) => m[1]).sort();
     /** 這幾個函式的內容。/ What these functions hold. */
-    const inside = (...fns: string[]) => fns.map((fn) => sftp.slice(sftp.indexOf(`async fn ${fn}(`)).split("\n}\n", 1)[0]).join("\n");
-    const files = { fileCount: inside("count_all"), fileDelete: inside("delete_all"), fileCopy: inside("copy_all", "copy_one"), fileMove: inside("move_all"), fileChmod: inside("chmod_all") };
+    const inside = (rs: string, ...fns: string[]) => fns.map((fn) => rs.slice(rs.indexOf(`async fn ${fn}(`)).split("\n}\n", 1)[0]).join("\n");
+    const sftp = backend("src/api/sftp.rs"), health = backend("src/api/health.rs");
+    const files = { fileCount: inside(sftp, "count_all"), fileDelete: inside(sftp, "delete_all"), fileCopy: inside(sftp, "copy_all", "copy_one"), fileMove: inside(sftp, "move_all"), fileChmod: inside(sftp, "chmod_all") };
+    const audit = { auditPlan: inside(health, "plan"), auditReseal: inside(health, "reseal") };
     const from: Record<WaitFor, string> = {
         survey: backend("src/tunnel_service.rs"),
         keySync: backend("src/device_keys/mod.rs") + backend("src/api/device_keys.rs"),
         facts: backend("src/device_info.rs"),
         ...files,
+        auditVerify: backend("src/api/logs.rs"),
+        ...audit,
     };
     for (const what of Object.keys(WAITS) as WaitFor[]) assert.deepEqual([...new Set(said(from[what]))], Object.keys(WAITS[what].steps).sort(), what);
-    assert.deepEqual(said(sftp), said(Object.values(files).join("\n")), "nothing else in there says a step");
+    for (const [whole, parts] of [[sftp, files], [health, audit]] as const) assert.deepEqual(said(whole), said(Object.values(parts).join("\n")), "nothing else in there says a step");
 });
 
 test("every part the survey's scripts name has a word here, and no other", () => {

@@ -46,4 +46,11 @@ export const waits: Record<keyof typeof source, string> = {
     "waits.files.chmod.hint": "一個一個改，東西多就會久一點。關掉這個視窗也會繼續。",
     "waits.files.of": "{n} / {of} 個",
     "waits.files.soFar": "{n} 個",
+    "waits.audit.verify": "正在逐筆檢查…",
+    "waits.audit.plan": "正在試算重新封存會改到什麼…",
+    "waits.audit.reseal": "正在重新封存…",
+    "waits.audit.again": "已重新封存，正在再逐筆檢查一次…",
+    "waits.audit.of": "{n} / {of} 筆",
+    "waits.audit.hint": "每一筆都要檢查，紀錄多就會久一點。",
+    "waits.audit.reseal.hint": "每一筆都要檢查，紀錄多就會久一點。關掉這個視窗也會繼續。",
 };

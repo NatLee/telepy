@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::lab::{file_request, sftp_server_bin, Lab, LabUser, MachineOpts};
+use common::log::{code_now, proof, set_up_totp};
 use common::wait::{self, LIMIT};
-use common::Resp;
+use common::{Resp, TestApp};
 use serde_json::{json, Value};
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
@@ -59,6 +60,11 @@ impl Hears {
         }
     }
 
+    /// 有沒有聽到跟這個請求有關的，做完的通知也算。/ Whether anything about this request was heard, the notice that it is done included.
+    fn heard_of(&mut self, request: &str) -> bool {
+        std::iter::from_fn(|| self.0.try_recv().ok()).filter(|raw| serde_json::from_str::<Value>(raw).unwrap()["message"]["request"] == request).count() > 0
+    }
+
     /// 說過、還沒讀的每一步。/ Every step said and not read yet.
     fn so_far(&mut self, request: &str) -> Vec<Value> {
         let mut said = Vec::new();
@@ -83,11 +89,15 @@ async fn post(lab: &Lab, user: &LabUser, path: &str, request: Option<&str>) -> R
 }
 
 async fn send(lab: &Lab, user: &LabUser, path: &str, request: Option<&str>, body: &Value) -> Resp {
-    let mut req = axum::http::Request::builder().method("POST").uri(path).header("authorization", format!("Bearer {}", user.token)).header("content-type", "application/json");
+    ask(&lab.app, &user.token, ("POST", path), request, body).await
+}
+
+async fn ask(app: &TestApp, token: &str, (method, path): (&str, &str), request: Option<&str>, body: &Value) -> Resp {
+    let mut req = axum::http::Request::builder().method(method).uri(path).header("authorization", format!("Bearer {token}")).header("content-type", "application/json");
     if let Some(id) = request {
         req = req.header("x-telepy-request", id);
     }
-    let resp = lab.app.send(req.body(axum::body::Body::from(body.to_string())).unwrap()).await;
+    let resp = app.send(req.body(axum::body::Body::from(body.to_string())).unwrap()).await;
     assert_eq!(resp.headers.get("x-telepy-request").map(|v| v.to_str().unwrap()), request, "whose answer it is");
     resp
 }
@@ -132,7 +142,7 @@ async fn a_survey_says_what_it_is_looking_at() {
     assert!(rest.contains(&second), "the second account's turn: {rest:?}");
     assert!(rest.iter().any(|s| s["account"] == "pi" && s["part"] == "Docker"), "{rest:?}");
     assert!(rest.iter().all(|s| s["part"] != "end"), "the script's own last mark is no part of the device: {rest:?}");
-    assert_eq!(his.so_far("r-1"), Vec::<Value>::new(), "only whoever asked hears it");
+    assert!(!his.heard_of("r-1"), "only whoever asked hears it");
 
     let done = post(&lab, &alice, &survey, None).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.text);
@@ -466,5 +476,84 @@ async fn a_copy_on_the_device_names_the_one_it_is_at() {
     assert_eq!((body["copied"].as_i64(), body["method"].as_str()), (Some(3), Some("device")), "{body}");
     for file in ["one", "two", "three"] {
         assert_eq!(std::fs::read_to_string(home.join("there").join(file)).unwrap(), file);
+    }
+}
+
+/// 稽核紀錄的驗證、試算和重新封存都說走過幾列、共幾列，每一步從 0 說起：驗證是三張表的每一列，試算和封存是有問題的那一張。不該做的、還沒確認是本人的，在開工之前就被擋下，
+/// 什麼都沒說。做完的通知就是那個回應，只給發出請求的人。
+/// Verifying the audit log, the dry run of a re-seal and the re-seal say how many rows they went through and of how many, each step from 0 on: every row of the three tables
+/// when verifying, those of the table at fault for the other two. What is refused, and what still needs a proof that it's them, is stopped before the work begins, so
+/// nothing is said of it. The notice that it is done holds the answer, and goes to whoever asked alone.
+#[tokio::test]
+async fn the_audit_log_says_how_many_rows_it_went_through() {
+    let app = common::spawn_with(|c| {
+        c.guacd_addr = "127.0.0.1:1".into();
+        c.kasm_api = "http://127.0.0.1:1".into();
+    })
+    .await;
+    let (admin, bob) = app.admin_and_user("admin", "bob").await;
+    for i in 0..6 {
+        app.state.gateway.event("accepted", None, None, None, format!("Accepted publickey #{i}")).await;
+    }
+    sqlx::query("UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 3").execute(&app.state.db.write).await.unwrap();
+    let rows = |tables: &'static [&'static str]| {
+        let db = app.state.db.clone();
+        async move {
+            let mut all = 0;
+            for t in tables {
+                all += sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {t}")).fetch_one(&db.read).await.unwrap();
+            }
+            all
+        }
+    };
+    let (every, broken): (&[&str], &[&str]) = (&["telepy_gateway_event", "telepy_sign_in_event", "telepy_ai_audit_event"], &["telepy_gateway_event"]);
+    let mut hears = Vec::new();
+    for name in ["admin", "bob"] {
+        let id: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = ?").bind(name).fetch_one(&app.state.db.read).await.unwrap();
+        hears.push(Hears(app.state.hub.subscribe_user(id)));
+    }
+    let fingerprint = app.get("/api/site/health/audit", Some(&admin)).await.json["fingerprint"].clone();
+    let (plan, reseal) = ("/api/site/health/audit", "/api/site/health/audit/reseal");
+    let because = json!({"fingerprint": fingerprint, "note": "restored from a backup"});
+    let secret = set_up_totp(&app, &admin).await;
+    let on = app.post("/api/auth/mfa/totp/enable", Some(&admin), json!({"code": code_now(&secret)})).await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.text);
+    let mut confirmed = because.clone();
+    confirmed["reauth"] = proof(&app, &secret).await["reauth"].clone();
+
+    let refused = [
+        (("GET", "/api/log/audit/verify"), &bob, json!({}), (403, None)),
+        (("GET", plan), &bob, json!({}), (403, Some("admin_only"))),
+        (("POST", reseal), &bob, because.clone(), (403, Some("admin_only"))),
+        (("POST", reseal), &admin, json!({"fingerprint": fingerprint, "note": ""}), (400, None)),
+        (("POST", reseal), &admin, because, (403, Some("reauth_required"))),
+    ];
+    for (what, who, body, want) in refused {
+        let no = ask(&app, who, what, Some("r-0"), &body).await;
+        assert_eq!((no.status.as_u16(), no.json["code"].as_str()), want, "{what:?}: {}", no.text);
+        assert!(hears.iter_mut().all(|h| !h.heard_of("r-0")), "{what:?}");
+    }
+
+    let cases = [
+        (("GET", "/api/log/audit/verify"), json!({}), vec![("verify", rows(every).await)]),
+        (("GET", plan), json!({}), vec![("verify", rows(every).await), ("plan", rows(broken).await)]),
+        // 封存自己也寫一行，之後的那次驗證也算它。/ The re-seal writes a line of its own, which the check after it counts too.
+        (("POST", reseal), confirmed, vec![("verify", rows(every).await), ("seal", rows(broken).await), ("again", rows(every).await + 1)]),
+    ];
+    for (what, body, want) in cases {
+        let done = ask(&app, &admin, what, Some("r-1"), &body).await;
+        assert_eq!(done.status, StatusCode::OK, "{what:?}: {}", done.text);
+        let (said, told) = hears[0].finished("r-1").await;
+        assert_eq!(told, done.json, "{what:?}: whoever lost the answer has it from here");
+        assert_eq!(said.first(), Some(&begun()), "{what:?}: {said:?}");
+        let mut steps = said[1..].to_vec();
+        for pair in steps.windows(2) {
+            assert!(pair[0]["step"] != pair[1]["step"] || pair[0]["n"].as_i64() < pair[1]["n"].as_i64(), "{what:?}, never backwards: {said:?}");
+        }
+        assert!(steps.iter().all(|s| s["n"].as_i64() <= s["of"].as_i64()), "{what:?}: {said:?}");
+        steps.dedup_by_key(|s| s["step"].clone());
+        assert!(steps.iter().all(|s| s["n"] == 0), "{what:?}, each said when it begins: {said:?}");
+        assert_eq!(steps.iter().map(|s| (s["step"].as_str().unwrap(), s["of"].as_i64().unwrap())).collect::<Vec<_>>(), want, "{what:?}: {said:?}");
+        assert!(!hears[1].heard_of("r-1"), "{what:?}: only whoever asked hears it");
     }
 }

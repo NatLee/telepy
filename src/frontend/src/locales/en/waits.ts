@@ -46,4 +46,11 @@ export const waits = {
     "waits.files.chmod.hint": "Entries are changed one by one, so a lot of them takes a while. It goes on when you close this window.",
     "waits.files.of": "{n} of {of}",
     "waits.files.soFar": "{n} entries",
+    "waits.audit.verify": "Checking every row…",
+    "waits.audit.plan": "Working out what re-sealing would change…",
+    "waits.audit.reseal": "Re-sealing…",
+    "waits.audit.again": "Re-sealed. Checking every row once more…",
+    "waits.audit.of": "{n} of {of} rows",
+    "waits.audit.hint": "Every row is checked, so a long log takes a while.",
+    "waits.audit.reseal.hint": "Every row is checked, so a long log takes a while. It goes on when you close this window.",
 } as const;

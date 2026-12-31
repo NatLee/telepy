@@ -146,7 +146,7 @@ export function LogsView({ scope }: { scope: ViewScope }) {
                     </>
                 }
             />
-            {isAdmin && <AuditVerifyDialog isOpen={verifyOpen} onClose={closeVerify} onRerun={runVerify} loading={verifying} report={verifyReport} />}
+            {isAdmin && <AuditVerifyDialog isOpen={verifyOpen} onClose={closeVerify} onRerun={runVerify} wait={verifying} report={verifyReport} />}
 
             {site ? (
                 <Callout tone="info" className="mb-1">{t("logs.bannerAll")}</Callout>

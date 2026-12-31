@@ -46,4 +46,11 @@ export const waits: Record<keyof typeof source, string> = {
     "waits.files.chmod.hint": "1 件ずつ変更するため、多いと時間がかかります。この画面を閉じても続きます。",
     "waits.files.of": "{n} / {of} 件",
     "waits.files.soFar": "{n} 件",
+    "waits.audit.verify": "すべての行を確認しています…",
+    "waits.audit.plan": "再封印で何が変わるかを計算しています…",
+    "waits.audit.reseal": "再封印しています…",
+    "waits.audit.again": "再封印しました。もう一度すべての行を確認しています…",
+    "waits.audit.of": "{n} / {of} 行",
+    "waits.audit.hint": "すべての行を確認するため、ログが長いと時間がかかります。",
+    "waits.audit.reseal.hint": "すべての行を確認するため、ログが長いと時間がかかります。この画面を閉じても続きます。",
 };

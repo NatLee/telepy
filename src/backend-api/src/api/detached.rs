@@ -188,6 +188,12 @@ impl Told {
     }
 }
 
+/// `far(n, of)`：做了幾個、共幾個，一直在變。/ `far(n, of)`: how many are done, of how many, changing all the time.
+pub fn far(told: &Arc<Told>, step: &'static str) -> impl Fn(u64, u64) + Send + Sync + 'static {
+    let told = told.clone();
+    move |n, of| told.count(&json!({ "step": step, "n": n, "of": of }))
+}
+
 /// 開工的那一步：[`run_telling`] 自己先說，不管那件事多久之後才有得說。頁面聽到了就知道請求送到了，之後被切斷也等結果。
 /// The step that says the work has begun. [`run_telling`] says it itself, however long it takes until the work has something to say: a page that
 /// heard it knows that its request arrived, and waits for the result when it is cut after that.
@@ -335,6 +341,9 @@ mod tests {
             told.say(&step);
         }
         assert_eq!(said().iter().map(|m| m["told"].clone()).collect::<Vec<_>>(), [json!({ "step": "write" }), json!({ "step": "read" }), json!({ "step": "write" })], "how many there are can't be counted");
+        let counted = Arc::new(Told::to(Listener::Page { hub: hub.clone(), user: 7, request: "r2".into() }));
+        far(&counted, "verify")(5, 10);
+        assert_eq!(said(), [json!({ "action": "REQUEST-PROGRESS", "request": "r2", "told": { "step": "verify", "n": 5, "of": 10 } })]);
         // 沒有人聽：什麼都不送，也不會出錯。/ Nobody listens: nothing is sent, and nothing goes wrong.
         Told::default().count(&json!({}));
         assert_eq!(said(), Vec::<Value>::new());

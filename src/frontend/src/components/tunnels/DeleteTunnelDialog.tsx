@@ -15,7 +15,7 @@ import React from "react";
 import { Bot, Check, ChevronDown, CircleHelp, FastForward, Loader2, Server, ShieldCheck, SquareTerminal, Trash2 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { Callout, intoView } from "@/components/ui/callout";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -159,11 +159,6 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
             {!report && d.error && <Callout tone="danger" className="mt-4">{d.error}</Callout>}
         </Modal>
     );
-}
-
-/** 剛出現時捲到看得到的地方（按下刪除時可能已經捲到底）。/ Scrolled into view as it appears (Delete is pressed from the bottom). */
-function intoView(el: HTMLElement | null) {
-    el?.scrollIntoView({ block: "nearest" });
 }
 
 /** 步驟的名稱 + 這一行（計畫 / 原因 / 結果）。/ A step's title and its line. */

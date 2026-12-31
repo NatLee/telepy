@@ -113,7 +113,6 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.verify.button": "完全性を検証",
     "logs.verify.title": "監査ログの完全性",
     "logs.verify.description": "監査ログの各行は直前の行のハッシュを持っているため、編集・削除・並べ替えをするとチェーンが切れます。",
-    "logs.verify.running": "すべての行を確認しています…",
     "logs.verify.again": "もう一度確認",
     "logs.verify.failed": "監査ログを検証できませんでした",
     "logs.verify.allOk": "すべての監査テーブルは改ざんされていません。",

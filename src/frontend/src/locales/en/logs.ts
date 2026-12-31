@@ -112,7 +112,6 @@ export const logs = {
     "logs.verify.button": "Verify integrity",
     "logs.verify.title": "Audit log integrity",
     "logs.verify.description": "Every audit row carries a hash of the row before it, so editing, deleting or reordering rows breaks the chain.",
-    "logs.verify.running": "Checking every row…",
     "logs.verify.again": "Check again",
     "logs.verify.failed": "Could not verify the audit log",
     "logs.verify.allOk": "Every audit table is intact.",

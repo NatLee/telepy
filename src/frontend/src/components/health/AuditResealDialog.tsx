@@ -13,8 +13,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, ScanSearch, ScrollText, ShieldAlert, Stamp } from "lucide-react";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
+import { FooterWait, ServerWaitLine } from "@/components/flow/ServerWait";
+import { Aloud } from "@/components/flow/WaitLine";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { Callout, intoView } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/pagination";
@@ -28,45 +30,76 @@ import { AUDIT_REASON, AUDIT_TABLE_LABEL, groupReseals, resealTotals, tableIssue
 import { pageSlice } from "@/lib/pagination";
 import { ACK_NOTE_MAX, noteLength, noteProblem } from "@/lib/healthAck";
 import { useI18n } from "@/lib/i18n";
+import type { AuditWork, Waits } from "@/lib/waits";
 
-export function AuditResealDialog({
-    open,
-    onClose,
-    load,
-    onSubmit,
-}: {
+interface ResealProps {
     open: boolean;
     onClose: () => void;
+    /** 還在試算、還在封存的做到哪。/ How far a dry run or a re-seal under way is. */
+    waits: Waits<AuditWork>;
     load: () => Promise<AuditResealPlan | null>;
     onSubmit: (fingerprint: string, note: string) => Promise<ResealOutcome>;
-}) {
-    // 每次打開都重新掛載：試算、說明、錯誤都不會留到下一次。/ Remounted per open: plan, note and errors never carry over.
-    return open ? <ResealForm onClose={onClose} load={load} onSubmit={onSubmit} /> : null;
 }
 
-function ResealForm({ onClose, load, onSubmit }: { onClose: () => void; load: () => Promise<AuditResealPlan | null>; onSubmit: (fingerprint: string, note: string) => Promise<ResealOutcome> }) {
+export function AuditResealDialog({ onSubmit, ...props }: ResealProps) {
+    // 送出去、還沒有結果的，被要求確認是本人的那一段也算。/ Sent, with no result yet; being asked to confirm it's them is part of it.
+    const [sending, setSending] = useState(false);
+    const submit = useCallback(
+        async (fingerprint: string, note: string) => {
+            setSending(true);
+            try {
+                return await onSubmit(fingerprint, note);
+            } finally {
+                setSending(false);
+            }
+        },
+        [onSubmit],
+    );
+    // 每次打開都重新掛載：試算、說明、錯誤都不會留到下一次。送出後關掉的留著，再打開看得到它做到哪，也不能再送一次。
+    // Remounted per open: plan, note and errors never carry over. One closed after it was sent stays: opened again it shows how far it is, and can't be sent a second time.
+    return props.open || sending ? <ResealForm {...props} busy={sending} onSubmit={submit} /> : null;
+}
+
+function ResealForm({ open, onClose, waits, load, onSubmit, busy }: ResealProps & { busy: boolean }) {
     const { t, locale } = useI18n();
-    const { showSuccess, showToast } = useToast();
+    const { showSuccess, showToast, showError } = useToast();
     const [plan, setPlan] = useState<AuditResealPlan | null>(null);
     const [loading, setLoading] = useState(true);
     const [note, setNote] = useState("");
     const [noteError, setNoteError] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [busy, setBusy] = useState(false);
     const n = (v: number) => v.toLocaleString(locale);
     const length = noteLength(note);
 
-    const fetchPlan = useCallback(async () => {
+    const fetchPlan = useCallback(
+        () =>
+            load().then((got) => {
+                setPlan(got);
+                setLoading(false);
+            }),
+        [load],
+    );
+    const planAgain = () => {
         setLoading(true);
-        setPlan(await load());
-        setLoading(false);
-    }, [load]);
+        void fetchPlan();
+    };
 
     useEffect(() => {
         void fetchPlan();
     }, [fetchPlan]);
 
-    const ready = !!plan && plan.canReseal;
+    // 看得到這個視窗時錯誤說在裡面，關掉了就用通知說。/ An error is told in the window while it can be seen, and in a toast once it is closed.
+    const seen = useRef(open);
+    useEffect(() => {
+        seen.current = open;
+        return () => {
+            seen.current = false;
+        };
+    }, [open]);
+    const fail = (why: string) => (seen.current ? setError(why) : showError(why));
+
+    const planning = waits.get("auditPlan") ?? null;
+    const ready = !!plan && !loading && plan.canReseal;
 
     const submit = async (e?: React.FormEvent) => {
         e?.preventDefault();
@@ -76,46 +109,50 @@ function ResealForm({ onClose, load, onSubmit }: { onClose: () => void; load: ()
             setNoteError(problem === "empty" ? t("health.reseal.noteEmpty") : t("health.ack.noteTooLong", { max: String(ACK_NOTE_MAX) }));
             return;
         }
-        setBusy(true);
         setError(null);
-        try {
-            const out = await onSubmit(plan.fingerprint, note);
-            switch (out.kind) {
-                case "ok": {
-                    const rows = out.resealed.reduce((s, r) => s + r.rehashed, 0);
-                    const lines = out.resealed.reduce((s, r) => s + r.retired, 0);
-                    showSuccess(t("health.reseal.done", { rows: n(rows), lines: n(lines) }));
-                    onClose();
-                    break;
-                }
-                case "cancelled":
-                    break;
-                case "changed":
-                    // 結果在你看的時候變了：換上新的試算，讓人再看一次。/ Changed meanwhile: show the new dry run to look at again.
-                    showToast(t("health.ack.changed"), "warning");
-                    void fetchPlan();
-                    break;
-                case "notAProblem":
-                    showToast(t("health.reseal.notAProblem"), "info");
-                    onClose();
-                    break;
-                case "note":
-                    setNoteError(out.message);
-                    break;
-                default:
-                    setError(out.message ?? t("health.reseal.failed"));
+        const out = await onSubmit(plan.fingerprint, note);
+        switch (out.kind) {
+            case "ok": {
+                const did = { rows: n(out.resealed.reduce((s, r) => s + r.rehashed, 0)), lines: n(out.resealed.reduce((s, r) => s + r.retired, 0)) };
+                if (out.intact) showSuccess(t("health.reseal.done", did));
+                else showToast(t("health.reseal.doneNotIntact", did), "warning");
+                onClose();
+                break;
             }
-        } finally {
-            setBusy(false);
+            case "cancelled":
+                break;
+            case "changed":
+                // 結果在你看的時候變了：換上新的試算，讓人再看一次。/ Changed meanwhile: show the new dry run to look at again.
+                showToast(t("health.ack.changed"), "warning");
+                if (seen.current) planAgain();
+                break;
+            case "notAProblem":
+                showToast(t("health.reseal.notAProblem"), "info");
+                onClose();
+                break;
+            case "cannotVerify":
+                fail(t("health.reseal.cannotVerify"));
+                break;
+            case "note":
+                setNoteError(out.message);
+                break;
+            case "lost":
+                fail(t("api.cutNoResult"));
+                break;
+            default:
+                fail(out.message ?? t("health.reseal.failed"));
         }
     };
 
     const totals = plan ? resealTotals(plan) : null;
     const history = plan ? groupReseals(plan.reseals) : [];
+    const inTables = totals ? t(totals.tables === 1 ? "health.reseal.flow.foundSubOne" : "health.reseal.flow.foundSub", { n: String(totals.tables) }) : "";
+    const whyNot = plan && !plan.canReseal ? t(plan.status === "warn" ? "health.reseal.cannotVerify" : "health.reseal.nothing") : null;
+    const planned = plan ? (whyNot ?? [t("health.reseal.flow.found"), inTables].join(t("health.reseal.listSeparator"))) : t("health.reseal.loadFailed");
 
     return (
         <Modal
-            isOpen
+            isOpen={open}
             onClose={onClose}
             title={t("health.reseal.title")}
             description={t("health.reseal.description")}
@@ -124,8 +161,10 @@ function ResealForm({ onClose, load, onSubmit }: { onClose: () => void; load: ()
             size="2xl"
             footer={
                 <>
+                    {plan && <FooterWait what="auditPlan" wait={planning} />}
+                    <FooterWait what="auditReseal" wait={waits.get("auditReseal") ?? null} />
                     <Button type="button" variant="outline" onClick={onClose}>
-                        {t("common.cancel")}
+                        {t(busy ? "common.close" : "common.cancel")}
                     </Button>
                     <Button type="submit" form="audit-reseal-form" variant="destructive" disabled={busy || !ready}>
                         {busy && <Loader2 className="animate-spin" aria-hidden />}
@@ -134,20 +173,19 @@ function ResealForm({ onClose, load, onSubmit }: { onClose: () => void; load: ()
                 </>
             }
         >
+            {/* 試算的結果唸一次：等的那一行收掉之後，換上來的內容不會自己被唸出來。/ What the dry run came to is read out: once the waiting line is gone, what takes its place wouldn't be. */}
+            <Aloud>{!loading && planned}</Aloud>
             {loading && !plan ? (
-                <p className="flex items-center justify-center gap-2 py-8 text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" aria-hidden />
-                    {t("health.reseal.loading")}
-                </p>
+                <div className="py-4">{planning && <ServerWaitLine what="auditPlan" wait={planning} className="text-sm" />}</div>
             ) : !plan ? (
                 <Callout tone="danger">
                     {t("health.reseal.loadFailed")}{" "}
-                    <Button type="button" variant="link" size="xs" className="h-auto px-0 text-foreground underline" onClick={() => void fetchPlan()}>
+                    <Button type="button" variant="link" size="xs" className="h-auto px-0 text-foreground underline" onClick={planAgain}>
                         {t("health.reseal.retry")}
                     </Button>
                 </Callout>
             ) : !plan.canReseal ? (
-                <Callout tone={plan.status === "warn" ? "warning" : "info"}>{t(plan.status === "warn" ? "health.reseal.cannotVerify" : "health.reseal.nothing")}</Callout>
+                <Callout tone={plan.status === "warn" ? "warning" : "info"}>{whyNot}</Callout>
             ) : (
                 <form id="audit-reseal-form" onSubmit={(e) => void submit(e)} className="space-y-5">
                     <FlowPath>
@@ -155,7 +193,7 @@ function ResealForm({ onClose, load, onSubmit }: { onClose: () => void; load: ()
                             compact
                             icon={ScanSearch}
                             title={t("health.reseal.flow.found")}
-                            sub={t(totals!.tables === 1 ? "health.reseal.flow.foundSubOne" : "health.reseal.flow.foundSub", { n: String(totals!.tables) })}
+                            sub={inTables}
                             state="failed"
                             stateText={t("health.status.fail")}
                         />
@@ -216,7 +254,7 @@ function ResealForm({ onClose, load, onSubmit }: { onClose: () => void; load: ()
                             }}
                         />
                     </Field>
-                    {error && <Callout tone="danger">{error}</Callout>}
+                    {error && <Callout ref={intoView} role="alert" tone="danger" className="scroll-mb-5">{error}</Callout>}
                 </form>
             )}
         </Modal>
