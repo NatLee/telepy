@@ -244,7 +244,7 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
         }
         let status = resp.status().as_u16();
         if let Some(line) = request.record(&call, status, None) {
-            request.state.gateway.event("token_call", None, None, call.tunnel_id, line).await;
+            request.state.gateway.event_about(Some(call.caller.user.id), "token_call", None, None, call.tunnel_id, line).await;
         }
     }
     resp
@@ -306,7 +306,7 @@ impl Drop for TokenRequest {
         let (status, why) = if std::thread::panicking() { (500, "the work stopped unexpectedly") } else { (499, "nobody waited for the answer") };
         if let Some(line) = self.record(&call, status, Some(why)) {
             let gateway = self.state.gateway.clone();
-            runtime.spawn(async move { gateway.event("token_call", None, None, call.tunnel_id, line).await });
+            runtime.spawn(async move { gateway.event_about(Some(call.caller.user.id), "token_call", None, None, call.tunnel_id, line).await });
         }
     }
 }

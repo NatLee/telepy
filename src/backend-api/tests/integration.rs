@@ -65,6 +65,7 @@ mod lan_paths;
 mod laptop_device_host_key;
 mod leftovers;
 mod live_sessions;
+mod log_reads;
 mod logs_api;
 mod machine_identity;
 mod machine_tokens;

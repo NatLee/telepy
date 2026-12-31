@@ -62,4 +62,6 @@ async fn terminal_and_file_manager_sessions_are_logged_with_their_duration() {
     ws.close(None).await.unwrap();
     let close = wait_event(&lab, &alice.token, id, "files_close").await;
     assert!(close["message"].as_str().unwrap().contains(" closed after "), "{close}");
+    let sessions = common::log::about(&lab.app, &["terminal_open", "terminal_close", "files_open", "files_close"]).await;
+    assert_eq!(sessions, ["files_close alice", "files_open alice", "terminal_close alice", "terminal_open alice"]);
 }

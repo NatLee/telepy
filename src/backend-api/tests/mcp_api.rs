@@ -1043,6 +1043,7 @@ async fn agent_browsers_are_remote_browser_sessions() {
     // 誰、從哪裡進來的，跟別的紀錄同一個寫法：app 的名稱是它自己取的。/ Who and by what way in, as in every other line: an app chooses its own name.
     let opened = events.as_array().unwrap().iter().find(|e| e["event"] == "browser_open").unwrap()["message"].as_str().unwrap().to_string();
     assert!(opened.starts_with("Remote browser by admin via the app \"Test Agent\" (sign-in ") && opened.contains(") as "), "{opened}");
+    assert_eq!(common::log::about(app, &["browser_open", "browser_close"]).await, ["browser_close admin", "browser_open admin"]);
 
     // 撤銷 grant → 開著的瀏覽器立刻關。/ Revoking the grant closes its browsers at once.
     // 這個瀏覽器也受網站的剪貼簿上限限制。/ The site's clipboard limit applies to this browser too.

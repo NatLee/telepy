@@ -513,7 +513,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     };
     state
         .gateway
-        .event("proxy_open", None, None, Some(t.id), format!("{}: proxy through the device as {} opened", session.who, bare_or_quoted(&account)))
+        .event_about(Some(session.user_id), "proxy_open", None, None, Some(t.id), format!("{}: proxy through the device as {} opened", session.who, bare_or_quoted(&account)))
         .await;
     notify(state, &session, "PROXY-SESSION-OPENED", None);
     Ok((session, max))
@@ -532,7 +532,7 @@ pub async fn close(state: &AppState, session: &Arc<ProxySession>, reason: &str) 
     let mut msg = close_summary(&session.who, &session.account, reason, Traffic { connections: session.total.load(Ordering::Relaxed), up: session.up.load(Ordering::Relaxed), down: session.down.load(Ordering::Relaxed) }, &targets, more);
     let (refused, refused_count) = session.refused.lock().map(|r| (r.0.clone(), r.1)).unwrap_or_default();
     msg.push_str(&refused_note(refused_count, &refused));
-    state.gateway.event("proxy_close", None, None, Some(session.tunnel_id), msg).await;
+    state.gateway.event_about(Some(session.user_id), "proxy_close", None, None, Some(session.tunnel_id), msg).await;
     notify(state, session, "PROXY-SESSION-CLOSED", Some(reason));
     true
 }

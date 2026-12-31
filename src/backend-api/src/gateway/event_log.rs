@@ -48,11 +48,16 @@ impl Lines {
     /// `conn` 是那個改動的交易。通道那時候的 port 跟著記下來，之後換了號碼、整條刪了也還查得到。
     /// `conn` is that change's transaction. The port the tunnel has by then is kept with the line, for when its number changes or it is gone.
     pub async fn tell(&mut self, conn: &mut SqliteConnection, kind: &str, tunnel_id: Option<i64>, line: &str) -> sqlx::Result<()> {
+        self.tell_about(conn, None, kind, tunnel_id, line).await
+    }
+
+    /// 同 [`Self::tell`]，說的是 `about`（[`EventLog::event_about`]）。/ Like [`Self::tell`], and it is about `about` ([`EventLog::event_about`]).
+    pub async fn tell_about(&mut self, conn: &mut SqliteConnection, about: Option<i64>, kind: &str, tunnel_id: Option<i64>, line: &str) -> sqlx::Result<()> {
         let port = match tunnel_id.filter(|_| self.in_the_table) {
             Some(id) => crate::db::tunnels::number_of(&mut *conn, id).await?.and_then(|port| u16::try_from(port).ok()),
             None => None,
         };
-        let (message, row) = row(kind, None, port, tunnel_id, line);
+        let (message, row) = row(about, kind, None, port, tunnel_id, line);
         let id = if self.in_the_table { Some(audit_chain::append_on(conn, Table::Gateway, &row).await?) } else { None };
         self.told.push((id, message));
         Ok(())
@@ -95,6 +100,11 @@ impl LoggedChange {
         self.lines.tell(&mut self.tx, kind, tunnel_id, line).await
     }
 
+    /// 同 [`Self::tell`]，說的是 `about`（[`EventLog::event_about`]）。/ Like [`Self::tell`], and it is about `about` ([`EventLog::event_about`]).
+    pub async fn tell_about(&mut self, about: Option<i64>, kind: &str, tunnel_id: Option<i64>, line: &str) -> sqlx::Result<()> {
+        self.lines.tell_about(&mut self.tx, about, kind, tunnel_id, line).await
+    }
+
     pub async fn commit(self) -> sqlx::Result<()> {
         self.tx.commit().await?;
         self.lines.committed().await;
@@ -118,12 +128,23 @@ impl EventLog {
     /// A structured event. `kind` is for programs, and every one is listed in [`kinds::KINDS`]. The message is made one line and kept to a length:
     /// names people chose are in it. One the database can't take is noted in the backend's own log and fails nothing.
     pub async fn event(&self, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) {
-        let _ = self.record(kind, peer, port, tunnel_id, message).await;
+        self.event_about(None, kind, peer, port, tunnel_id, message).await;
+    }
+
+    /// 同 [`Self::event`]，說的是一個人（`about`）：他做的，或對他的東西做的（他的 session 被誰結束了、他的權限怎麼變）。那個人讀得到這一行，通道不歸他管也一樣；
+    /// 別的看得到通道的人讀不到（[`super::readers`]）。
+    /// Like [`Self::event`], about a person (`about`): what they did, or what was done to what is theirs (who ended their session, how their access changed). They
+    /// may read the line on a tunnel they don't manage too, and nobody else who only sees that tunnel may ([`super::readers`]).
+    pub async fn event_about(&self, about: Option<i64>, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) {
+        let _ = self.write(row(about, kind, peer, port, tunnel_id, &message)).await;
     }
 
     /// 同 [`Self::event`]，寫不進資料庫時說為什麼。/ Like [`Self::event`], and says why when the database can't take it.
     pub async fn record(&self, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) -> anyhow::Result<()> {
-        let (message, row) = row(kind, peer, port, tunnel_id, &message);
+        self.write(row(None, kind, peer, port, tunnel_id, &message)).await
+    }
+
+    async fn write(&self, (message, row): (String, Row)) -> anyhow::Result<()> {
         let due = self.prune_is_due();
         let db = self.db.clone();
         // 寫進資料庫的這幾步自己跑到完：叫這裡的可能是一條正要被關掉的連線的 handler（`Gateway::close` 會把它整個丟掉），
@@ -198,10 +219,16 @@ impl EventLog {
     }
 }
 
+/// 資料庫的那一列：欄位，和各放什麼。/ The row for the database: its columns, and what goes into each.
+type Row = Vec<(&'static str, Field)>;
+
 /// 資料庫的那一列，和收成一行、剪到長度的訊息。/ The row for the database, and the message made one line and cut to its length.
-fn row(kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: &str) -> (String, [(&'static str, Field); 6]) {
+fn row(about: Option<i64>, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: &str) -> (String, Row) {
     debug_assert!(kinds::KINDS.contains(&kind), "{kind} is not listed in gateway/kinds.rs");
+    debug_assert!(about.is_some() || !kinds::ABOUT_SOMEBODY.contains(&kind), "{kind} is about somebody: say whom (gateway/kinds.rs)");
     let message = crate::util::clip(&crate::util::one_line(message), MESSAGE_MAX_CHARS);
+    // 說到誰才寫那一欄：維護指令會在新版伺服器第一次啟動之前跑，那時資料庫還沒有它。/ That column only when it is about somebody: a command also runs before a new version's first start, and the database hasn't got it then.
+    let about = about.map(|person| ("about_user_id", Field::Int(Some(person))));
     let row = [
         ("at", Field::text(crate::util::now_db())),
         ("event", Field::text(kind)),
@@ -210,7 +237,7 @@ fn row(kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Optio
         ("tunnel_id", Field::Int(tunnel_id)),
         ("message", Field::text(message.as_str())),
     ];
-    (message, row)
+    (message, row.into_iter().chain(about).collect())
 }
 
 /// 先寫 prune 錨點再刪，雜湊鏈照樣驗得過。/ Behind a prune anchor, so the hash chain still verifies.
@@ -310,6 +337,27 @@ mod tests {
         assert!(audit_chain::verify(&db).await.unwrap().ok);
     }
 
+    /// 一行說的是誰，跟著那一行存起來，直接寫的和改動裡的都是；說的是誰不在鏈上，鏈照樣驗得過。
+    /// Whom a line is about is kept with it, for one written by itself and for one of a change; that is no part of the chain, which still verifies.
+    #[tokio::test]
+    async fn a_line_says_whom_it_is_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let db = Db::open(&config.db_path).await.unwrap();
+        crate::db::schema::ensure_schema(&db.write).await.unwrap();
+        let log = Arc::new(EventLog::new(&config, db.clone()));
+        log.event_about(Some(7), "terminal_open", None, Some(40001), Some(1), "ann opened a terminal".into()).await;
+        log.event("forward", None, Some(40001), Some(1), "the device is there".into()).await;
+        let mut change = log.change().await.unwrap();
+        change.tell_about(Some(8), "share", Some(1), "nat shared it with bob").await.unwrap();
+        change.tell("tunnel_created", Some(1), "nat made it").await.unwrap();
+        change.commit().await.unwrap();
+        let told: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT message, about_user_id FROM telepy_gateway_event ORDER BY id").fetch_all(&db.read).await.unwrap();
+        let want = [("ann opened a terminal", Some(7)), ("the device is there", None), ("nat shared it with bob", Some(8)), ("nat made it", None)];
+        assert_eq!(told, want.map(|(line, about)| (line.to_string(), about)));
+        assert!(audit_chain::verify(&db).await.unwrap().ok);
+    }
+
     /// 日誌寫不進去的時候：有人要求的改動跟著不成立；Telepy 自己收回的照樣成立，那一行只在文字檔裡。寫到一半的那一列（雜湊寫不進去）不會留在鏈上；SQLite 連那個改動都一起
     /// 退掉（磁碟滿了）也一樣收回。日誌好好的時候，收回的跟別的一樣有它的一行。
     /// When the log can't take a line: a change somebody asked for doesn't hold either, and what Telepy takes back by itself holds, its line in the text file alone.
@@ -363,5 +411,10 @@ mod tests {
         assert_eq!(messages(&db).await, ["the server's", "one", "two"]);
         assert!(!config.ssh_logs_path.exists());
         assert!(audit_chain::verify(&db).await.unwrap().ok);
+        // 新版的指令在新版伺服器第一次啟動之前跑：資料庫還沒有後來才加的那一欄，照樣寫得進去。
+        // A new version's command run before the new server's first start: the database hasn't got the column added since, and it is written all the same.
+        sqlx::query("ALTER TABLE telepy_gateway_event DROP COLUMN about_user_id").execute(&db.write).await.unwrap();
+        from_a_command(&config, lines()).await;
+        assert_eq!(messages(&db).await, ["the server's", "one", "two", "one", "two"]);
     }
 }

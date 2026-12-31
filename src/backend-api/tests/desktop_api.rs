@@ -556,6 +556,8 @@ async fn desktop_session_through_the_device() {
     let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop})).await;
     let stop = format!("/api/reverse/server/desktop/{}/stop", r.json["session_id"].as_str().unwrap());
     assert_eq!(common::log::said_of(app, &lab.admin_token, "session_ended", Method::POST, &stop, json!({})).await, ["admin ended alice's desktop session on pc"]);
+    let about = common::log::about(app, &["desktop_open", "desktop_close", "session_ended"]).await;
+    assert_eq!(about, ["desktop_close alice", "desktop_open alice", "session_ended alice"]);
     // 連著的停兩次：結束它的只有先到的那一次，所以日誌只有一行。後到的那一次，它還在收就也算停了，收完了就是沒有這個 session。
     // One that is connected, stopped twice: only the first ended it, so the log has one line. The other is told that it stopped while it is still winding up, and that there
     // is no such session once it is gone.

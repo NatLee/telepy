@@ -134,10 +134,10 @@ pub async fn open_for(state: &AppState, who @ Doer(user, by): &Doer, t: &Tunnel,
     })?;
     // 開好了就算數：要它的人這時才走，還是在清單上，那一行也寫。/ Open, it counts: when whoever asked goes away only now, it is on the list all the same and has its line.
     let line = format!("{by} opened the files of {}@{} (port {}) through {}@device with {said}", files.login, files.address, files.ssh_port, bare_or_quoted(&files.account));
-    let (state, port, tunnel) = (state.clone(), u16::try_from(t.reverse_port).ok(), t.id);
+    let (state, port, tunnel, about) = (state.clone(), u16::try_from(t.reverse_port).ok(), t.id, files.user_id);
     let opened = super::detached::to_the_end(async move {
         let files = files::register(&state, files);
-        state.gateway.event("lan_files", None, port, Some(tunnel), line).await;
+        state.gateway.event_about(Some(about), "lan_files", None, port, Some(tunnel), line).await;
         files
     });
     opened.await.map_err(|e| ApiError::internal(format!("The work stopped unexpectedly: {e}")))

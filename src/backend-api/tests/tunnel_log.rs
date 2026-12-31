@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use common::log::{api_token, code_now, different, everything, login, proof, said, set_up_totp, steps, tunnel, user_id, Commits};
+use common::log::{about, api_token, code_now, different, everything, login, proof, said, set_up_totp, steps, tunnel, user_id, Commits};
 use common::{line, lines_of, share, TestApp};
 use telepy_server::access_change::{settle_due, Change};
 use telepy_server::db;
@@ -200,6 +200,12 @@ async fn machines_on_the_lan() {
     .await;
     let (r, lines) = lines_of(&app, app.delete(&one, Some(&bob))).await;
     assert_eq!((r.status, lines), (StatusCode::NOT_FOUND, vec![]), "{}", r.text);
+    // 不管理通道的人也能加：那一行說的是他，不是主人。/ Somebody who doesn't manage the tunnel may add one too: the line is about them, not its owner.
+    let edna = app.login("edna", "pw").await;
+    share(&app.state, nas, user_id(&app, "bob").await, user_id(&app, "edna").await, Permission::Edit, &[]).await;
+    let lines = said(&app, &edna, Method::POST, &hosts, json!({"address": "192.168.1.7"})).await.1;
+    assert_eq!(lines, line("lan_host", "edna added the LAN host 192.168.1.7 behind nas"));
+    assert_eq!(about(&app, &["lan_host"]).await, ["lan_host bob", "lan_host edna"]);
 }
 
 /// 通道的設定：真的變了才有一行，再送一次一樣的就沒有。/ A tunnel's settings: a line when one really changes, none for the same again.

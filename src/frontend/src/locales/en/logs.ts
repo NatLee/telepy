@@ -3,7 +3,7 @@ export const logs = {
     // ── 日誌頁 / Logs page ─────────────────────────────────────────
     "logs.title": "SSH Server Logs",
     "logs.subtitle": "What happened on your tunnels: devices logging in and dropping off, refused attempts, sessions people opened, and who changed what.",
-    "logs.banner": "You see the tunnels you own or that are shared with you. Changes to a tunnel itself, its key list, login accounts and LAN hosts are shown only to those who manage it. Pick a tunnel to see only its history, and use the search box to filter by keyword, IP address or date.",
+    "logs.banner": "You see the tunnels you own or that are shared with you. On a tunnel you don't manage, that is what its device did and what concerns you; lines with the device's IP address also need a login account there. Pick a tunnel to see only its history, and use the search box to filter by keyword, IP address or date.",
     "logs.allTitle": "Audit log",
     "logs.allSubtitle": "Every tunnel on this server, whoever owns it, and what was changed for the whole site and its accounts: settings, administrators, roles and groups, feature access, ways to sign in and API tokens.",
     "logs.bannerAll": "Pick a tunnel (shown with its owner), or Site events for the ones that belong to no tunnel. Verify integrity checks that no audit record was changed or removed.",

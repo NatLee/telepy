@@ -42,6 +42,7 @@ use crate::client_ip::ClientMeta;
 use crate::command_rules::{self, Action, AgentApproval, Requester, Source};
 use crate::auth::mcp::{self as mcp_auth, McpAuthError, McpPrincipal};
 use crate::db;
+use crate::gateway::readers::Reader;
 use crate::oauth;
 use crate::permissions;
 use crate::state::AppState;

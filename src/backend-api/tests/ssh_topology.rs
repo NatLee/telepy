@@ -54,6 +54,7 @@ async fn one_device_many_users() {
     assert!(!boxm.any_login_with(&dave.key));
     let r = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", dev.tunnel_id), Some(&alice.token)).await;
     assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == "refused_direct"), "{}", r.text);
+    assert_eq!(common::log::about(&lab.app, &["refused_direct"]).await, ["refused_direct dave"]);
     // ADMIN sharee 管帳號清單，所以不需要在清單上：過得了 gateway，裝置再用 authorized_keys 決定（這裡放了她的金鑰）
     // An ADMIN sharee manages the allow-list, so needs no entry: passes the gateway; the device decides by authorized_keys
     let erin = lab.user("erin").await;

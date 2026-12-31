@@ -558,6 +558,7 @@ async fn unfinished_uploads_resume_safely_and_are_cleaned() {
     assert!(part_of(&c2, "c.iso").is_dir(), "a folder in its place is never removed");
     let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={id}"), Some(&alice.token)).await;
     assert!(events.json.as_array().unwrap().iter().any(|e| e["event"] == "files_upload_cleaned"), "{}", events.text);
+    assert_eq!(common::log::about(&lab.app, &["files_upload_cleaned"]).await, ["files_upload_cleaned alice"], "whoever began the upload");
     let (_, d) = start(&alice.token, json!({"path": "~/d.iso", "total": 30000, "local": {"name": "d.iso", "modified": 9}})).await;
     put(&alice.token, q("~/d.iso", &d, 0, 30000, ""), data[..10_000].to_vec()).await;
     age(&lab, d["upload"].as_str().unwrap(), chrono::Duration::hours(25)).await;

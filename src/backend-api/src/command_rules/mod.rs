@@ -386,7 +386,8 @@ pub async fn record_block(state: &AppState, r: &Requester, command: &str, rule: 
     }
     state
         .gateway
-        .event(
+        .event_about(
+            Some(r.user_id),
             "command_blocked",
             None,
             reverse_port(tunnel.as_ref()),
@@ -453,7 +454,8 @@ pub async fn request(state: &AppState, r: &Requester, command: &str, rule: &Rule
     );
     state
         .gateway
-        .event(
+        .event_about(
+            Some(r.user_id),
             "command_held",
             None,
             reverse_port(Some(&tunnel)),
@@ -536,7 +538,7 @@ async fn finish(state: &AppState, row: &EventRow, outcome: Outcome, by: Option<(
     };
     state
         .gateway
-        .event(kind, None, reverse_port(tunnel.as_ref()), Some(row.tunnel_id), format!("command request #{} from {}: {words}", row.id, row.username))
+        .event_about(Some(row.user_id), kind, None, reverse_port(tunnel.as_ref()), Some(row.tunnel_id), format!("command request #{} from {}: {words}", row.id, row.username))
         .await;
     Ok(updated)
 }

@@ -150,7 +150,7 @@ Find it: a tunnel's page → **Logs**. For the whole site: **Admin → Audit log
 
 Every change leaves a line: who made it, and whether in the browser, with an API token, an app or the `telepy` command line. A tunnel's log covers the tunnel itself (made, renamed, deleted), its login accounts, the LAN hosts behind it, its settings, its keys and who it's shared with, next to its connections and sessions. Pressing Save without changing anything leaves nothing.
 
-Changes to the tunnel itself, its login accounts, its key list and the LAN hosts behind it can be read only by the tunnel's owner, its ADMIN sharees and administrators. The rest, such as who opened a terminal and as which account, is for everyone the tunnel is shared with. A deleted tunnel's log stays, but from then on only administrators can open it, in the Audit log.
+What a person did, and what others did to their session or their access, is there for that person, the tunnel's owner, its ADMIN sharees and administrators to read. Anyone else the tunnel is shared with isn't told who opened a terminal, what was changed or who else it's shared with. What the device did (it came online, went offline or stopped answering) is for everyone the tunnel is shared with, except that a line with the device's IP address is only for those who manage the tunnel or have a login account there. A line about the LAN behind it needs **LAN discovery**, for the owner too. A deleted tunnel's log stays, but from then on only administrators can open it, in the Audit log.
 
 ![A tunnel's log: who changed what, and by which way in](images/en/tunnel-log.png)
 
@@ -162,7 +162,7 @@ Find it: **Keys → How it works**.
 
 Your key → the device's key list → the accounts you may use there (and picked) → each account's `authorized_keys`. Telepy only removes keys it added itself, and if you lose access, your keys come off again.
 
-A tunnel's **Logs** say who put which key on the device's list and for which accounts, who took one off, and who removed keys from a file on the device by hand. A key that came through a key group is marked as such. These lines are for the tunnel's owner, its ADMIN sharees and administrators: nobody else is shown other people's keys.
+A tunnel's **Logs** say who put which key on the device's list and for which accounts, who took one off, and who removed keys from a file on the device by hand. A key that came through a key group is marked as such. A line like that is for whoever made the change, the tunnel's owner, its ADMIN sharees and administrators: nobody else is shown other people's keys.
 
 ![Where your public key goes: list, allowed accounts, authorized_keys](images/en/key-placement.png)
 

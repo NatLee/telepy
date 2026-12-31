@@ -188,6 +188,8 @@ async fn rustdesk_session_is_bridged_through_the_device() {
     let r = app.post(&format!("/api/reverse/server/{id}/rustdesk/start"), Some(&alice.token), json!({"username": "ubuntu", "port": rd_port})).await;
     let stop = format!("/api/reverse/server/rustdesk/{}/stop", r.json["session_id"].as_str().unwrap());
     assert_eq!(common::log::said_of(app, &lab.admin_token, "session_ended", Method::POST, &stop, json!({})).await, ["admin ended alice's rustdesk session on pc"]);
+    let about = common::log::about(app, &["rustdesk_open", "rustdesk_close", "session_ended"]).await;
+    assert_eq!(about, ["rustdesk_close alice", "rustdesk_open alice", "session_ended alice"]);
     // 連著的停兩次：結束它的只有先到的那一次，所以日誌只有一行。後到的那一次，它還在收就也算停了，收完了就是沒有這個 session。
     // One that is connected, stopped twice: only the first ended it, so the log has one line. The other is told that it stopped while it is still winding up, and that there
     // is no such session once it is gone.
@@ -469,6 +471,7 @@ async fn rustdesk_file_operations_are_relayed_and_audited() {
         format!("RustDesk could not delete file /root/denied.txt: \"Permission denied (os error 13)\" by alice (session {short})"),
     ], "{ev:?}");
     assert_eq!(of("rustdesk_file_rename"), vec![format!("RustDesk renamed /home/ubuntu/notes.txt to ../shared/notes.txt by alice (session {short})")]);
+    assert_eq!(common::log::about(app, &["rustdesk_file_delete", "rustdesk_file_rename"]).await, ["rustdesk_file_delete alice", "rustdesk_file_rename alice"]);
     assert!(ev.iter().all(|e| !e["message"].as_str().unwrap_or("").contains("/home/ubuntu/new")), "creating a folder is not an audit event");
 
     // 畫面 session 上送檔案動作 → 4403。/ A file action on the screen session is refused.

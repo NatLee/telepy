@@ -63,6 +63,8 @@ pub async fn webhook_started(state: &AppState, tunnel_id: i64, user_id: i64, use
 pub struct ConsoleSession {
     kind: ConsoleKind,
     tunnel_id: i64,
+    /// 開它的人：兩筆說的都是他。/ Who opened it; both lines are about them.
+    user_id: i64,
     port: Option<u16>,
     what: String,
     id: String,
@@ -90,26 +92,22 @@ pub fn closed_message(what: &str, secs: u64, id: &str) -> String {
 
 impl ConsoleSession {
     /// 記開始。`what` = 給 [`describe`] 的說明（區網終端機傳完整的那句）。/ Record the start.
-    pub async fn open(state: &AppState, kind: ConsoleKind, tunnel_id: i64, what: String) -> Self {
+    pub async fn open(state: &AppState, kind: ConsoleKind, tunnel_id: i64, user_id: i64, what: String) -> Self {
         let id = crate::util::random_alnum(8).to_lowercase();
         let port = db::tunnels::by_id(&state.db, tunnel_id).await.ok().flatten().and_then(|t| u16::try_from(t.reverse_port).ok());
-        state.gateway.event(kind.open_event(), None, port, Some(tunnel_id), format!("{what} (session {id})")).await;
-        Self { kind, tunnel_id, port, what, id, started: Instant::now() }
+        state.gateway.event_about(Some(user_id), kind.open_event(), None, port, Some(tunnel_id), format!("{what} (session {id})")).await;
+        Self { kind, tunnel_id, user_id, port, what, id, started: Instant::now() }
     }
 
-    /// 開始事件的說明 + 隧道名稱（呼叫端只有 id 時）。/ Convenience: look up the tunnel name and describe.
-    pub async fn open_for(state: &AppState, kind: ConsoleKind, tunnel_id: i64, user: &str, account: Option<&str>) -> Self {
-        Self::open_for_with(state, kind, tunnel_id, user, account, None).await
-    }
-
-    /// 同 [`open_for`]，說明後面加一句（遠端瀏覽器：「opened at 192.168.1.10:8080」）。/ Same, with a note appended.
-    pub async fn open_for_with(state: &AppState, kind: ConsoleKind, tunnel_id: i64, user: &str, account: Option<&str>, note: Option<&str>) -> Self {
+    /// 開始事件的說明 + 隧道名稱（呼叫端只有 id 時），後面可以加一句（遠端瀏覽器：「opened at 192.168.1.10:8080」）。`user`：(編號, 名字)。
+    /// Convenience: looks up the tunnel name and describes, with a note appended if there is one. `user`: (id, name).
+    pub async fn open_for_with(state: &AppState, kind: ConsoleKind, tunnel_id: i64, (user_id, user): (i64, &str), account: Option<&str>, note: Option<&str>) -> Self {
         let name = db::tunnels::by_id(&state.db, tunnel_id).await.ok().flatten().map(|t| t.host_friendly_name).unwrap_or_else(|| format!("#{tunnel_id}"));
         let mut what = describe(kind, user, account, &name);
         if let Some(n) = note {
             what = format!("{what}, {n}");
         }
-        Self::open(state, kind, tunnel_id, what).await
+        Self::open(state, kind, tunnel_id, user_id, what).await
     }
 
     /// 記結束（含持續時間）。/ Record the end with the duration.
@@ -123,7 +121,7 @@ impl ConsoleSession {
         if let Some(note) = note {
             msg = format!("{msg}; {note}");
         }
-        state.gateway.event(self.kind.close_event(), None, self.port, Some(self.tunnel_id), msg).await;
+        state.gateway.event_about(Some(self.user_id), self.kind.close_event(), None, self.port, Some(self.tunnel_id), msg).await;
     }
 }
 

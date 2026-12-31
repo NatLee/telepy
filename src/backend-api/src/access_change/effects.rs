@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::actor::{Actor, Via};
 use super::apply::Change;
-use super::headlines::headlines;
+use super::headlines::{headlines, Headline};
 use super::lines::{Line, Shift};
 use super::permit::AccessTx;
 use super::told::told as notice;
@@ -47,8 +47,8 @@ impl<'a> Round<'a> {
     pub async fn write(change: &mut LoggedChange, (before, after): (World, &World), differ: fn(&World, &World) -> Vec<Line>, actor: &'a Actor, changes: &'a [Change]) -> Result<Round<'a>, WriteError> {
         let after = access_world::write(&mut AccessTx::of(change.conn()), &before, after).await?;
         let round = Round { lines: differ(&before, &after), before, after, actor, changes };
-        for (kind, tunnel, line) in round.log() {
-            change.tell(kind, tunnel, &line).await?;
+        for told in round.log() {
+            change.tell_about(told.about, told.kind, told.tunnel, &told.text).await?;
         }
         // 指向一個群組的登入規則跟著它走。規則是管理員設的，所以少了幾條要說，排在刪掉它的那一行後面。
         // The sign-in rules pointing at a group go with it. Administrators made those, so how many went is told, after the line about its deletion.
@@ -60,17 +60,23 @@ impl<'a> Round<'a> {
         Ok(round)
     }
 
-    /// 日誌裡的每一行：（種類, 通道, 內容）。改動本身的先說；每個人一行，已經說過這個人的不再說。
-    /// Every line for the log: (kind, tunnel, text). The change itself comes first; then a line for each person, unless one above told of them already.
-    fn log(&self) -> Vec<(&'static str, Option<i64>, String)> {
+    /// 日誌裡的每一行。改動本身的先說；每個人一行，已經說過這個人的不再說。
+    /// Every line for the log. The change itself comes first; then a line for each person, unless one above told of them already.
+    fn log(&self) -> Vec<Headline> {
         let headlines = headlines(&self.before, &self.after, self.actor, self.changes);
         let told: BTreeSet<_> = headlines.iter().filter_map(|h| h.tunnel.zip(h.about)).collect();
-        let each = self.lines.iter().filter_map(|line| match self.ran_out(line) {
-            Some((accounts, level)) => Some(("access_request", format!("temporary access for {} ended: {}", self.after.name(line.person), words::asked(&accounts, 0, level)))),
-            None => (!told.contains(&(line.tunnel, line.person))).then(|| ("share", words::line(line, &self.before, &self.after, self.actor, self.changes))),
-        }.map(|(kind, text)| (kind, Some(line.tunnel), text)));
-        let each: Vec<_> = each.collect();
-        headlines.into_iter().map(|h| (h.kind, h.tunnel, h.text)).chain(each).collect()
+        let each = self.lines.iter().filter_map(|line| {
+            let (kind, text) = match self.ran_out(line) {
+                Some((accounts, level)) => ("access_request", format!("temporary access for {} ended: {}", self.after.name(line.person), words::asked(&accounts, 0, level))),
+                None if told.contains(&(line.tunnel, line.person)) => return None,
+                None => ("share", words::line(line, &self.before, &self.after, self.actor, self.changes)),
+            };
+            Some(Headline { kind, tunnel: Some(line.tunnel), text, about: Some(line.person) })
+        });
+        // 不管理通道的人自己做的（退出一個群組、刪掉自己暫停中的群組）：說的是他，不然他讀不到自己做了什麼。
+        // Done by somebody who doesn't manage the tunnel (leaving a group, deleting a paused one of theirs): it is about them, or they couldn't read what they did.
+        let doer = |tunnel: Option<i64>| self.actor.id().filter(|me| tunnel.is_some_and(|t| !self.before.manages(t, *me)));
+        headlines.into_iter().map(|h| Headline { about: h.about.or_else(|| doer(h.tunnel)), ..h }).chain(each).collect()
     }
 
     /// 提交之後的事。`told`：路由自己會通知的人。/ What comes after the commit. `told`: the people the route tells itself.

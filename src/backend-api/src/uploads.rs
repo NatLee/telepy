@@ -173,7 +173,7 @@ pub async fn reap_once(state: &AppState, now: DateTime<Utc>) -> usize {
                         crate::util::bare_or_quoted(&row.username),
                         RETENTION.as_secs() / 3600
                     );
-                    state.gateway.event("files_upload_cleaned", None, Some(port), Some(t.id), msg).await;
+                    state.gateway.event_about(Some(row.user_id), "files_upload_cleaned", None, Some(port), Some(t.id), msg).await;
                 }
             }
         }

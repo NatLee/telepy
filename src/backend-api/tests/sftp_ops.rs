@@ -188,6 +188,7 @@ async fn file_operations_over_the_shared_sftp_channel() {
     assert_eq!(edited, [format!("alice via API token \"ci\" edited {}/nested/b.txt as ubuntu (4.0 B)", real.display())]);
     let deleted = said_of(&lab.app, &ci, "files_delete", Method::POST, &url("delete"), json!({"paths": ["~/nested"]})).await;
     assert_eq!(deleted, [format!("alice via API token \"ci\" deleted 2 entries as ubuntu: {}/nested", real.display())]);
+    assert_eq!(common::log::about(&lab.app, &["files_edit", "files_delete"]).await, ["files_delete alice", "files_edit alice"]);
 
     // 同一個 gate：沒有允許帳號的被分享者什麼都不能做。/ Same gate as the terminal: no allowed account, no operation.
     lab.share(&alice, &dev, &bob, "view", &[]).await;

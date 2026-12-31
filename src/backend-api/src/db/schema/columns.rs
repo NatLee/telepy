@@ -328,6 +328,12 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     // `telepy-leave`): when, and from which address. A mark only, the tunnel stays; it goes when a forward registers again.
     ("authorized_keys_reverseserverauthorizedkeys", "left_at", "datetime NULL"),
     ("authorized_keys_reverseserverauthorizedkeys", "left_from", "varchar(64) NULL"),
+    // 這一行說的是誰：他做的，或對他的東西做的。那個人讀得到這一行，通道不歸他管也一樣（`gateway/readers.rs`）。沒說到誰的 = NULL：裝置自己
+    // 的事、只有管理的人做得了的事，和有這一欄之前寫的每一行。
+    // Whom a line is about: what they did, or what was done to what is theirs. They may read it, on a tunnel they don't manage too
+    // (`gateway/readers.rs`). NULL when it is about nobody: the device's own doing, what only somebody who manages the tunnel can do, and every
+    // line from before there was this column.
+    ("telepy_gateway_event", "about_user_id", "INTEGER NULL"),
 ];
 
 #[cfg(test)]

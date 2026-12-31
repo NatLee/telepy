@@ -186,16 +186,16 @@ async fn end(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<u
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 別人的 session 被誰結束了，寫進那條通道的日誌；回通道的名稱。自己的不寫：它自己關閉的那一行就說完了。那個人從哪裡連來的不寫：讀得到這一行的人，
-/// 不一定看得到那個位址。
-/// Who ended somebody else's session, in that tunnel's log; answers the tunnel's name. One's own isn't told: its own closing line says it. Nor is
-/// where that person came from: not everybody who reads the line may see that address.
+/// 別人的 session 被誰結束了，寫進那條通道的日誌；回通道的名稱。自己的不寫：它自己關閉的那一行就說完了。說的是那個人
+/// （不是結束它的人），所以他讀得到。
+/// Who ended somebody else's session, in that tunnel's log; answers the tunnel's name. One's own isn't told: its own closing line says it. The line is
+/// about that person, not about who ended it, so they may read it.
 pub(super) async fn tell_ended(state: &AppState, by: &Actor, (user_id, username): (i64, &str), kind: Kind, tunnel_id: i64) -> String {
     let tunnel = db::tunnels::by_id(&state.db, tunnel_id).await.ok().flatten();
     let port = tunnel.as_ref().and_then(|t| u16::try_from(t.reverse_port).ok());
     let name = tunnel.map_or_else(|| format!("#{tunnel_id}"), |t| t.host_friendly_name);
     if !by.is(user_id) {
-        state.gateway.event("session_ended", None, port, Some(tunnel_id), format!("{by} ended {}'s {} session on {name}", bare_or_quoted(username), kind.as_str())).await;
+        state.gateway.event_about(Some(user_id), "session_ended", None, port, Some(tunnel_id), format!("{by} ended {}'s {} session on {name}", bare_or_quoted(username), kind.as_str())).await;
     }
     name
 }

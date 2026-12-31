@@ -25,7 +25,7 @@ use crate::desktop::stats::fmt_bytes;
 use crate::presence::{Entry, Kind};
 use crate::rustdesk::codec::{self, FrameError};
 use crate::rustdesk::file_audit::{AuditEvent, FileAudit};
-use crate::rustdesk::{Kind as SessionKind, Role};
+use crate::rustdesk::{Kind as SessionKind, Role, Session};
 use crate::state::AppState;
 
 pub const CLOSE_NO_SESSION: u16 = 4404;
@@ -55,9 +55,9 @@ async fn next_binary(socket: &mut WebSocket) -> Option<Vec<u8>> {
     }
 }
 
-async fn write_audit(state: &AppState, tunnel_id: i64, events: Vec<AuditEvent>, tail: &str) {
+async fn write_audit(state: &AppState, session: &Session, events: Vec<AuditEvent>, tail: &str) {
     for e in events {
-        state.gateway.event(e.kind, None, None, Some(tunnel_id), format!("RustDesk {}{tail}", e.message)).await;
+        state.gateway.event_about(Some(session.user_id), e.kind, None, None, Some(session.tunnel_id), format!("RustDesk {}{tail}", e.message)).await;
     }
 }
 
@@ -148,7 +148,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     let opened = session.describe();
     tracing::info!(session = %session.id, "rustdesk: {opened}");
     let parent_note = session.parent.as_deref().map(|p| format!(", part of {}", short(p))).unwrap_or_default();
-    state.gateway.event("rustdesk_open", None, None, Some(session.tunnel_id), format!("{opened} (session {}{parent_note})", short(&session.id))).await;
+    state.gateway.event_about(Some(session.user_id), "rustdesk_open", None, None, Some(session.tunnel_id), format!("{opened} (session {}{parent_note})", short(&session.id))).await;
     if !files {
         crate::session_audit::webhook_started(&state, session.tunnel_id, session.user_id, &session.user_name, "rustdesk", None).await;
     }
@@ -183,7 +183,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     to_device = to_device.saturating_add(b.len() as u64);
                     if let Some(a) = audit.as_mut() {
                         if let Some(op) = codec::file_op(&b) {
-                            write_audit(&state, session.tunnel_id, a.on_action(&op), &audit_tail).await;
+                            write_audit(&state, &session, a.on_action(&op), &audit_tail).await;
                         }
                     }
                     // 這個寫入在 `select!` 的分支裡面：卡住的話（裝置不見了，而它的接收視窗剛好是 0，russh 不會醒），
@@ -231,7 +231,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         to_browser = to_browser.saturating_add(m.len() as u64);
                         if let Some(a) = audit.as_mut() {
                             if let Some(reply) = codec::file_reply(&m) {
-                                write_audit(&state, session.tunnel_id, a.on_reply(&reply), &audit_tail).await;
+                                write_audit(&state, &session, a.on_reply(&reply), &audit_tail).await;
                             }
                         }
                         if !super::send_until_stop(&mut socket, Message::Binary(m.into()), &session.stop).await {
@@ -272,7 +272,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     };
     let (reason, close_code) = super::why_it_ended(&state, dev, reason, close_code);
     if let Some(a) = audit.as_mut() {
-        write_audit(&state, session.tunnel_id, a.finish(), &audit_tail).await;
+        write_audit(&state, &session, a.finish(), &audit_tail).await;
     }
     let mut message = format!("{opened} closed after {} ({reason}, session {}; {} to the browser, {} to the device)", fmt_duration(connected_at.elapsed()), short(&session.id), fmt_bytes(to_browser), fmt_bytes(to_device));
     if let Some(why) = &refused {
@@ -282,7 +282,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         message.push_str(&format!("; {note}"));
     }
     tracing::info!(session = %session.id, "rustdesk: {message}");
-    state.gateway.event("rustdesk_close", None, None, Some(session.tunnel_id), message).await;
+    state.gateway.event_about(Some(session.user_id), "rustdesk_close", None, None, Some(session.tunnel_id), message).await;
     // 桌面那頭先收、名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒，而有些 VNC 伺服器一次只收一個人。
     // The desktop's side ends and the slot goes back before the goodbye, which a sleeping phone can hold up for seconds:
     // some VNC servers take one viewer at a time.

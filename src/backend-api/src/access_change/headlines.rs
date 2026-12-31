@@ -16,7 +16,7 @@ pub struct Headline {
     /// None = 不屬於哪一條通道。/ None = about no tunnel in particular.
     pub tunnel: Option<i64>,
     pub text: String,
-    /// 這一行已經說了這個人的，不必再寫一行。/ It tells of this person's access already, so they get no line of their own.
+    /// 說的是誰的存取：他讀得到這一行，也不必再為他另寫一行。/ Whose access it tells of: they may read the line, and need no other of their own.
     pub about: Option<i64>,
 }
 

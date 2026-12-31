@@ -387,7 +387,7 @@ async fn add_host(State(state): State<AppState>, Doer(user, by): Doer, Path(id):
             ApiError::from(e)
         }
     })?;
-    change.tell("lan_host", Some(t.id), &tunnel_log::host_added(&by, &t.host_friendly_name, &h)).await?;
+    change.tell_about(by.id(), "lan_host", Some(t.id), &tunnel_log::host_added(&by, &t.host_friendly_name, &h)).await?;
     change.commit().await?;
     notify_updated(&state, &t).await;
     let meta = db::lan::meta(&state.db, t.id).await?;
@@ -421,7 +421,7 @@ async fn update_host(State(state): State<AppState>, Doer(user, by): Doer, Path((
     )
     .await?;
     if let Some(line) = tunnel_log::host_changed(&by, &t.host_friendly_name, &was, &h) {
-        change.tell("lan_host", Some(t.id), &line).await?;
+        change.tell_about(by.id(), "lan_host", Some(t.id), &line).await?;
     }
     change.commit().await?;
     notify_updated(&state, &t).await;
@@ -436,7 +436,7 @@ async fn delete_host(State(state): State<AppState>, Doer(user, by): Doer, Path((
     let t = editable(&state, user.id, id).await?;
     let h = own_host(&state, t.id, host_id).await?;
     db::lan::delete(change.conn(), h.id).await?;
-    change.tell("lan_host", Some(t.id), &tunnel_log::host_removed(&by, &t.host_friendly_name, &h)).await?;
+    change.tell_about(by.id(), "lan_host", Some(t.id), &tunnel_log::host_removed(&by, &t.host_friendly_name, &h)).await?;
     change.commit().await?;
     notify_updated(&state, &t).await;
     Ok(StatusCode::NO_CONTENT)
@@ -722,7 +722,7 @@ pub async fn wake(state: &AppState, Doer(user, by): &Doer, t: &Tunnel, h: &LanHo
     let mac_s = lan::wake::mac_text(&mac);
     match sent {
         Ok(Some((tool, b))) => {
-            state.gateway.event("lan_wake", None, None, Some(t.id), format!("{by} sent a wake-up packet to {} (MAC {mac_s}) through the device, with {}", tunnel_log::host(h), bare_or_quoted(&tool))).await;
+            state.gateway.event_about(Some(user.id), "lan_wake", None, None, Some(t.id), format!("{by} sent a wake-up packet to {} (MAC {mac_s}) through the device, with {}", tunnel_log::host(h), bare_or_quoted(&tool))).await;
             Ok(json!({ "tool": tool, "broadcast": if b.is_empty() { Value::Null } else { json!(b) }, "mac": mac_s, "username": username }))
         }
         Ok(None) => Err(lan_error(

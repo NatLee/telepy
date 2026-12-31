@@ -216,7 +216,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     let mut signed_out: Option<String> = None;
     let opened = session.describe();
     tracing::info!(session = %session_id, connection = %connection_id, "desktop: {opened}");
-    state.gateway.event("desktop_open", None, None, Some(session.tunnel_id), format!("{opened} (session {})", short(&session_id))).await;
+    state.gateway.event_about(Some(session.user_id), "desktop_open", None, None, Some(session.tunnel_id), format!("{opened} (session {})", short(&session_id))).await;
     crate::session_audit::webhook_started(&state, session.tunnel_id, session.user_id, &session.user_name, "desktop", Some(&session.hop_username)).await;
 
     let (stream, mut from_guacd) = guacd.into_parts();
@@ -427,7 +427,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         message.push_str(&format!("; {note}"));
     }
     tracing::info!(session = %session_id, "desktop: {message}");
-    state.gateway.event("desktop_close", None, None, Some(session.tunnel_id), message).await;
+    state.gateway.event_about(Some(session.user_id), "desktop_close", None, None, Some(session.tunnel_id), message).await;
     // 桌面那頭先收、名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒，而有些 VNC 伺服器一次只收一個人。
     // The desktop's side ends and the slot goes back before the goodbye, which a sleeping phone can hold up for seconds:
     // some VNC servers take one viewer at a time.

@@ -387,7 +387,7 @@ pub async fn finish(state: &AppState, s: &LanFiles, ended: Ended<'_>) {
         Ended::By(by) => format!("{by} closed the {files} after {after}"),
         Ended::Because(why) => format!("The {files}, opened by {}, were closed after {after}: {why}", s.by),
     };
-    state.gateway.event("lan_files_close", None, u16::try_from(s.reverse_port).ok(), Some(s.tunnel_id), msg).await;
+    state.gateway.event_about(Some(s.user_id), "lan_files_close", None, u16::try_from(s.reverse_port).ok(), Some(s.tunnel_id), msg).await;
 }
 
 /// 開它的人自己關，不管這次是用哪個登入。/ Closed by the person who opened it, whichever sign-in they use this time.

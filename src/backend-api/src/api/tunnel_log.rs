@@ -83,7 +83,7 @@ pub fn changed(by: &Actor, was: &Seen, is: &Seen) -> Vec<(&'static str, String)>
 pub async fn tell_changed(change: &mut LoggedChange, by: &Actor, id: i64, was: &Seen) -> sqlx::Result<()> {
     let Some(is) = tunnels::seen(change.conn(), id).await? else { return Ok(()) };
     for (kind, line) in changed(by, was, &is) {
-        change.tell(kind, Some(id), &line).await?;
+        change.tell_about(by.id(), kind, Some(id), &line).await?;
     }
     Ok(())
 }
@@ -138,10 +138,10 @@ pub fn host_removed(by: &Actor, tunnel: &str, h: &LanHost) -> String {
     format!("{by} removed the LAN host {} behind {tunnel}", host(h))
 }
 
-/// 定時掃描要它做的事，跟之前的比；一樣的 = `None`，那也不必再存一次。跑過了沒、下次什麼時候不算。掃哪裡、用哪個帳號只說變了：讀得到這一行的人不一定能看那些。
+/// 定時掃描要它做的事，跟之前的比；一樣的 = `None`，那也不必再存一次。跑過了沒、下次什麼時候不算。掃哪裡、用哪個帳號只說變了，現在是什麼在網路頁上。
 /// `people`：以誰的身分掃，那個人叫什麼。
 /// What a scheduled rescan is to do, compared with before; `None` when it is the same, and then it needn't be saved again either. Whether it ran, and when it
-/// runs next, doesn't count. Where it looks and with which account are only said to have changed: not everybody who reads the line may see those. `people`: what
+/// runs next, doesn't count. Where it looks and with which account are only said to have changed; what they are now is on the Network page. `people`: what
 /// those it runs as are called.
 pub fn rescan(by: &Actor, tunnel: &str, was: Option<&LanSchedule>, is: &LanSchedule, people: &HashMap<i64, String>) -> Option<String> {
     let Some(was) = was else { return Some(format!("{by} set a LAN rescan of {tunnel} {}", how_often(is.every_secs))) };

@@ -389,6 +389,11 @@ async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
         assert_eq!(gateway.person_conns(), 0, "pass {pass}: and the connection is off the list at once");
         assert_eq!(logged(&lab, "session_ended", &format!("closed: {why}")).await, closed.saturating_add(1), "pass {pass}: the log says why, once");
     }
+    // 放掉轉發的那一行也說為什麼：那是她的金鑰的事，不是裝置自己的，只用這條通道的人讀不到。
+    // The line about the forward says why as well: that is about her key and not the device's own doing, so those who only use the tunnel don't read it.
+    assert!(logged(&lab, "forward_released", why).await > 0, "the forward's line says why");
+    let whose: Vec<Option<i64>> = sqlx::query_scalar("SELECT DISTINCT about_user_id FROM telepy_gateway_event WHERE event = 'forward_released' AND instr(message, ?) > 0").bind(why).fetch_all(&lab.app.state.db.read).await.unwrap();
+    assert_eq!(whose, [Some(alice.id)]);
     // 對方還停著，那條連線在 Telepy 這一邊已經真的結束了（不只是離開名單）。/ The other end is still stopped, and on
     // Telepy's side the connection has really ended (not just left the list).
     for _ in 0..200 {

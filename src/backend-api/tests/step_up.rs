@@ -78,6 +78,7 @@ async fn sensitive_tunnels_ask_for_a_fresh_confirmation() {
     assert!(!r.ok, "{r:?}");
     let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", dev.tunnel_id), Some(&alice.token)).await;
     assert!(events.json.as_array().unwrap().iter().any(|e| e["event"] == "step_up_required"), "{}", events.text);
+    assert_eq!(common::log::about(&lab.app, &["step_up_required"]).await, ["step_up_required alice"]);
 
     // 換 token：要第二因素（沒帶就 403 + 方法），帶了就拿到。/ Getting a token takes a second-factor proof.
     let r = lab.app.post("/api/auth/step-up", Some(&alice.token), json!({})).await;

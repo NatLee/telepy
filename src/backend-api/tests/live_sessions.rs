@@ -119,4 +119,5 @@ async fn live_sessions_can_be_seen_and_ended() {
     let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", dev.tunnel_id), Some(&alice.token)).await;
     let ended: Vec<&str> = events.json.as_array().unwrap().iter().filter(|e| e["event"] == "session_ended").filter_map(|e| e["message"].as_str()).filter(|m| !m.starts_with("Laptop SSH")).collect();
     assert_eq!(ended, ["carol ended bob's terminal session on box", "alice ended bob's ssh session on box"], "{}", events.text);
+    assert_eq!(common::log::about(&lab.app, &["session_ended", "terminal_open"]).await, ["session_ended bob", "terminal_open bob"]);
 }
