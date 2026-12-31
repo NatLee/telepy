@@ -397,6 +397,13 @@ impl Features {
         Ok(self.policy().await?.allowed(user, f))
     }
 
+    /// 這些人裡能用這個功能的。要把這個功能裡的事告訴人之前先問：關掉了的人看不到那些東西，也就不該從通知知道。
+    /// Which of these people may use this feature. Asked before anybody is told something from inside it: whoever has it turned off isn't shown those things and shouldn't learn of them from a notice.
+    pub async fn who_may(&self, f: Feature, people: Vec<i64>) -> sqlx::Result<Vec<i64>> {
+        let (policy, admins) = (self.policy().await?, db::users::superuser_ids(&self.db).await?);
+        Ok(people.into_iter().filter(|person| policy.resolve(*person, admins.contains(person), f).allowed).collect())
+    }
+
     /// [`Self::allowed`]，照資料庫現在的樣子，不看放著的那份：拿著寫入鎖要判一件事的時候用。剛提交的改動，快取要過一下才作廢。
     /// [`Self::allowed`] by the database as it is now, whatever is kept: for judging something while the write lock is held. A change that has just been committed takes a
     /// moment to clear what is kept.
