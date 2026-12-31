@@ -261,6 +261,14 @@ pub(super) fn entries(before: &World, after: &World, lines: &[Line], changes: &[
         let g = after.groups.get(&id).or(before.groups.get(&id))?;
         Some(json!({ "id": id, "name": g.label, "members": g.members.len(), "personal": g.maker.is_some(), "owner": g.maker.map(|by| after.name(by)) }))
     };
+    // 一條通道看一次就好：一個群組的分享改了，裡面每個人都是一筆。照名稱排。/ A tunnel is looked at once: when a group's share changes, everybody in it is an entry. By name.
+    let mut ways: BTreeMap<i64, BTreeMap<i64, BTreeSet<i64>>> = BTreeMap::new();
+    let mut letting_in = |tunnel: i64, id: i64| {
+        let of_all = ways.entry(tunnel).or_insert_with(|| after.groups_letting_in(tunnel));
+        let mut told: Vec<Value> = of_all.get(&id).into_iter().flatten().copied().filter_map(group).collect();
+        told.sort_by_cached_key(|g| g.at("name").as_str().map(str::to_lowercase));
+        told
+    };
     let mut reader = Reader::new(before, by.person.as_ref().map(|(me, _)| *me));
     let said = |e: Entry| {
         let every_moment = reader.hears_all(e.tunnel, e.who.person());
@@ -275,6 +283,7 @@ pub(super) fn entries(before: &World, after: &World, lines: &[Line], changes: &[
             "tunnel": tunnel(e.tunnel), "person": person, "group": group, "named": e.named,
             "more": e.steps.iter().any(|s| s.more), "before": now.map(|s| &s.before), "after": now.map(|s| &s.after),
             "later": later, "until": e.will.more_until(&e.was).map(db_to_iso_utc_z), "steps": every_moment.then_some(&e.steps),
+            "via_groups": e.who.person().filter(|_| every_moment).map(|id| letting_in(e.tunnel, id)),
         })
     };
     list(before, after, lines, changes, by).into_iter().map(said).collect()
@@ -448,6 +457,37 @@ mod tests {
         assert_ne!(mark(&carol_manages(EVENING), &edit_group(NIGHT_SHARE, Edit)), mark(&carol_manages(NEXT_WEEK), &edit_group(NIGHT_SHARE, Edit)), "erin has it as long as carol manages the tunnel");
     }
 
+    /// 每一刻只說給最多的那一個群組；要把人擋在外面，得知道每一個。/ A moment names only the group that gives the most; keeping somebody out takes every one of them.
+    #[test]
+    fn every_group_that_lets_somebody_in_is_named_not_only_the_one_that_gives_the_most() {
+        let own_view = || own(View, &[]);
+        let two = || nas().with_row(CAROL, own(Admin, &[])).with_ops(Edit, &[PI], &[BOB]).with_night(View, &[SU], &[BOB]);
+        let leads = |by: i64, ends: Option<&str>| nas().with_ops(Edit, &[PI], &[BOB]).with_group(LEADS, None, "Leads", &[BOB]).with_share(44, LEADS, by, Edit, &[PI], ends).with_row(BOB, own_view());
+        let leaves_night = Change::Members { group: NIGHT, edit: MemberEdit::Delta { add: [].into(), remove: [BOB].into() } };
+        let raise = Change::Edit { tunnel: NAS, person: BOB, level: Some(Edit), accounts: None, expires_at: None };
+        // carol 之後才管得了：到時候她的群組才算數。/ carol manages it only later, which is when her group counts.
+        let only_later = nas().with_ops(View, &[PI], &[BOB]).with_group(LEADS, None, "Leads", &[CAROL]).with_share(44, LEADS, ROOT, Admin, &[], None).with_row(CAROL, until(own_view(), NOON)).with_night(View, &[SU], &[BOB]);
+        let cases: Vec<(&str, World, Change, &[&str])> = vec![
+            ("one gives more than the other", two().with_row(BOB, own_view()), end(BOB), &["night-shift of carol", "ops"]),
+            ("both give the same", leads(ROOT, None), end(BOB), &["Leads", "ops"]),
+            ("one of them ends", leads(ROOT, Some(NOON)), end(BOB), &["Leads", "ops"]),
+            ("whoever shared it with a group doesn't have it through that", leads(BOB, None), end(BOB), &["ops"]),
+            ("a paused one doesn't count", two().with_row(CAROL, own(Edit, &[])).with_row(BOB, own_view()), end(BOB), &["ops"]),
+            ("one that counts for a while only", two().with_row(CAROL, raised(own_view(), Admin, NOON)).with_row(BOB, own_view()), end(BOB), &["night-shift of carol", "ops"]),
+            ("one that lets them in only later", only_later.with_row(BOB, own_view()), end(BOB), &["night-shift of carol", "ops"]),
+            ("their own share stays", two().with_row(BOB, own_view()), raise, &["night-shift of carol", "ops"]),
+            ("the group they leave is not among them", two(), leaves_night, &["ops"]),
+            ("in no group it is shared with", nas().with_ops(View, &[PI], &[DAVE]).with_row(BOB, own_view()), end(BOB), &[]),
+        ];
+        for (what, w, change, want) in cases {
+            let via = |by: &Actor| said_to(by, &w.clone().stored(), &change).into_iter().find(|e| e["person"]["username"] == "bob").unwrap_or_else(|| panic!("{what}: bob is on the list"))["via_groups"].clone();
+            let named = |g: &Value| format!("{}{}", g["name"].as_str().unwrap(), g["owner"].as_str().map(|by| format!(" of {by}")).unwrap_or_default());
+            assert_eq!(via(&Actor::web(ROOT, "root")).as_array().unwrap().iter().map(named).collect::<Vec<_>>(), want, "{what}");
+            // 別人在哪些群組裡，只說給管理通道的人。/ Which groups somebody else is in is told to those who manage the tunnel only.
+            assert_eq!(via(&Actor::web(FRANK, "frank")), Value::Null, "{what}");
+        }
+    }
+
     #[test]
     fn what_is_on_a_tunnel_out_of_reach_is_not_said() {
         // heidi 的群組還分享在 nas 上（暫停中），但 heidi 自己已經進不去了：那裡現在有哪些帳號，不再是 heidi 該知道的。
@@ -468,14 +508,14 @@ mod tests {
         let by_night = json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": "night-shift", "group_id": NIGHT, "personal": true, "owner": "carol" });
         assert_eq!(
             said(&w, &end(CAROL))[1],
-            json!({ "tunnel": nas, "person": { "id": ERIN, "username": "erin", "email": "erin@example.com" }, "group": null, "named": false, "more": false, "before": by_night, "after": null, "later": null, "until": null, "steps": [{ "from": null, "before": by_night, "after": null, "more": false }] })
+            json!({ "tunnel": nas, "person": { "id": ERIN, "username": "erin", "email": "erin@example.com" }, "group": null, "named": false, "more": false, "before": by_night, "after": null, "later": null, "until": null, "steps": [{ "from": null, "before": by_night, "after": null, "more": false }], "via_groups": [] })
         );
         let its_own = |level: &str| json!({ "permission_type": level, "every_account": false, "accounts": ["pi"], "expires_at": null, "group": null, "group_id": null, "personal": false, "owner": null });
         assert_eq!(
             said(&w, &edit_group(DAY_SHARE, Edit))[0],
             json!({
                 "tunnel": nas, "person": null, "group": { "id": DAY, "name": "day-shift", "members": 1, "personal": true, "owner": "heidi" },
-                "named": true, "more": true, "before": its_own("view"), "after": its_own("edit"), "later": null, "until": null, "steps": [{ "from": null, "before": its_own("view"), "after": its_own("edit"), "more": true }],
+                "named": true, "more": true, "before": its_own("view"), "after": its_own("edit"), "later": null, "until": null, "steps": [{ "from": null, "before": its_own("view"), "after": its_own("edit"), "more": true }], "via_groups": null,
             })
         );
     }

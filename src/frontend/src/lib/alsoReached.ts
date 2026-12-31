@@ -24,6 +24,14 @@ interface Moment extends Step {
     ends: string | null;
 }
 
+/** 讓一個人進得來的一個群組。/ A group that lets somebody in. */
+export interface WayIn {
+    id: number | null;
+    name: string;
+    /** 建立它的人，也就是能把人移出去的人；null = 管理員維護的。/ Who made it, so who can take people out of it; null = admins keep it. */
+    owner: string | null;
+}
+
 /** 清單上的一筆：一個人，或一個群組得到的（現在裡面不一定有人）。/ One entry: a person, or what a group is given (nobody may be in it now). */
 interface Change {
     person: { id: number; username: string } | null;
@@ -32,6 +40,8 @@ interface Change {
     /** 從現在起的每一刻，第一個是現在；`moves` = 裡面不一樣的那幾段。/ Every moment from now on, the first is now; `moves` = the stretches of it that differ. */
     moments: Moment[];
     moves: (Moment & Move)[];
+    /** 改了之後，會讓這個人進來的每一個群組；伺服器沒說 = 空的。/ With the change, every group that lets this person in; empty where the server doesn't tell. */
+    via: WayIn[];
 }
 
 /** 變得一樣的人寫成一行；`moves` = 從現在起的每一次改變。/ People who change alike, as one line; `moves` = every change from now on. */
@@ -50,8 +60,8 @@ export interface GoesBack {
     then: Fallback & Lasts;
     /** 「現在 → 之後」看不出來的：之後每一段跟不取消不一樣的，和那時照哪個群組。/ What "now → afterwards" can't show: every later stretch that differs from not stopping it, and the group they go by then. */
     later: (Move & { group: string | null })[];
-    /** 之後還會經由哪些別的群組進來。/ Which other groups let them in later on. */
-    others: string[];
+    /** 讓對方進得來的每一個群組，照著的那個在最前面：要完全擋在外面，每一個都得處理。/ Every group that lets them in, the one they go by first: keeping them out altogether takes every one. */
+    groups: WayIn[];
     /** 有一刻會比不取消多。/ At some moment it is more than without stopping it. */
     more: boolean;
 }
@@ -98,7 +108,8 @@ function parseChange(raw: Raw): Change[] {
     const steps = stepsOf(raw);
     // 原本照哪個群組；原本什麼都沒有，就看之後的。/ The group they went by; with nothing before, the one afterwards.
     const moments = steps.map((step): Moment => ({ ...parseStep(step), group: itself ?? text(obj(step.before ?? step.after).group), by: parseFallback({ ...obj(step.after), more: step.more, from: step.from }), ends: text(obj(step.before).expires_at) }));
-    return [{ person, named: raw.named === true, moments, moves: movesOf(moments) }];
+    const via = list(raw.via_groups).flatMap((g) => (typeof g.id === "number" && text(g.name) ? [{ id: g.id, name: String(g.name), owner: text(g.owner) }] : []));
+    return [{ person, named: raw.named === true, moments, moves: movesOf(moments), via }];
 }
 
 /** 畫一行要的那幾格。/ What a line is drawn from. */
@@ -170,18 +181,19 @@ export function goesBackTo(look: Look, person: number): GoesBack | null {
     const given = change ? change.moments.findIndex((moment) => moment.by !== null) : -1;
     const then = change?.moments[given];
     if (!change || !then?.by) return null;
-    const { groupId } = then.by;
     const [{ before, ends }, turn] = [change.moments[0], lasts(change.moments, "before")];
     // 群組給的一樣的話，能做的不會變，可是「自己的分享」就到它的期限。/ Where the group gives the same, nothing changes in what they can do, yet their own share is over at its end.
     const own: Lasts = ends !== null && (turn.until === null || Date.parse(ends) < Date.parse(turn.until)) ? { until: ends, turns: false } : turn;
     const gives = lasts(change.moments, "after", given);
-    const others = new Map(change.moments.flatMap(({ by }) => (by && by.groupId !== groupId ? [[by.groupId, by.group] as const] : [])));
+    // 每一刻只寫著給最多的那個群組；其他的要靠伺服器說。/ A moment names only the group that gives the most; the others are the server's to tell.
+    const [first, ...rest] = [then.by, ...change.moments.flatMap(({ by }) => by ?? [])].map((by): WayIn => ({ id: by.groupId, name: by.group, owner: by.owner }));
+    const groups = new Map([first, ...change.via, ...rest].map((group) => [group.id, group]));
     return {
         now: { ...before, ...own },
         // 沒有列出每一刻的，到什麼時候寫在群組給的那一份裡。/ Where the moments aren't listed, until when is written on what the group gives.
         then: { ...then.by, more: then.more && then.from === null, ...gives, until: gives.until ?? then.by.expiresAt },
         later: change.moves.filter((move) => move.from !== null).map((move) => ({ ...plain(move), group: move.by?.group ?? null })),
-        others: [...others.values()],
+        groups: [...groups.values()],
         more: change.moments.some((moment) => moment.more),
     };
 }

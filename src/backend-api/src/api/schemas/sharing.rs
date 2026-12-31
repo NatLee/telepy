@@ -256,6 +256,9 @@ pub struct AccessChange {
     /// 從現在起的每一刻，照時間排：第一個是現在，之後沒改的話會有的、或改完會有的，每變一次就一個。上面那幾格只說得出其中的兩刻。null = 不說給你：你管不了那條通道，說的也不是你。
     /// Every moment from now on, in order: the first is now, then one for each time that either what is held without the change or what is held with it changes. The fields above tell only two of them. null = not told to you: you don't manage that tunnel, and it isn't about you.
     pub steps: Option<Vec<AccessStep>>,
+    /// 改完之後，從現在起會讓這個人進來的每一個群組，照名稱排；他自己有分享、或別的群組給得更多也算：要把他擋在外面，每一個都得處理。每一刻說的 `group` 只是給最多的那一個。null = 這一筆說的是群組，或不說給你（跟 `steps` 一樣）。
+    /// With the change made, every group that lets this person in at some moment from now on, by name; also when they have a share of their own or another group gives more: keeping them out means dealing with each. The `group` of a moment is only the one that gives the most. null = the entry is about a group, or it isn't told to you (as with `steps`).
+    pub via_groups: Option<Vec<AccessChangeGroup>>,
 }
 
 /// 其中一刻。/ One of those moments.

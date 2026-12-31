@@ -133,10 +133,13 @@ pub(super) fn as_one<'a, 'v>(all: &'a [Stay<'v>]) -> Option<(Access, &'a [Stay<'
     Some((gives, rest))
 }
 
-/// 改了之後，先後給對方東西的每一個群組（編號），伺服器說得出來的那些。/ Every group (by its number) that gives them something with the change, at one moment or another, as far as the server tells.
+/// 改了之後，讓對方進得來的每一個群組（編號），伺服器說得出來的那些。每一刻只寫著給最多的那一個，其他的在 `via_groups`；沒有它的伺服器（3.3 以前），就只有每一刻寫著的。
+/// Every group (by its number) that lets them in with the change, at one moment or another, as far as the server tells. A moment names only the one that gives the most;
+/// the others are in `via_groups`, and a server without it (up to 3.3) tells of those the moments name.
 pub(super) fn groups_after(change: &Value) -> Vec<i64> {
     let steps = change.at("steps").as_array().into_iter().flatten().chain([change, change.at("later")]);
-    steps.filter_map(|step| step.at("after").at("group_id").as_i64()).collect()
+    let named = steps.map(|step| step.at("after").at("group_id"));
+    named.chain(change.at("via_groups").as_array().into_iter().flatten().map(|group| group.at("id"))).filter_map(Value::as_i64).collect()
 }
 
 /// 名單上的一列，現在和之後經由的每一個群組（編號）。/ Every group (by its number) that a row of a list comes through, now or later.
