@@ -77,7 +77,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.topic.vpnIntro": "telepy vpn 用裝置後面那個網路自己的位址連過去：每台主機、每個埠都行，不必一個埠一個埠轉發。這台電腦要有管理員權限才能加上網路裝置和路由；--check 可以先試，不需要管理員權限。",
     "cli.topic.setup": "登入與維護",
     "cli.need.sshKey": "你的 SSH 金鑰",
-    "cli.need.sshKeyHint": "執行系統的 OpenSSH，用你的個人 SSH 金鑰登入——金鑰要在那台裝置的金鑰清單上。",
+    "cli.need.sshKeyHint": "執行系統的 OpenSSH，用你的個人 SSH 金鑰登入：裝置的那個帳號要收這把金鑰（放上裝置的金鑰清單，Telepy 就會裝上去）。",
     "cli.need.join": "登入時要自己勾",
     "cli.need.joinHint": "telepy login 會要 tunnels:join，但同意頁預設不勾：請在那裡勾起來（或重新登入並勾選）。",
     "cli.need.delete": "登入時要自己勾，會先警告",
@@ -570,7 +570,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.flow.sshDevice": "它的 sshd 檢查你的金鑰",
     "cli.flow.p1": "CLI 的登入就是你：你的通道、你在上面能用的帳號、你的功能開關與指令規則——不會更多。",
     "cli.flow.p2": "在裝置上執行的指令（exec、cp、run）都經過 Telepy：指令規則有效，每次呼叫都有紀錄。",
-    "cli.flow.p3": "ssh、scp、sftp 是系統的 OpenSSH：telepy 只把設定與 Telepy 的主機金鑰寫進 ~/.ssh/telepy；登入用的是你的個人 SSH 金鑰，它必須在那台裝置的金鑰清單上。",
+    "cli.flow.p3": "ssh、scp、sftp 是系統的 OpenSSH：telepy 只把設定與 Telepy 的主機金鑰寫進 ~/.ssh/telepy；登入用的是你的個人 SSH 金鑰，裝置的那個帳號要收這把金鑰（放上裝置的金鑰清單，Telepy 就會裝上去）。",
     "cli.flow.p4": "裝置上什麼都不用裝。telepy logout，或在 API 頁把它登出，只會切斷 CLI。",
 
     "cli.ex.configTidy": "簡化你的 ~/.ssh/config",
