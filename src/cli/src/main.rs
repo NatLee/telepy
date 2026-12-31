@@ -2,6 +2,8 @@
 use telepy_cli::{color, complete, lang};
 
 fn main() {
+    #[cfg(windows)]
+    telepy_cli::xfer::pipes::forget_sshds();
     // Rust 預設忽略 SIGPIPE，輸出管線被關掉（`telepy ls | head`）時寫入只會得到錯誤（`outln!` 不 panic，但會照樣
     // 跑完）。改回預設：跟其他命令列工具一樣立刻安靜結束。子程序（ssh 等）本來就從預設開始，不受影響；網路連線
     // 不會收到 SIGPIPE（std 在 Linux 用 MSG_NOSIGNAL、在 macOS 設 SO_NOSIGPIPE）。

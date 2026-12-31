@@ -29,6 +29,17 @@ use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLI
 const KINDS: (&str, &str) = ("c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE", "AAAAAAICAwA=");
 const BUFFER: u32 = 256 * 1024;
 
+/// 拿掉從上面繼承來的那個變數；最先做，那時還沒有別的執行緒。沒有終端機的 SSH 登入裡，Windows 的 sshd 也用它說它自己開的
+/// 那幾條管子，留在環境裡。我們開的 `ssh.exe` 信了，就把我們接的管子當成那一種，從此不動，一個字也不說（`telepy vpn`
+/// 就這樣卡住；Windows Server 2025 與 Windows 11 都量過，拿掉之後不管怎麼接都正常）。它說的不是我們的管子。
+/// Takes out the variable that came from above; done first, before there is any other thread. In an SSH login without a
+/// terminal Windows' sshd says with it, too, what its own pipes are, and leaves it in the environment. An `ssh.exe` of
+/// ours believed it, took the pipes we connected for those, and stood still without a word (`telepy vpn` hung that way;
+/// measured on Windows Server 2025 and Windows 11, where without it every way of connecting works). It is not about our pipes.
+pub fn forget_sshds() {
+    std::env::remove_var(KINDS.0);
+}
+
 /// 我們這一頭。/ Our ends.
 pub struct Ours {
     pub to: File,

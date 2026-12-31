@@ -598,7 +598,11 @@ Step 'CLI (Windows): keys check goes by the device''s key file as it is now' {
 # the laptop's own key or a password. The last hop has to come from sshd on the device: the far end looks which program
 # opened the port it was reached from; had the laptop connected by itself, that would be ssh.
 Step 'CLI (Windows): telepy ssh <tunnel>/<host> reaches a machine behind the device (key, password, menu, its own known_hosts)' {
-    $ip = "$((Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress)"
+    # 這台從哪個位址出門：問一個 UDP socket（什麼都不會送）。Get-NetIPConfiguration 有一次把同一張網卡列了兩次，自己就停了。
+    # The address this machine goes out from, asked of a UDP socket (nothing is sent). Get-NetIPConfiguration once listed an adapter twice and stopped on it.
+    $out = [Net.Sockets.UdpClient]::new('192.0.2.1', 9)
+    $ip = "$($out.Client.LocalEndPoint.Address)"
+    $out.Dispose()
     Must ($ip -match '^\d+(\.\d+){3}$') "no LAN address: $ip"
     $code = @'
 $c = $env:SSH_CONNECTION -split ' '
@@ -884,6 +888,35 @@ if (-not $SkipVpn) {
         [IO.File]::WriteAllText("$Logs\vpn-check.log", $out)
         Must ($LASTEXITCODE -eq 0 -and $out -match '127\.0\.0\.1:18981: reached') "telepy vpn --check --probe exit $LASTEXITCODE`n$out"
         $out
+    }
+
+    Step 'VPN: from an SSH login without a terminal (what sshd leaves in the environment)' {
+        # Windows 的 sshd 在沒有終端機的登入裡留著一個變數，說的是它自己開的那幾條管子；telepy 開的 ssh.exe 信了它就卡住，什麼
+        # 都不說。變數從真的登入讀來（tpdev），所以 Windows 哪天改了名稱，這一步會說。
+        # In a login without a terminal Windows' sshd leaves a variable about the pipes it made itself; an ssh.exe that telepy
+        # starts believed it and hung without a word. It is read from a real login (tpdev), so this step says so should
+        # Windows ever rename it.
+        $name = 'c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE'
+        $left = AsDev "[Environment]::GetEnvironmentVariable('$name')"
+        Must ([bool]$left) "sshd leaves no $name in a login without a terminal any more"
+        Set-Item "Env:$name" $left
+        try {
+            $r = TelepyRun @('vpn', 'win-lab@tpdev', $VpnNet, '--check', '--probe', '127.0.0.1:18981')
+            Must ($r.Code -eq 0 -and $r.Out -match '127\.0\.0\.1:18981: reached') "telepy vpn --check --probe exit $($r.Code)`n$($r.Out)"
+            $v = StartVpn 'no-terminal'
+        } finally {
+            # 拿掉，不是設成空的：PowerShell 把 $null 當成 "" 交給 .NET，ssh.exe 讀到空的就當掉，後面每一步都跟著失敗。
+            # Taken away, not made empty: PowerShell hands .NET a $null as "", and every ssh.exe after that crashes on reading it.
+            Remove-Item "Env:$name"
+            Must (-not (Test-Path "Env:$name")) "$name is still set"
+        }
+        try {
+            WaitFor "route $VpnNet" 90 { VpnRoute } | Out-Null
+            WaitFor 'the look for a carrier to end' 30 { (VpnLog $v) -match 'No Telepy carrier that can help is in this account''s ~/\.ssh on the device' } | Out-Null
+            SendCtrlC (TelepyPid $v)
+            WaitFor 'the route to go' 30 { -not (VpnRoute) } | Out-Null
+            "$name=$left`n--check --probe and a whole run: up, the device looked at, Ctrl+C, down"
+        } catch { throw "$_`n--- telepy vpn said:`n$(VpnLog $v)" } finally { if (-not $v.Cmd.HasExited) { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue } }
     }
 
     Step 'VPN: up (Wintun adapter + route + name rule), Ctrl+C, everything gone' {
