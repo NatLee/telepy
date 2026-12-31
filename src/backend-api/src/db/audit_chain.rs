@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use tokio::io::AsyncWriteExt;
 
 use super::Db;
-use crate::util::now_db;
+use crate::util::{now_db, Locked};
 
 /// 外部錨點檔名（放在 `log_root` 底下）。/ Anchors file name, under `log_root`.
 pub const ANCHORS_FILE: &str = "audit-anchors.log";
@@ -131,9 +131,11 @@ pub struct AuditChains {
     /// 最近一次完整驗證的結果與時間（背景每次 checkpoint 後驗一次；伺服器狀態頁拿它，不必每次走完整條鏈）。
     /// The latest full verification and when it ran (the background loop verifies after every checkpoint; the
     /// Server health page reuses it instead of walking every chain on each visit).
-    verified: RwLock<Option<Verified>>,
+    verified: RwLock<Remembered>,
     /// 正等著忙碌的資料庫的每一列，各自從什麼時候等起（[`writing`]）。/ Each row that waits for a busy database now, with the moment it began to ([`writing`]).
-    waiting: std::sync::Mutex<Vec<Began>>,
+    waiting: Mutex<Vec<Began>>,
+    /// 輪到誰重新封存（[`AuditChains::reseal_turn`]）。/ Whose turn it is to re-seal ([`AuditChains::reseal_turn`]).
+    resealing: tokio::sync::Mutex<()>,
 }
 
 /// 一列開始等的那一刻：算等了多久用的，和牆上的時間（哪一次等待，給確認用）。/ The moment a row began to wait: for how long it has, and by the clock (which wait this is, for an acknowledgement).
@@ -161,6 +163,13 @@ pub struct KeptWaiting {
     pub since: i64,
 }
 
+/// 記著的驗證。`after` 之前開始的不記：它看到的是更早的樣子。/ The remembered verification. One that began before `after` isn't kept: it saw an earlier state.
+#[derive(Default)]
+struct Remembered {
+    after: Option<std::time::Instant>,
+    latest: Option<Verified>,
+}
+
 /// 一次完整驗證的結果。/ One full verification's result.
 #[derive(Debug, Clone)]
 pub struct Verified {
@@ -171,18 +180,27 @@ pub struct Verified {
 impl AuditChains {
     /// 最近一次完整驗證（沒有 = 這個程序還沒驗過）。/ The latest full verification, if this process ran one.
     pub fn last_verified(&self) -> Option<Verified> {
-        self.verified.read().ok().and_then(|g| g.clone())
+        self.verified.read().ok().and_then(|g| g.latest.clone())
     }
-    fn remember_verified(&self, v: Verified) {
+    /// 記下 `began` 開始的那次驗證；已經知道更晚的事就不記。/ Remember the verification that began at `began`, unless something later is known already.
+    fn remember_verified(&self, began: std::time::Instant, v: Verified) {
         if let Ok(mut g) = self.verified.write() {
-            *g = Some(v);
+            if g.after.is_none_or(|after| began >= after) {
+                *g = Remembered { after: Some(began), latest: Some(v) };
+            }
         }
     }
-    /// 丟掉記著的結果（重新封存改了鏈之後；下一次一定重驗）。/ Drop the remembered result (after a re-seal changed the chains).
-    pub fn forget_verified(&self) {
+    /// 重新封存改了鏈或錨點檔之後：在這之前開始的驗證都不算數，記著的和還在走的都是。
+    /// After a re-seal changed the chains or the anchors file: no verification that began before now counts, neither the remembered one nor one still going on.
+    fn forget_verified(&self) {
         if let Ok(mut g) = self.verified.write() {
-            *g = None;
+            *g = Remembered { after: Some(std::time::Instant::now()), latest: None };
         }
+    }
+    /// 重新封存一次一個人，從驗證之前就拿著：兩個人各自驗到同一個問題的話，會各封存一次，留下兩筆紀錄。
+    /// Re-sealing is done by one at a time, who holds this from before verifying: two who each found the same problem would each re-seal it, and leave two records.
+    pub async fn reseal_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.resealing.lock().await
     }
     fn waits(&self, began: Began) -> Waits<'_> {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner()).push(began);
@@ -590,20 +608,26 @@ pub struct Report {
 /// different threads) with its own read-pool connection; the result is remembered in `db.audit`
 /// ([`AuditChains::last_verified`]).
 pub async fn verify(db: &Db) -> anyhow::Result<Report> {
-    let started = chrono::Utc::now();
+    verify_telling(db, |_, _| {}).await
+}
+
+/// [`verify`]，邊走邊告訴 `far` 三張表加起來走了幾列、共幾列。/ [`verify`], telling `far` as it goes how many rows of the three tables were gone through, and of how many.
+pub async fn verify_telling(db: &Db, far: impl Fn(u64, u64) + Send + Sync + 'static) -> anyhow::Result<Report> {
+    let (began, started) = (std::time::Instant::now(), chrono::Utc::now());
     let lines = read_checkpoints(db).await?;
     let ours = chain_id(db).await?;
     // 表不在（還沒升級的舊資料庫，doctor 直接開的）= 沒有重新封存過。/ No table yet (an older database) = never re-sealed.
     let reseals = list_reseals(db).await.unwrap_or_default();
+    let walked = Arc::new(Walked::of(db, &TABLES, far).await?);
     let walks = TABLES.map(|t| {
         let (cps, foreign) = lines_of(&lines, t, ours.as_deref());
         let (retired, active) = split_retired(&cps, &confirmed(&reseals, t));
         let active: Vec<CheckpointLine> = active.iter().map(|l| (*l).clone()).collect();
         let last_reseal = reseals.iter().rev().find(|x| x.table == t.name()).cloned();
-        let db = db.clone();
+        let (db, walked) = (db.clone(), walked.clone());
         tokio::spawn(async move {
             let refs: Vec<&CheckpointLine> = active.iter().collect();
-            let mut r = verify_table(&db, t, &refs).await?;
+            let mut r = verify_table(&db, t, &refs, &walked).await?;
             r.checkpoints_foreign = foreign;
             r.checkpoints_retired = retired;
             r.last_reseal = last_reseal;
@@ -616,8 +640,37 @@ pub async fn verify(db: &Db) -> anyhow::Result<Report> {
     }
     let report = Report { ok: tables.iter().all(|t| t.ok), tables };
     // 時間記開始的時候：之後寫的列不在這份結果裡。/ Stamped with the start: rows written later are not in it.
-    db.audit.remember_verified(Verified { report: report.clone(), at: started });
+    db.audit.remember_verified(began, Verified { report: report.clone(), at: started });
     Ok(report)
+}
+
+/// 走過幾列、共幾列：一開始說 0（第一批還沒走完、還在等著寫入時，也看得出到了哪一步），之後每走完一批告訴 `far` 一次。三張表同時走也加在同一個
+/// 數目上，在鎖裡說，所以不會愈說愈少。
+/// How many rows were gone through, of how many: `far` is told none at first (which step it is shows before the first batch is through, and while it waits to
+/// write), then after every batch. Tables walked at the same time add to one number, and it is said while the lock is held, so it never goes back.
+struct Walked<F> {
+    of: u64,
+    n: Mutex<u64>,
+    far: F,
+}
+
+impl<F: Fn(u64, u64)> Walked<F> {
+    async fn of(db: &Db, tables: &[Table], far: F) -> sqlx::Result<Self> {
+        let mut of = 0u64;
+        for t in tables {
+            let rows: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {}", t.name())).fetch_one(&db.read).await?;
+            of = of.saturating_add(rows.unsigned_abs());
+        }
+        far(0, of);
+        Ok(Self { of, n: Mutex::new(0), far })
+    }
+
+    fn more(&self, rows: usize) {
+        let mut n = self.n.locked();
+        *n = n.saturating_add(rows as u64);
+        // 走的時候又寫進來的列也走到了：總數跟著長。/ Rows written meanwhile are walked too: the total grows with them.
+        (self.far)(*n, self.of.max(*n));
+    }
 }
 
 /// 一張表在錨點檔裡屬於這個資料庫的行（檔案順序；沒有 `db` 的舊行算），以及別的資料庫寫的行數。
@@ -702,7 +755,7 @@ struct Rehash {
     head: Option<(i64, String)>,
 }
 
-async fn rehash(conn: &mut SqliteConnection, table: Table, write: bool) -> sqlx::Result<Rehash> {
+async fn rehash(conn: &mut SqliteConnection, table: Table, write: bool, walked: &Walked<impl Fn(u64, u64)>) -> sqlx::Result<Rehash> {
     let anchor = newest_prune(conn, table).await?;
     let mut cursor = anchor.as_ref().map(|a| a.0).unwrap_or(0);
     let mut expected_prev: Option<String> = anchor.and_then(|a| a.1);
@@ -746,12 +799,18 @@ async fn rehash(conn: &mut SqliteConnection, table: Table, write: bool) -> sqlx:
         for (prev, hash, id) in changes {
             sqlx::query(&update).bind(prev).bind(hash).bind(id).execute(&mut *conn).await?;
         }
+        walked.more(rows.len());
     }
     Ok(out)
 }
 
-/// 試算重新封存（不寫入）：每張表要重算幾列、會作廢幾行錨點檔。/ Dry run: rows to re-hash and lines to set aside per table.
-pub async fn reseal_plan(db: &Db, tables: &[Table]) -> anyhow::Result<Vec<ResealPlan>> {
+/// 試算重新封存（不寫入）：每張表要重算幾列、會作廢幾行錨點檔；`far` 同 [`verify_telling`]，只算這幾張表。
+/// Dry run: rows to re-hash and lines to set aside per table; `far` as in [`verify_telling`], over these tables alone.
+pub async fn reseal_plan(db: &Db, tables: &[Table], far: impl Fn(u64, u64) + Send + Sync) -> anyhow::Result<Vec<ResealPlan>> {
+    if tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let walked = Walked::of(db, tables, far).await?;
     let lines = read_checkpoints(db).await?;
     let ours = chain_id(db).await?;
     let reseals = list_reseals(db).await?;
@@ -760,7 +819,7 @@ pub async fn reseal_plan(db: &Db, tables: &[Table]) -> anyhow::Result<Vec<Reseal
         let (cps, _) = lines_of(&lines, t, ours.as_deref());
         let (_, active) = split_retired(&cps, &confirmed(&reseals, t));
         let mut tx = db.read.begin().await?;
-        let walk = rehash(&mut tx, t, false).await?;
+        let walk = rehash(&mut tx, t, false, &walked).await?;
         tx.commit().await?;
         out.push(ResealPlan { table: t.name().to_string(), rehash: walk.rows, from_row: walk.from_row, retire: active.len() as u64 });
     }
@@ -781,10 +840,9 @@ pub struct ResealBy<'a> {
 /// append a `reseal` line to the anchors file (earlier lines are set aside) and record a `telepy_audit_reseal` row.
 /// Each table in its own transaction: re-hash, write the file line, then commit — a failed file write
 /// leaves the table untouched, and a line left by a failed commit is unknown to the database, so it does not count.
-/// It changes the baseline, not the evidence: edited rows do not come back.
-pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> anyhow::Result<Vec<ResealRecord>> {
-    // 鏈要變了：記著的驗證結果作廢。/ The chains are about to change: the remembered verification no longer holds.
-    db.audit.forget_verified();
+/// It changes the baseline, not the evidence: edited rows do not come back. `far`: as in [`reseal_plan`].
+pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>, far: impl Fn(u64, u64) + Send + Sync) -> anyhow::Result<Vec<ResealRecord>> {
+    let walked = Walked::of(db, &targets.iter().map(|t| t.0).collect::<Vec<_>>(), far).await?;
     // 鏈 id、錨點檔、舊紀錄先讀（寫入池只有一條連線）。/ Chain id, file and records first (the write pool has one connection).
     let chain = ensure_chain_id(db).await?;
     let lines = read_checkpoints(db).await?;
@@ -802,7 +860,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
         let (_, active) = split_retired(&cps, &confirmed(&reseals, table));
         let retired = active.len() as i64;
         let mut tx = writing(db).await?;
-        let walk = rehash(&mut tx, table, true).await?;
+        let walk = rehash(&mut tx, table, true, &walked).await?;
         let (row_id, row_hash) = walk.head.clone().unwrap_or((0, String::new()));
         let at = now_rfc3339();
         let line = CheckpointLine {
@@ -815,9 +873,14 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
             by: Some(by.username.to_string()),
             note: Some(by.note.to_string()),
         };
-        if let Some(path) = db.audit.anchors_file() {
-            write_line(&path, &line).await?;
-        }
+        let written = match db.audit.anchors_file() {
+            Some(path) => write_line(&path, &line).await,
+            None => Ok(()),
+        };
+        // 那一行從現在起就要比對，之後的步驟沒成也一樣；寫的時候出錯，也可能已經寫進去了。
+        // That line is compared from now on, even when the steps after it fail; and one that failed while being written may be there all the same.
+        db.audit.forget_verified();
+        written?;
         let record = ResealRecord {
             reseal_id: reseal_id.clone(),
             at,
@@ -850,6 +913,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        db.audit.forget_verified();
         out.push(record);
     }
     Ok(out)
@@ -857,7 +921,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
 
 /// 依 id 順序分批走一張表（一個讀 transaction，快照一致），重算每列 hash、檢查 prev_hash 連結與外部 checkpoint。
 /// Walk one table in id order in batches inside one read transaction (consistent snapshot).
-pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]) -> sqlx::Result<TableReport> {
+async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine], walked: &Walked<impl Fn(u64, u64)>) -> sqlx::Result<TableReport> {
     let mut tx = db.read.begin().await?;
     let anchor = newest_prune(&mut tx, table).await?;
     let start = anchor.as_ref().map(|a| a.0).unwrap_or(0);
@@ -945,6 +1009,7 @@ pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]
             }
             expected_prev = Some(hash);
         }
+        walked.more(rows.len());
     }
     tx.commit().await?;
     // 剩下的 checkpoint：記的列已經不在了（不是被修剪掉的，那些 id ≤ start 已排除）。
@@ -1143,6 +1208,9 @@ mod tests {
         ResealBy { user_id: Some(1), username: "admin", note: "restored from the 28 Oct backup" }
     }
 
+    /// 不必說做到哪。/ Nobody has to hear how far it is.
+    fn silent(_: u64, _: u64) {}
+
     async fn problem_of(db: &Db) -> Vec<(Table, String)> {
         verify(db).await.unwrap().tables.iter().filter(|t| !t.ok).map(|t| (Table::from_name(&t.table).unwrap(), format!("{:?}", t.reason))).collect()
     }
@@ -1158,11 +1226,11 @@ mod tests {
         checkpoint(&db, Table::Gateway).await.unwrap();
         exec(&db, "UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 4").await;
         assert!(!verify(&db).await.unwrap().ok);
-        let plan = reseal_plan(&db, &[Table::Gateway]).await.unwrap();
+        let plan = reseal_plan(&db, &[Table::Gateway], silent).await.unwrap();
         // 第 4 列起每一列都要重算（鏈是串起來的）；那一行 checkpoint 作廢。/ Row 4 onwards (the chain links them); the one line goes.
         assert_eq!(plan, vec![ResealPlan { table: Table::Gateway.name().into(), rehash: 7, from_row: Some(4), retire: 1 }]);
         let targets = problem_of(&db).await;
-        let done = reseal(&db, &targets, &by()).await.unwrap();
+        let done = reseal(&db, &targets, &by(), silent).await.unwrap();
         assert_eq!((done.len(), done[0].rehashed, done[0].from_row, done[0].retired, done[0].row_id), (1, 7, Some(4), 1, 10));
         assert_eq!(done[0].username, "admin");
         let r = report(&db, Table::Gateway).await;
@@ -1183,8 +1251,49 @@ mod tests {
         let r = report(&db, Table::Gateway).await;
         assert_eq!((r.ok, r.chain_broken_at), (false, Some(2)), "{r:?}");
         // 沒問題的表不重算。/ Nothing to do on an intact table.
-        let plan = reseal_plan(&db, &[Table::SignIn]).await.unwrap();
+        let plan = reseal_plan(&db, &[Table::SignIn], silent).await.unwrap();
         assert_eq!((plan[0].rehash, plan[0].from_row), (0, None));
+    }
+
+    /// 重新封存之前開始、之後才走完的驗證看到的是封存前的樣子，不能蓋掉之後的結果：記著的是最近開始的那一次。
+    /// A verification that began before a re-seal and ends after it saw the rows as they were before, so it must not replace what is known since: the one
+    /// remembered is the one that began last.
+    #[tokio::test]
+    async fn a_check_that_began_before_a_reseal_is_not_remembered_after_it() {
+        let (_d, db) = db().await;
+        gw(&db, "m").await;
+        exec(&db, "UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 1").await;
+        let targets = problem_of(&db).await;
+        let (began, slow) = (std::time::Instant::now(), db.audit.last_verified().unwrap());
+        assert!(!slow.report.ok);
+        reseal(&db, &targets, &by(), silent).await.unwrap();
+        db.audit.remember_verified(began, slow.clone());
+        assert!(db.audit.last_verified().is_none(), "nothing was verified since the re-seal");
+        verify(&db).await.unwrap();
+        db.audit.remember_verified(began, slow.clone());
+        assert!(db.audit.last_verified().unwrap().report.ok);
+        // 之後的兩次疊在一起走，晚開始的先走完：早開始的後到，也蓋不掉它。/ Two later ones overlap, and the one that began second ends first: the first, coming last, doesn't take its place.
+        let [first, second] = [1, 2].map(|ms| (std::time::Instant::now() + Duration::from_millis(ms), Verified { at: chrono::DateTime::from_timestamp_millis(ms as i64).unwrap(), ..slow.clone() }));
+        for (began, v) in [second, first] {
+            db.audit.remember_verified(began, v);
+        }
+        assert_eq!(db.audit.last_verified().unwrap().at.timestamp_millis(), 2);
+    }
+
+    /// 錨點檔寫好了、資料庫那一步卻沒成：那一行從此也要比對，問題跟之前不一樣了，所以之前的驗證不算數。
+    /// The anchors file was written and the database step failed: that line is compared from then on, so the problem is another one than before, and no verification
+    /// from before it counts.
+    #[tokio::test]
+    async fn a_reseal_that_fails_half_way_leaves_nothing_remembered() {
+        let (_d, db) = db().await;
+        gw(&db, "m").await;
+        exec(&db, "UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 1").await;
+        let targets = problem_of(&db).await;
+        let before = db.audit.last_verified().unwrap();
+        exec(&db, "CREATE TRIGGER refuses BEFORE INSERT ON telepy_audit_reseal BEGIN SELECT RAISE(ABORT, 'no'); END").await;
+        assert!(reseal(&db, &targets, &by(), silent).await.is_err());
+        assert!(db.audit.last_verified().is_none(), "what was found before that line");
+        assert_ne!(fingerprint(&verify(&db).await.unwrap()), fingerprint(&before.report));
     }
 
     /// 換掉 / 還原過的資料庫：舊的錨點行（沒有 `db`）對不上，鏈本身沒事——重新封存不必重算任何一列，只把舊行作廢。
@@ -1200,7 +1309,7 @@ mod tests {
         append_line(&db, &line(40, &"1".repeat(64), None)).await;
         let r = report(&db, Table::Gateway).await;
         assert_eq!((r.ok, r.checkpoint_reason.as_deref(), r.chain_issues), (false, Some("checkpoint_mismatch"), 0), "{r:?}");
-        let done = reseal(&db, &problem_of(&db).await, &by()).await.unwrap();
+        let done = reseal(&db, &problem_of(&db).await, &by(), silent).await.unwrap();
         assert_eq!((done[0].rehashed, done[0].from_row, done[0].retired), (0, None, 2));
         let r = report(&db, Table::Gateway).await;
         assert!(r.ok, "{r:?}");
@@ -1536,6 +1645,36 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
+    /// 一開始說 0，之後每走完一批說一次走過幾列、共幾列：驗證是三張表加在一起，試算和重新封存只算那一張；愈說愈多，最後是全部。沒有表要試算就不說。
+    /// None yet at the start, then after every batch how many rows were gone through, and of how many: the three tables together when verifying, the one table for a dry
+    /// run and a re-seal. The number only grows, and the last one is all of them. With no table to work out, nothing is said.
+    #[tokio::test]
+    async fn the_rows_gone_through_are_told_after_every_batch() {
+        let (_d, db) = db().await;
+        bulk(&db, 12_001).await;
+        append(&db, Table::SignIn, &[("at", Field::text(now_db())), ("user_id", Field::Int(Some(1))), ("ok", Field::Bool(true)), ("method", Field::text("password"))]).await.unwrap();
+        exec(&db, "UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 2").await;
+        let told: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+        let far = || {
+            let told = told.clone();
+            move |n, of| told.locked().push((n, of))
+        };
+        let said = || std::mem::take(&mut *told.locked());
+
+        verify_telling(&db, far()).await.unwrap();
+        let all = said();
+        assert!(all.len() == 5 && all.is_sorted() && all.iter().all(|s| s.1 == 12_002), "{all:?}");
+        assert_eq!((all.first(), all.last()), (Some(&(0, 12_002)), Some(&(12_002, 12_002))));
+
+        let one = [(0, 12_001), (5_000, 12_001), (10_000, 12_001), (12_001, 12_001)];
+        reseal_plan(&db, &[Table::Gateway], far()).await.unwrap();
+        assert_eq!(said(), one);
+        reseal_plan(&db, &[], far()).await.unwrap();
+        assert_eq!(said(), []);
+        reseal(&db, &problem_of(&db).await, &by(), far()).await.unwrap();
+        assert_eq!(said(), one);
+    }
+
     /// 100k 列要在幾秒內驗完。/ 100k rows verify in seconds.
     #[tokio::test]
     async fn verifies_100k_rows_quickly() {
@@ -1558,7 +1697,7 @@ mod tests {
         bulk(&db, 100_000).await;
         exec(&db, "UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 2").await;
         let t0 = std::time::Instant::now();
-        let done = reseal(&db, &problem_of(&db).await, &by()).await.unwrap();
+        let done = reseal(&db, &problem_of(&db).await, &by(), silent).await.unwrap();
         let took = t0.elapsed();
         assert_eq!((done[0].rehashed, done[0].from_row), (99_999, Some(2)));
         // 單跑約 5 秒（debug）；上限放寬給滿載的機器（和其他測試一起跑），只抓得到失控的慢。

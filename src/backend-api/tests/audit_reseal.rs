@@ -1,8 +1,9 @@
 //! 重新封存審計鏈（伺服器狀態頁）：只有管理員、要說明、只在 ✗ 時、指紋要對；封存後 ✓、紀錄在資料庫 / 錨點檔 / Logs，
-//! 之後再改任何一列照樣變 ✗。
+//! 之後再改任何一列照樣變 ✗。同一個問題只封存一次；驗不了的時候說驗不了。
 //! Re-sealing the audit chain from the Server health page: superusers only, a note is required, only while the
 //! audit log fails and with the fingerprint the page showed; afterwards it passes, the re-seal is recorded in the
-//! database, the anchors file and the Logs, and any later edit fails it again.
+//! database, the anchors file and the Logs, and any later edit fails it again. The same problem is re-sealed once, and what
+//! can't be verified is said to be just that.
 use crate::common;
 
 use axum::http::StatusCode;
@@ -18,14 +19,62 @@ fn table<'a>(plan: &'a Value, name: &str) -> &'a Value {
     plan["tables"].as_array().unwrap().iter().find(|t| t["table"] == name).unwrap_or_else(|| panic!("no table {name}: {plan}"))
 }
 
-#[tokio::test]
-async fn a_failing_audit_log_can_be_resealed_and_later_edits_still_show() {
+async fn start() -> (common::TestApp, String, String) {
     let app = common::spawn_with(|c| {
         c.guacd_addr = "127.0.0.1:1".into();
         c.kasm_api = "http://127.0.0.1:1".into();
     })
     .await;
     let (admin, bob) = app.admin_and_user("admin", "bob").await;
+    (app, admin, bob)
+}
+
+async fn count(app: &common::TestApp, what: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {what}")).fetch_one(&app.state.db.read).await.unwrap()
+}
+
+/// 改掉一列，回這個問題的指紋。/ Edits a row; the fingerprint of the problem that makes.
+async fn broken(app: &common::TestApp, admin: &str) -> Value {
+    app.state.gateway.event("accepted", None, None, None, "Accepted publickey".into()).await;
+    sqlx::query("UPDATE telepy_gateway_event SET message = 'edited' WHERE id = 1").execute(&app.state.db.write).await.unwrap();
+    app.get("/api/site/health/audit", Some(admin)).await.json["fingerprint"].clone()
+}
+
+/// 兩個人同時封存同一個問題（或同一個人以為沒送到，又送了一次）：只做一次、留下一筆紀錄，另一個聽到的是已經沒有問題了。
+/// Two people re-seal the same problem at the same time (or one who thinks it never arrived sends it again): it is done once and leaves one record, and the other
+/// hears that there is no problem any more.
+#[tokio::test]
+async fn the_same_problem_is_resealed_once() {
+    let (app, admin, _) = start().await;
+    let fingerprint = broken(&app, &admin).await;
+    let send = |note: &str| app.post("/api/site/health/audit/reseal", Some(&admin), json!({"fingerprint": fingerprint, "note": note}));
+    let (one, two) = tokio::join!(send("mine"), send("no, mine"));
+    let mut ends = [&one, &two].map(|r| (r.status.as_u16(), r.json["code"].as_str()));
+    ends.sort_unstable();
+    assert_eq!(ends, [(200, None), (400, Some("not_a_problem"))], "{} / {}", one.text, two.text);
+    assert_eq!((count(&app, "telepy_audit_reseal").await, count(&app, "telepy_gateway_event WHERE event = 'audit_reseal'").await), (1, 1));
+}
+
+/// 錨點檔讀不出來就驗不了，有沒有問題也就不知道：說的是驗不了，不是沒有問題。
+/// With an anchors file that can't be read nothing can be verified, so whether there is a problem isn't known: it says that, not that there is none.
+#[tokio::test]
+async fn what_cannot_be_verified_is_not_called_intact() {
+    let (app, admin, _) = start().await;
+    let fingerprint = broken(&app, &admin).await;
+    // 檔案的位置上是一個資料夾：誰都讀不出來，root 也是。/ A folder where the file should be: nobody can read that, root neither.
+    let file = app.audit_anchors_file();
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir_all(&file).unwrap();
+    let plan = app.get("/api/site/health/audit", Some(&admin)).await;
+    assert_eq!((plan.json["status"].as_str(), plan.json["can_reseal"].as_bool()), (Some("warn"), Some(false)), "{}", plan.text);
+    let r = app.post("/api/site/health/audit/reseal", Some(&admin), json!({"fingerprint": fingerprint, "note": "restored"})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("cannot_verify")), "{}", r.text);
+    assert_eq!(count(&app, "telepy_audit_reseal").await, 0);
+}
+
+#[tokio::test]
+async fn a_failing_audit_log_can_be_resealed_and_later_edits_still_show() {
+    let (app, admin, bob) = start().await;
     let gw = app.state.gateway.clone();
     for i in 0..6 {
         gw.event("accepted", None, None, None, format!("Accepted publickey #{i}")).await;

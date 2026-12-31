@@ -36,10 +36,13 @@ export function changed<K>(waits: Waits<K>, key: K, run: number, to: Partial<Pic
 }
 
 /** 在等什麼。/ What is being waited for. */
-export type WaitFor = "survey" | "keySync" | "facts" | FileWork;
+export type WaitFor = "survey" | "keySync" | "facts" | FileWork | AuditWork;
 
 /** 檔案管理裡做得久的。/ What takes long in the file manager. */
 export type FileWork = "fileCount" | "fileDelete" | "fileCopy" | "fileMove" | "fileChmod";
+
+/** 稽核紀錄裡做得久的：每一列都要走過一遍。/ What takes long with the audit log: every row is gone through. */
+export type AuditWork = "auditVerify" | "auditPlan" | "auditReseal";
 
 /** 檔案管理裡的一件工作：做什麼、選了幾個。/ One piece of work in the file manager: what, and how many were picked. */
 export interface FileJob {
@@ -70,6 +73,8 @@ interface Words {
     bar?: "done" | "at";
     steps: Record<string, Sentences>;
 }
+
+const AUDIT: Words = { start: "waits.audit.verify", hint: "waits.audit.hint", count: "waits.audit.of", bar: "done", steps: { verify: { plain: "waits.audit.verify" } } };
 
 export const WAITS: Record<WaitFor, Words> = {
     survey: {
@@ -107,6 +112,9 @@ export const WAITS: Record<WaitFor, Words> = {
     },
     fileMove: { start: "waits.files.move", hint: "waits.files.move.hint", count: "waits.files.of", bar: "at", steps: { move: { plain: "waits.files.move" } } },
     fileChmod: { start: "waits.files.chmod", hint: "waits.files.chmod.hint", soFar: "waits.files.soFar", steps: { chmod: { plain: "waits.files.chmod" } } },
+    auditVerify: AUDIT,
+    auditPlan: { ...AUDIT, steps: { ...AUDIT.steps, plan: { plain: "waits.audit.plan" } } },
+    auditReseal: { ...AUDIT, hint: "waits.audit.reseal.hint", steps: { ...AUDIT.steps, seal: { plain: "waits.audit.reseal" }, again: { plain: "waits.audit.again" } } },
 };
 
 /** 盤點的腳本自己說的每一部分（`remove_tunnel.sh` 的 `step`、`remove_tunnel.ps1` 的 `Out-Step`）。/ Every part the survey's scripts name (`step` in `remove_tunnel.sh`, `Out-Step` in `remove_tunnel.ps1`). */

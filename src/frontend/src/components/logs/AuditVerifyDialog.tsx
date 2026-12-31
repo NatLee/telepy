@@ -9,8 +9,10 @@
  */
 import React from "react";
 import Link from "next/link";
-import { ArrowRight, Loader2, ShieldCheck, ShieldAlert } from "lucide-react";
+import { ArrowRight, ShieldCheck, ShieldAlert } from "lucide-react";
 
+import { ServerWaitLine } from "@/components/flow/ServerWait";
+import { Aloud } from "@/components/flow/WaitLine";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Modal } from "@/components/ui/Modal";
@@ -18,6 +20,7 @@ import { Chip } from "@/components/ui/section";
 import type { AuditTableReport, AuditVerifyReport } from "@/hooks/useLogsPage";
 import { AUDIT_REASON as REASON, AUDIT_TABLE_LABEL as TABLE_LABEL } from "@/lib/auditReseal";
 import { useI18n } from "@/lib/i18n";
+import type { Wait } from "@/lib/waits";
 
 /** 伺服器狀態頁上審計鏈那一項所在的分頁。/ The Server health tab the audit-log check sits on. */
 const HEALTH_AUDIT_HREF = "/tunnels/admin/health?tab=storage";
@@ -76,16 +79,18 @@ export function AuditVerifyDialog({
     isOpen,
     onClose,
     onRerun,
-    loading,
+    wait,
     report,
 }: {
     isOpen: boolean;
     onClose: () => void;
     onRerun: () => void;
-    loading: boolean;
+    /** 還在驗：做到哪。/ Still verifying: how far it is. */
+    wait: Wait | null;
     report: AuditVerifyReport | null;
 }) {
     const { t, tn } = useI18n();
+    const result = report && t(report.ok ? "logs.verify.allOk" : "logs.verify.someBroken");
     return (
         <Modal
             isOpen={isOpen}
@@ -96,21 +101,20 @@ export function AuditVerifyDialog({
             size="lg"
             footer={
                 <>
-                    <Button variant="outline" onClick={onRerun} disabled={loading}>
+                    <Button variant="outline" onClick={onRerun} disabled={!!wait}>
                         {t("logs.verify.again")}
                     </Button>
                     <Button onClick={onClose}>{t("common.close")}</Button>
                 </>
             }
         >
-            {loading || !report ? (
-                <div className="flex items-center gap-2 py-6 justify-center text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" aria-hidden />
-                    {t("logs.verify.running")}
-                </div>
+            {/* 結果唸一次：等的那一行收掉之後，換上來的內容不會自己被唸出來。/ The result is read out: once the waiting line is gone, what takes its place wouldn't be. */}
+            <Aloud>{!wait && result}</Aloud>
+            {wait || !report ? (
+                <div className="py-4">{wait && <ServerWaitLine what="auditVerify" wait={wait} className="text-sm" />}</div>
             ) : (
                 <div className="space-y-4">
-                    <Callout tone={report.ok ? "info" : "danger"}>{report.ok ? t("logs.verify.allOk") : t("logs.verify.someBroken")}</Callout>
+                    <Callout tone={report.ok ? "info" : "danger"}>{result}</Callout>
                     <ul className="space-y-2">
                         {report.tables.map((r) => (
                             <TableResult key={r.table} r={r} />

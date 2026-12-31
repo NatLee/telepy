@@ -113,7 +113,6 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.verify.button": "驗證完整性",
     "logs.verify.title": "稽核紀錄完整性",
     "logs.verify.description": "每一筆稽核紀錄都帶著前一筆的雜湊值，修改、刪除或調換順序都會讓鏈斷掉。",
-    "logs.verify.running": "正在逐筆檢查…",
     "logs.verify.again": "再檢查一次",
     "logs.verify.failed": "無法驗證稽核紀錄",
     "logs.verify.allOk": "所有稽核表都完好。",

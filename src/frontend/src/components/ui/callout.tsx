@@ -50,4 +50,12 @@ function Callout({
     );
 }
 
-export { Callout, calloutVariants };
+/**
+ * 當 `ref` 用：剛出現時捲到看得到的地方。按鈕在頁尾的對話框，內容可能捲在別處。
+ * As a `ref`: scrolled into view as it appears. In a dialog whose buttons are in its footer, the body may be scrolled to somewhere else.
+ */
+function intoView(el: HTMLElement | null) {
+    el?.scrollIntoView({ block: "nearest" });
+}
+
+export { Callout, calloutVariants, intoView };

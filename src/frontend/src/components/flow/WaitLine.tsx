@@ -49,7 +49,7 @@ export function WaitLine({ since, numbers = [], done = null, hint, note, atOnce 
                 </LineHold>
                 <FoldAway open={done !== null} clip>
                     <span className="mt-1.5 mb-1 block h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
-                        <span className="block h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.round((done ?? 0) * 100)}%` }} />
+                        <Bar done={done} />
                     </span>
                 </FoldAway>
                 {/* 收著的那一段唸不到，所以要唸的放在一直都在的這裡。/ What is folded away can't be read out, so what should be is here, where it always is. */}
@@ -62,6 +62,16 @@ export function WaitLine({ since, numbers = [], done = null, hint, note, atOnce 
             </div>
         </div>
     );
+}
+
+/**
+ * 做了多少的那一段。換到下一步、從頭算起時是新的一段，不會倒著縮回去；`null`（正在收起來）時留著最後的樣子。
+ * How much is done. A next step that counts from the beginning gets a new one, so it never runs backwards; `null` (it is folding away) leaves it as it was.
+ */
+function Bar({ done }: { done: number | null }) {
+    const [bar, setBar] = useState({ done: done ?? 0, nth: 0 });
+    if (done !== null && done !== bar.done) setBar({ done, nth: done < bar.done ? bar.nth + 1 : bar.nth });
+    return <span key={bar.nth} className="block h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.round(bar.done * 100)}%` }} />;
 }
 
 /** 給螢幕閱讀器唸的。地方要先在，字晚一點才放進去：一起出現的字不一定會唸。/ What a screen reader says. The place comes first and the words a moment later: words that appear together with it may never be read out. */

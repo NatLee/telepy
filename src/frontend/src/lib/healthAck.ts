@@ -75,24 +75,27 @@ export type AckFailure =
     | { kind: "reauth"; methods: string[] }
     | { kind: "changed" }
     | { kind: "notAProblem" }
+    | { kind: "cannotVerify"; message: string | null }
     | { kind: "note"; message: string }
     | { kind: "other"; message: string | null };
 
 /**
  * `POST /api/site/health/ack`（或 DELETE）失敗時的意思：403 `reauth_required` → 再驗證；409 `changed` → 結果在你看的時候
- * 變了；400 `not_a_problem` → 已經不是問題了；400 `{note: [msg]}` → 備註欄的錯誤；其他 → 後端的訊息（或 null）。
- * What a failed acknowledgement means: re-authenticate, the result changed, it is no longer a problem, a note field
- * error, or anything else (the server's message, or null).
+ * 變了；400 `not_a_problem` → 已經不是問題了；503 `cannot_verify` → 稽核紀錄驗不了，有沒有問題不知道；400 `{note: [msg]}` → 備註欄
+ * 的錯誤；其他 → 後端的訊息（或 null）。
+ * What a failed acknowledgement means: re-authenticate, the result changed, it is no longer a problem, the audit log couldn't be
+ * verified (whether there is a problem isn't known), a note field error, or anything else (the server's message, or null).
  */
 export function classifyAckError(status: number, body: unknown): AckFailure {
     const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    const message = typeof b.error === "string" ? b.error : typeof b.detail === "string" ? b.detail : null;
     if (status === 403 && b.code === "reauth_required") {
         return { kind: "reauth", methods: Array.isArray(b.methods) ? b.methods.filter((m): m is string => typeof m === "string") : [] };
     }
     if (status === 409 || b.code === "changed") return { kind: "changed" };
     if (b.code === "not_a_problem") return { kind: "notAProblem" };
+    if (b.code === "cannot_verify") return { kind: "cannotVerify", message };
     if (Array.isArray(b.note) && typeof b.note[0] === "string") return { kind: "note", message: b.note[0] };
     if (typeof b.note === "string") return { kind: "note", message: b.note };
-    const message = typeof b.error === "string" ? b.error : typeof b.detail === "string" ? b.detail : null;
     return { kind: "other", message };
 }

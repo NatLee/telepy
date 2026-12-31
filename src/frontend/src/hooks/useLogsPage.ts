@@ -2,9 +2,11 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
+import { useWaits } from "@/hooks/useWaits";
 import { useI18n } from "@/lib/i18n";
 import { useAuth } from "@/lib/auth";
 import { EVENT_KINDS, countByCategory, filterLogs, type CategoryFilter } from "@/lib/gatewayLogs";
+import { longFetch, LongRequestLost } from "@/lib/longFetch";
 import { dayKey, labelDays, type LabeledDayGroup } from "@/lib/timeline";
 import type { ViewScope } from "@/components/layout/AdminViews";
 
@@ -117,30 +119,29 @@ export function useLogsPage(scope: ViewScope = "mine") {
     // 完整性驗證只在管理區（它驗的是整張表）。/ The integrity check lives in the admin section (it checks whole tables).
     const isAdmin = scope === "all" && !!user?.is_superuser;
 
-    // 完整性驗證（管理員）：對話框開著時顯示結果。/ Integrity check (admins); the dialog shows the result.
+    // 完整性驗證（管理員）：對話框開著時顯示做到哪和結果。/ Integrity check (admins); the dialog shows how far it is, then the result.
     const [verifyOpen, setVerifyOpen] = useState(false);
-    const [verifying, setVerifying] = useState(false);
+    const { waits, start: startVerify } = useWaits<"verify">();
+    const verifying = waits.get("verify") ?? null;
     const [verifyReport, setVerifyReport] = useState<AuditVerifyReport | null>(null);
 
     const runVerify = useCallback(async () => {
         setVerifyOpen(true);
-        setVerifying(true);
+        // 關掉過、還在做的那一次：看它做到哪就好。/ One that was closed and still runs: showing how far it is will do.
+        if (verifying) return;
         setVerifyReport(null);
+        const { told, end } = startVerify("verify");
         try {
-            const res = await apiFetch("/api/log/audit/verify");
-            if (!res.ok) {
-                showError(t("logs.verify.failed"));
-                setVerifyOpen(false);
-                return;
-            }
-            setVerifyReport(await res.json());
+            const res = await longFetch<AuditVerifyReport>("/api/log/audit/verify", {}, told);
+            if (!res.ok || !res.body) throw new Error(t("logs.verify.failed"));
+            setVerifyReport(res.body);
         } catch (e) {
-            showError(e instanceof Error ? e.message : t("logs.verify.failed"));
+            showError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("logs.verify.failed"));
             setVerifyOpen(false);
         } finally {
-            setVerifying(false);
+            end();
         }
-    }, [showError, t]);
+    }, [verifying, startVerify, showError, t]);
 
     const closeVerify = useCallback(() => setVerifyOpen(false), []);
 

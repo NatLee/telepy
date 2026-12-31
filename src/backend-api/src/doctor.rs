@@ -172,19 +172,25 @@ pub async fn run(config: &Config) -> Vec<Check> {
     if let Ok(db) = &db {
         db.audit.set_anchors_file(config.log_root.join(db::audit_chain::ANCHORS_FILE));
     }
-    run_with(config, db, None).await
+    run_with(config, db, AuditLog::Now).await
+}
+
+/// 審計鏈那一項看哪一次驗證。/ Which verification the audit-log check goes by.
+pub enum AuditLog {
+    /// 現在驗一次（CLI、按重新整理）。/ One made now (the CLI, Refresh).
+    Now,
+    /// 最近一次，超過這麼久才現在驗（伺服器狀態頁打開時；背景每 10 分鐘驗一次）。/ The latest, or one made now when it is older than this (the Server health page on open; the background verifies every 10 minutes).
+    Within(Duration),
+    /// 呼叫的人剛驗完的（重新封存之後）。/ The one the caller has just made (after a re-seal).
+    Just(Box<Check>),
 }
 
 /// 跑全部檢查，資料庫由呼叫端給（管理區的「伺服器狀態」頁用後端自己開著的那個）；`Err` = 開不了的原因。
 /// 彼此無關的檢查同時跑（審計鏈、DNS、guacd / kasm、GeoIP / OUI 讀檔），總時間 ≈ 最慢的那一項，結果照固定順序排。
-/// `audit_max_age`：審計鏈在這麼久之內驗過就用那份（伺服器狀態頁打開時；背景每 10 分鐘驗一次）；`None` = 現在驗
-/// （CLI、按重新整理）。
 /// Run every check on a database the caller opened (the admin "Server health" page passes the backend's own);
 /// `Err` = why it could not be opened. Independent checks run at the same time (the audit chain, DNS, guacd /
 /// kasm, reading GeoIP / OUI), so the whole run takes about as long as the slowest one; the order stays fixed.
-/// `audit_max_age`: reuse an audit-chain verification at most this old (the Server health page on open; the
-/// background verifies every 10 minutes); `None` = verify now (the CLI, Refresh).
-pub async fn run_with(config: &Config, db: Result<Db, String>, audit_max_age: Option<Duration>) -> Vec<Check> {
+pub async fn run_with(config: &Config, db: Result<Db, String>, audit: AuditLog) -> Vec<Check> {
     // 網站設定裡的伺服器設定（環境變數有設的照樣優先），報告的是生效的值。/ Report the values in effect.
     if let Ok(db) = &db {
         let _ = config.live.load(db).await;
@@ -199,10 +205,12 @@ pub async fn run_with(config: &Config, db: Result<Db, String>, audit_max_age: Op
         dataset_checks(config),
         client_address_check(config, opened),
         async {
-            match opened {
-                Some(db) => Some(audit_log_check_within(db, audit_max_age).await.0),
-                None => None,
-            }
+            let db = opened?;
+            Some(match audit {
+                AuditLog::Now => audit_log_check(db, |_, _| {}).await.0,
+                AuditLog::Within(age) => audit_log_checked(db::audit_chain::verify_recent(db, age).await).0,
+                AuditLog::Just(check) => *check,
+            })
         },
     );
     out.extend(database);
@@ -478,23 +486,16 @@ async fn client_address_check(config: &Config, db: Option<&Db>) -> Option<Check>
     Some(check("client_addresses", "client addresses", status, detail).fp(&[&key]))
 }
 
-/// 審計鏈這一項（伺服器狀態頁的重新封存也用它拿指紋與驗證結果；驗證失敗 = 沒有結果）。
-/// The audit-log check, also used by the Server health page's re-seal for the fingerprint and the report (None
-/// when verification itself failed).
-pub async fn audit_log_check(db: &Db) -> (Check, Option<db::audit_chain::Report>) {
-    audit_log_check_within(db, None).await
+/// 審計鏈這一項，現在驗（伺服器狀態頁的重新封存也用它拿指紋與驗證結果；驗證失敗 = 沒有結果）；`far` 同
+/// [`db::audit_chain::verify_telling`]。/ The audit-log check, verified now; also used by the Server health page's re-seal for the fingerprint
+/// and the report (None when verification itself failed). `far`: as in [`db::audit_chain::verify_telling`].
+pub async fn audit_log_check(db: &Db, far: impl Fn(u64, u64) + Send + Sync + 'static) -> (Check, Option<db::audit_chain::Report>) {
+    let at = chrono::Utc::now();
+    audit_log_checked(db::audit_chain::verify_telling(db, far).await.map(|report| db::audit_chain::Verified { report, at }))
 }
 
-/// 同上，但 `max_age` 之內驗過的結果直接用（`None` = 現在驗）；`checked_at` = 那次驗證的時間。
-/// The same, reusing a verification at most `max_age` old (`None` = verify now); `checked_at` = when it ran.
-pub async fn audit_log_check_within(db: &Db, max_age: Option<Duration>) -> (Check, Option<db::audit_chain::Report>) {
-    let verified = match max_age {
-        Some(age) => db::audit_chain::verify_recent(db, age).await,
-        None => {
-            let at = chrono::Utc::now();
-            db::audit_chain::verify(db).await.map(|report| db::audit_chain::Verified { report, at })
-        }
-    };
+/// `checked_at` = 那次驗證的時間。/ `checked_at` = when that verification ran.
+fn audit_log_checked(verified: anyhow::Result<db::audit_chain::Verified>) -> (Check, Option<db::audit_chain::Report>) {
     let at = verified.as_ref().ok().map(|v| v.at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
     let (mut c, report) = audit_log_result(verified.map(|v| v.report));
     c.checked_at = at;

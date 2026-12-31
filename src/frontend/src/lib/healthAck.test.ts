@@ -66,6 +66,7 @@ test("server errors map to what the dialog does next", () => {
     assert.deepEqual(classifyAckError(403, { code: "reauth_required" }), { kind: "reauth", methods: [] });
     assert.deepEqual(classifyAckError(409, { code: "changed", error: "x" }), { kind: "changed" });
     assert.deepEqual(classifyAckError(400, { code: "not_a_problem" }), { kind: "notAProblem" });
+    assert.deepEqual(classifyAckError(503, { code: "cannot_verify", error: "x" }), { kind: "cannotVerify", message: "x" });
     assert.deepEqual(classifyAckError(400, { note: ["Too long."] }), { kind: "note", message: "Too long." });
     assert.deepEqual(classifyAckError(403, { error: "admin only", code: "admin_only" }), { kind: "other", message: "admin only" });
     assert.deepEqual(classifyAckError(500, null), { kind: "other", message: null });
