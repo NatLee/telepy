@@ -31,6 +31,8 @@ out() { printf 'TELEPY|%s|%s|%s\n' "$1" "$2" "$3"; }
 # and a login may itself hold an @), and a report goes to Telepy and is stored there. Everything up to the last @ of
 # such a word goes, before the line is cut to length.
 no_secrets() { sed -E -e 's#(--proxy[= ])[^ ]*@#\1***@#g' -e 's#://[^ /]*:[^ /]*@#://***@#g'; }
+# (BSD grep still obeys it, and an option like -m1 would cut short what is read and what is kept.)
+unset GREP_OPTIONS 2>/dev/null || true
 # Nothing here reads input: a program that asks something (a prompt, `cat -`) gets end-of-file at once instead of
 # waiting until Telepy gives up on the whole script.
 exec </dev/null
@@ -128,6 +130,7 @@ key_matches() {
     return 1
 }
 # @@telepy_ssh_words@@
+# @@telepy_forget_pins@@
 # Key files a text (file contents or a command line) refers to (the identity facts: -i, IdentityFile, --identity,
 # KEY_FILE=, a mount at /id_rsa), one a line. -i only as ssh's option: a path like ~/.ssh/telepy-id4tzeb5.known_hosts
 # names no key, and taking it for one hid a command that uses the default keys.
@@ -598,10 +601,13 @@ rmf() {
 # line names this install's launcher in (a join run with --ssh-dir puts everything elsewhere: a machine whose home is
 # on tmpfs). Found from what starts the launcher, never guessed.
 INSTALL_DIRS="$NL$HOME/.ssh$NL"
+# What they say about Telepy's files, this install's and any other's.
+NAMED=""
 if [ -n "$T_INSTALL$T_OLD_INSTALL" ]; then
     id_re="${T_INSTALL:-$T_OLD_INSTALL}"
     [ -z "$T_INSTALL" ] || [ -z "$T_OLD_INSTALL" ] || id_re="$T_INSTALL|$T_OLD_INSTALL"
-    dirs=$( { rd_all /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy*; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u )
+    NAMED=$( { rd_all /etc/systemd/system/*.service /usr/lib/systemd/system/telepy*.service /lib/systemd/system/telepy*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/* /etc/rc.local; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -F /telepy )
+    dirs=$(printf '%s\n' "$NAMED" | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u)
     lines_on
     for d in $dirs; do
         lines_off
@@ -1205,19 +1211,16 @@ for IDIR in $INSTALL_DIRS; do
                 # A container nobody could ask about may still be there once its files are gone: say how to remove it.
                 if [ "$SURVEY" = 0 ] && [ "$T_MODE" != relabel ] && [ -z "$OWN_DOCKER" ]; then out needs_root docker "sudo docker${OWN_AT:+ -H $OWN_AT} rm -f telepy-$T_INSTALL"; fi ;;
         esac
-        DBKH=$(sed -n 's/^DBCLIENT_KNOWN_HOSTS=//p' "$REC" 2>/dev/null | head -n 1)
-        if [ -n "$DBKH" ] && [ -f "$DBKH" ] && grep -q '^KNOWN_HOSTS_LINE=' "$REC" 2>/dev/null; then
-            if [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ]; then
-                out found known_hosts "$DBKH (lines listed in $REC)"
-            else
-                sed -n 's/^KNOWN_HOSTS_LINE=//p' "$REC" > "$DBKH.telepy-lines"
-                if grep -vxF -f "$DBKH.telepy-lines" "$DBKH" > "$DBKH.telepy-tmp" 2>/dev/null || [ ! -s "$DBKH.telepy-tmp" ]; then
-                    cat "$DBKH.telepy-tmp" > "$DBKH" && out removed known_hosts "$DBKH (the lines the join added)"
-                else
-                    out failed known_hosts "$DBKH"
-                fi
-                rm -f "$DBKH.telepy-tmp" "$DBKH.telepy-lines"
-            fi
+        if [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ]; then
+            DBKH=$(sed -n 's/^DBCLIENT_KNOWN_HOSTS=//p' "$REC" 2>/dev/null | tail -n 1)
+            if [ -n "$DBKH" ] && [ -f "$DBKH" ] && grep -q '^KNOWN_HOSTS_LINE=' "$REC" 2>/dev/null; then out found known_hosts "$DBKH (lines listed in $REC)"; fi
+        else
+            forget_pins "$REC" "$NAMED$NL$ALL"
+            [ -z "$PINS_FOR" ] || out kept known_hosts "$PINS_AT (still used by$PINS_FOR)"
+            case "$PINS" in
+                gone) out removed known_hosts "$PINS_AT (the lines the join added)" ;;
+                failed) out failed known_hosts "$PINS_AT${PINS_OLD:+ (what was in it is in $PINS_OLD)}" ;;
+            esac
         fi
         [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ] || {
             rmf "$REC" record; rm -f "$IDIR/telepy-$T_INSTALL.pid" 2>/dev/null
