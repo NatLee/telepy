@@ -1109,9 +1109,8 @@ fn a_command_offers_to_sign_in_before_it_starts() {
         (&gone, &[("TELEPY_TOKEN", ""), ("CI", "1")], &["ls"], 1, &gone_error),
         (&due, &no_token, &["ls", "--json"], 3, "Your sign-in expired"),
         (&nothing, &[], &["ls"], 0, "box"),
-        // 說了要用 token 檔（旁邊的 `TELEPY_TOKEN` 是空的，檔就沒被讀）：那是腳本的登入方式，不問。
-        // A token file was named (beside an empty `TELEPY_TOKEN`, so the file went unread): that is how a script signs in, and nothing is asked.
-        (&nothing, &no_token, &["--token-file", "/nonexistent/token", "ls"], 1, &run_first),
+        // 說了要用 token 檔：那是腳本的登入方式，讀不到就說，不問。/ A token file was named: that is how a script signs in; one that can't be read is said, and nothing is asked.
+        (&nothing, &no_token, &["--token-file", "/nonexistent/token", "ls"], 1, "cannot read the token file /nonexistent/token"),
         // 給登入 shell 的啟動腳本用的報告：卡在問題上的話，每個新終端機都開不起來。/ The report a login shell's start-up script runs: stuck on a question, no new terminal would open.
         (&nothing, &no_token, &["config", "update", "--check"], 2, &run_first),
         (&due, &no_token, &["config", "update", "--check"], 3, "Your sign-in expired"),

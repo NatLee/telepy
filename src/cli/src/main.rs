@@ -1,6 +1,4 @@
 //! `telepy` 的進入點：解析參數、跑、把錯誤印出來。/ Entry point: parse, run, print errors.
-#[macro_use]
-extern crate telepy_carrier;
 use telepy_cli::{color, complete, lang};
 
 fn main() {
@@ -27,18 +25,7 @@ fn main() {
     lang::init(&args);
     let cli = telepy_cli::parse(args, when.clap());
     match telepy_cli::run(cli) {
-        Ok(code) => {
-            // 輸出寫不出去（導到 `/dev/full`、磁碟滿）卻說成功，腳本會以為拿到了完整的結果：改回失敗並說原因。
-            // A run whose output could not be written (sent to `/dev/full`, a full disk) must not report success, or a
-            // script takes the missing output for the whole result: fail instead and say why.
-            match telepy_carrier::out::finish() {
-                Some(why) if code == 0 => {
-                    eoutln!("{}", telepy_tr::tr!("{} could not write the output: {why}", color::err(color::ERROR, "telepy:")));
-                    std::process::exit(1);
-                }
-                _ => std::process::exit(code),
-            }
-        }
+        Ok(code) => telepy_cli::end(code),
         Err(e) => {
             // 給人看時多一個 ✗、照終端機的寬度折行，建議（訊息裡換行後的那幾行）淡一點；給腳本的格式不變。
             // For people a ✗ in front, wrapped to the terminal's width, and the advice (the lines after a line break)

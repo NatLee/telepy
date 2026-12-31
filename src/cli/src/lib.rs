@@ -217,6 +217,19 @@ pub fn print_error(e: &anyhow::Error) {
     }
 }
 
+/// 做完了，照這個結束碼結束。輸出寫不出去（導到 `/dev/full`、磁碟滿）卻說成功，腳本會以為拿到了完整的結果：改回失敗並說原因。
+/// All done; end with this code. A run whose output could not be written (sent to `/dev/full`, a full disk) must not report
+/// success, or a script takes the missing output for the whole result: it fails instead and says why.
+pub fn end(code: i32) -> ! {
+    match telepy_carrier::out::finish() {
+        Some(why) if code == 0 => {
+            eoutln!("{}", tr!("{} could not write the output: {why}", color::err(color::ERROR, "telepy:")));
+            std::process::exit(1);
+        }
+        _ => std::process::exit(code),
+    }
+}
+
 pub fn exit_code(e: &anyhow::Error) -> i32 {
     // OAuth 換 token 被拒（伺服器回 4xx）= 登入不在了，跟 401 一樣要重新登入。/ An OAuth refresh refused (4xx) =
     // the sign-in is gone; like a 401 it needs a new sign-in.
@@ -248,33 +261,31 @@ fn run_command(cli: Cli) -> Result<i32> {
 fn run_command_inner(cli: Cli) -> Result<i32> {
     ui::set_plain(cli.plain);
     let server = cli.server.as_deref();
+    // 空的 `TELEPY_TOKEN`（CI 沒填值的變數）就是沒給。/ An empty `TELEPY_TOKEN` (a variable CI never filled in) is none at all.
+    let given = cli.token.as_deref().filter(|t| !t.is_empty());
     // `--token` 優先；沒有就讀 `--token-file` / `TELEPY_TOKEN_FILE`。/ `--token` first, else `--token-file` / `TELEPY_TOKEN_FILE`.
-    let from_file = match (&cli.token, &cli.token_file) {
+    let from_file = match (given, &cli.token_file) {
         (None, Some(path)) => Some(read_token_file(path)?),
         _ => None,
     };
-    let token = cli.token.as_deref().or(from_file.as_deref());
+    let token = given.or(from_file.as_deref());
+    let from = token_source(given, cli.token_file.as_deref(), &cli_def::on_the_line(&launch::typed()));
     // 401 時說得出是哪裡來的 token。/ So a 401 can name where the token came from.
-    if token.is_some_and(|t| !t.is_empty()) {
-        api::token_from(token_source(cli.token.as_deref(), cli.token_file.as_deref(), &cli_def::on_the_line(&launch::typed())));
+    if token.is_some() {
+        api::token_from(from);
     }
-    // 在終端機上，用不了的登入會當場問要不要補（`cmd/door.rs`）。兩種不問：說了要用 token 的（腳本的登入方式；token 檔說了
-    // 就算，就算 `TELEPY_TOKEN` 是空的），與本來就不該問任何事的指令（`config update --check` 是給登入 shell 的啟動腳本
-    // 用的報告，卡在問題上的話每個新終端機都開不起來；`config fallback` 只印一句話，不連伺服器）。
+    // 在終端機上，用不了的登入會當場問要不要補（`cmd/door.rs`）。兩種不問：用 token 的（腳本的登入方式），與本來就不該問
+    // 任何事的指令（`config update --check` 是給登入 shell 的啟動腳本用的報告，卡在問題上的話每個新終端機都開不起來；
+    // `config fallback` 只印一句話，不連伺服器）。
     // On a terminal, a sign-in that can't be used is offered to be made good right there (`cmd/door.rs`). Two never
-    // ask: a run that named a token (how a script signs in; a token file named counts, even beside an empty
-    // `TELEPY_TOKEN`), and the commands that must never ask anything (`config update --check` is the report a login
-    // shell's start-up script runs, and stuck on a question no new terminal would open; `config fallback` only prints a
-    // sentence and asks nothing of the server).
+    // ask: a run with a token (how a script signs in), and the commands that must never ask anything (`config update
+    // --check` is the report a login shell's start-up script runs, and stuck on a question no new terminal would open;
+    // `config fallback` only prints a sentence and asks nothing of the server).
     let quiet = matches!(&cli.command, Cmd::Config(ConfigArgs { action: ConfigAction::Update { check: true, .. } | ConfigAction::Fallback { .. } }));
-    let named = token.is_some_and(|t| !t.is_empty()) || cli.token_file.is_some();
-    let open = || if quiet || named { Api::open(server, token) } else { door::open(server) };
+    let open = || if quiet || token.is_some() { Api::open(server, token) } else { door::open(server) };
     match cli.command {
-        Cmd::Login(a) => {
-            // 這個 token 是哪來的，`--device` / `--no-device` 跟它一起給時要說出來。/ Where the token came from, named when `--device` / `--no-device` comes with it.
-            let from = token_source(cli.token.as_deref(), cli.token_file.as_deref(), &cli_def::on_the_line(&launch::typed()));
-            login_at(a, server, token, from).map(|_| 0)
-        }
+        // 這個 token 是哪來的，`--device` / `--no-device` 跟它一起給時要說出來。/ Where the token came from is named when `--device` / `--no-device` comes with it.
+        Cmd::Login(a) => login_at(a, server, token, from).map(|_| 0),
         Cmd::Logout => logout().map(|_| 0),
         // 只存在這台電腦，不用登入。/ Saved on this computer only: no sign-in needed.
         Cmd::Language(a) => lang::command(&a),
