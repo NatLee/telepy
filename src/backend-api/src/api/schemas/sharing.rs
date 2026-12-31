@@ -80,7 +80,8 @@ pub struct AccessRequestItem {
     pub created_at: String,
     pub decided_by: Option<String>,
     pub decided_at: Option<String>,
-    /// 核准後暫時授權到什麼時候。/ When an approved grant ends.
+    /// 核准給的，對方真的全都有到什麼時候：自己的分享先到期，就是那時候；之後被拿回去了就是 null。已經過了的，是核准時說的時間。
+    /// Until when they really have all that was approved: sooner than the approval's own end where their share ends first; null once some of it was taken back. One that is over keeps the time that was approved.
     pub ends_at: Option<String>,
 }
 
@@ -89,6 +90,7 @@ pub struct RequestableAccount {
     pub id: i64,
     pub username: String,
     pub allowed: bool,
+    /// 暫時給的到什麼時候；和申請的 `ends_at` 是同一個。/ Until when a temporary one lasts; the same moment as the request's `ends_at`.
     pub until: Option<String>,
 }
 
@@ -101,6 +103,7 @@ pub struct AccessRequestList {
     pub permission: String,
     pub requests: Vec<AccessRequestItem>,
     pub accounts: Option<Vec<RequestableAccount>>,
+    /// 暫時提高的權限到什麼時候；和申請的 `ends_at` 是同一個。/ Until when a raised permission lasts; the same moment as the request's `ends_at`.
     pub permission_until: Option<String>,
 }
 

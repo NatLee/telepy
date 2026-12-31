@@ -168,9 +168,8 @@ impl Timeline {
         self.later.iter().map(|(at, _)| at.as_str()).find(|at| *at > moment)
     }
 
-    /// 這些（權限和登入帳號）到什麼時候為止全都還有；None = 一直都有。/ Until when all of this (a level and login accounts) is held; None = for good.
-    pub fn held_until(&self, level: Option<Permission>, accounts: impl IntoIterator<Item = String>) -> Option<&str> {
-        let all = Access { level, accounts: Accounts::Named(accounts.into_iter().collect()) };
+    /// 現在全都有的這些，到什麼時候為止；None = 一直都有。/ Until when all of this, held now, still is; None = for good.
+    pub fn held_until(&self, all: &Access) -> Option<&str> {
         self.later.iter().find(|(_, has)| all.more_than(has)).map(|(at, _)| at.as_str())
     }
 
@@ -242,7 +241,8 @@ mod tests {
             ("ADMIN has every account", tl(admin(), &[("18:00", v(&["root"]))]), None, vec!["root"], None),
             ("nothing that is still there", tl(v(&[]), &[("12:00", none())]), None, vec![], None),
         ] {
-            assert_eq!(has.held_until(level, accounts.into_iter().map(String::from)), until, "{what}");
+            let all = Access { level, accounts: Accounts::Named(accounts.into_iter().map(String::from).collect()) };
+            assert_eq!(has.held_until(&all), until, "{what}");
         }
     }
 

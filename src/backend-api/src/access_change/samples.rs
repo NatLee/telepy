@@ -33,6 +33,7 @@ pub(crate) const DAY_SHARE: i64 = 43;
 pub(crate) const LEADS: i64 = 34;
 
 pub(crate) const NOW: &str = "2026-12-24 10:00:00.000000";
+pub(crate) const HALF_PAST_TEN: &str = "2026-12-24 10:30:00.000000";
 pub(crate) const NOON: &str = "2026-12-24 12:00:00.000000";
 pub(crate) const EVENING: &str = "2026-12-24 18:40:00.000000";
 pub(crate) const NEXT_WEEK: &str = "2026-12-31 15:59:00.000000";

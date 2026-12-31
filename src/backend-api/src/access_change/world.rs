@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::timeline::{Access, Timeline};
+use super::timeline::{Access, Accounts, Timeline};
 use crate::group_shares::{counting, wants, Candidate, Held, Rule, Want};
 use crate::permissions::Permission;
 
@@ -216,6 +216,18 @@ impl World {
         Timeline::build(&self.now, &seen.keys().cloned().collect(), |at| seen.get(at).cloned().unwrap_or_else(Access::none))
     }
 
+    /// 核可給了這個人這些（權限和登入帳號）到 `until`：他真的全都還有到什麼時候。自己的分享先到期的話就是那時候；None = 已經少了一樣（被拿回去了），或
+    /// 要的帳號全都刪掉了。說到一個核可「到什麼時候」的地方都問這裡，說的才會是同一個。
+    /// An approval gave this person a level and login accounts until `until`: until when they really have all of it. Where their own share ends first, that moment; None = some
+    /// of it is gone already (taken back), or every account it was about was deleted. Whatever tells until when an approval lasts asks here, so that all of it says the same.
+    pub fn approval_holds(&self, tunnel: i64, person: i64, level: Option<Permission>, accounts: &BTreeSet<i64>, until: &str) -> Option<String> {
+        let known = &self.tunnels.get(&tunnel)?.accounts;
+        let given = Access { level, accounts: Accounts::Named(accounts.iter().filter_map(|a| Some(known.get(a)?.name.clone())).collect()) };
+        let held = self.timeline(tunnel, person);
+        let end = held.held_until(&given).unwrap_or(until).min(until);
+        (given != Access::none() && !given.more_than(&held.now)).then(|| end.to_string())
+    }
+
     /// 每個人經由哪些群組進得來，從現在起的任何一刻。給得比別的少的、給得一樣的、他有自己的分享所以現在用不到的，都在：要把他擋在外面，每一個都得處理。
     /// Through which groups each person gets onto a tunnel, at any moment from now on. One that gives less than another, or just the same, is among them, and so is one they
     /// don't go by because they have a share of their own: to keep them out, each has to be dealt with.
@@ -406,5 +418,32 @@ impl OnTunnel<'_> {
 
     fn everyone(&self) -> BTreeMap<i64, Access> {
         self.rows.iter().map(|(person, row)| (*person, row.access(self.tunnel))).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::samples::*;
+    use crate::permissions::Permission::{Admin, Edit, View};
+
+    #[test]
+    fn an_approval_holds_until_any_of_it_goes() {
+        // 都是核可到中午的 root。/ Each was approved for root until noon.
+        let given = || and_for_a_while(own(View, &[PI]), SU, NOON);
+        for (what, row, level, accounts, ends) in [
+            ("as it was approved", given(), None, vec![SU], Some(NOON)),
+            ("their own share ends first", until(given(), HALF_PAST_TEN), None, vec![SU], Some(HALF_PAST_TEN)),
+            ("their own share ends later", until(given(), EVENING), None, vec![SU], Some(NOON)),
+            ("given outright since", own(View, &[PI, SU]), None, vec![SU], Some(NOON)),
+            ("a higher level for a shorter time took its place", raised(own(View, &[]), Admin, HALF_PAST_TEN), Some(Edit), vec![], Some(HALF_PAST_TEN)),
+            ("an account deleted since does not count", given(), None, vec![SU, 99], Some(NOON)),
+            ("the account was taken back", own(View, &[PI]), None, vec![SU], None),
+            ("the level was taken back, the account was not", given(), Some(Edit), vec![SU], None),
+            ("every account it was about was deleted since", own(View, &[PI]), None, vec![99], None),
+        ] {
+            let w = nas().with_row(BOB, row).stored();
+            assert_eq!(w.approval_holds(NAS, BOB, level, &accounts.into_iter().collect(), NOON).as_deref(), ends, "{what}");
+        }
+        assert_eq!(nas().stored().approval_holds(NAS, BOB, None, &[SU].into(), NOON), None, "the whole share is gone");
     }
 }
