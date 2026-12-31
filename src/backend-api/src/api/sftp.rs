@@ -412,7 +412,7 @@ async fn upload(
         let upload = crate::util::random_alnum(16);
         let part = ops::part_path(&target, &upload);
         let mut file = op.sftp.create(&part).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
-        let row = record_part(&state, &op, user.id, &upload, &target, &part, 0, None, None).await?;
+        let row = record_part(&state, &op, user.id, &upload, &target, &part, 0, None, None, true).await?;
         let written = async {
             while let Some(chunk) = field.chunk().await.map_err(|e| ApiError::bad_request(e.to_string()))? {
                 file.write_all(&chunk).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -444,7 +444,7 @@ fn flag(q: &HashMap<String, String>, key: &str) -> bool {
 
 /// 帳本記一筆（`crate::uploads`）。/ Record a part file in the ledger.
 #[allow(clippy::too_many_arguments)]
-async fn record_part(state: &AppState, op: &Op, user_id: i64, upload: &str, target: &str, part: &str, total: u64, local: Option<(&str, i64)>, lease: Option<&str>) -> ApiResult<i64> {
+async fn record_part(state: &AppState, op: &Op, user_id: i64, upload: &str, target: &str, part: &str, total: u64, local: Option<(&str, i64)>, lease: Option<&str>, overwrite: bool) -> ApiResult<i64> {
     let now = crate::util::now_db();
     Ok(upload_parts::start(
         &state.db,
@@ -459,6 +459,7 @@ async fn record_part(state: &AppState, op: &Op, user_id: i64, upload: &str, targ
             local_name: local.map(|l| l.0),
             local_modified: local.map(|l| l.1),
             lease,
+            overwrite,
             now: &now,
         },
     )
@@ -520,7 +521,7 @@ async fn upload_start(State(state): State<AppState>, AuthUser(user): AuthUser, h
                     ));
                 }
                 Resume::Continue { offset, check_from } => {
-                    upload_parts::take_lease(&state.db, row.id, &lease, &crate::util::db_time(now)).await?;
+                    upload_parts::take_lease(&state.db, row.id, &lease, overwrite, &crate::util::db_time(now)).await?;
                     return Ok(Json(json!({ "upload": row.upload, "lease": lease, "offset": offset, "check_from": check_from, "resumed": true })));
                 }
                 Resume::Stale => {
@@ -536,7 +537,7 @@ async fn upload_start(State(state): State<AppState>, AuthUser(user): AuthUser, h
     }
     let upload = crate::util::random_alnum(16);
     let part = ops::part_path(&target, &upload);
-    record_part(&state, &op, user.id, &upload, &target, &part, total, local_name.zip(local_modified), Some(&lease)).await?;
+    record_part(&state, &op, user.id, &upload, &target, &part, total, local_name.zip(local_modified), Some(&lease), overwrite).await?;
     Ok(Json(json!({ "upload": upload, "lease": lease, "offset": 0, "check_from": null, "resumed": false })))
 }
 
@@ -581,6 +582,7 @@ async fn unfinished_uploads(State(state): State<AppState>, AuthUser(user): AuthU
                 "removed_in": uploads::RETENTION.saturating_sub(idle).as_secs(),
                 "local_name": row.local_name,
                 "local_modified": row.local_modified,
+                "overwrite": row.overwrite,
                 "can_discard": mine || manage,
         }));
     }
@@ -677,7 +679,7 @@ async fn take_part(state: &AppState, user: &crate::db::users::User, headers: &He
             }
             let writer: &russh_sftp::client::SftpSession = bulk.as_deref().unwrap_or(&op.sftp);
             let mut f = writer.create(part.as_str()).await.map_err(|e| create_error(&op, &e, &target))?;
-            row_id = record_part(state, &op, user.id, upload, &target, &part, total, None, lease).await?;
+            row_id = record_part(state, &op, user.id, upload, &target, &part, total, None, lease, overwrite).await?;
             // 記好帳之後才看：在這之前取消的這裡收，之後取消的看得到帳本與檔案。/ Looked at after recording: a cancel before this is dealt with here, a later one sees the entry and the file.
             if state.cancelled_uploads.has(user.id, upload) {
                 let _ = f.shutdown().await;
@@ -708,7 +710,7 @@ async fn take_part(state: &AppState, user: &crate::db::users::User, headers: &He
             row_id = match &row {
                 Some(r) => r.id,
                 // 這個版本之前開始的上傳：補記一筆。/ An upload begun before the ledger existed: record it now.
-                None => record_part(state, &op, user.id, upload, &target, &part, total, None, lease).await?,
+                None => record_part(state, &op, user.id, upload, &target, &part, total, None, lease, overwrite).await?,
             };
             f
         }

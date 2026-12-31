@@ -122,6 +122,8 @@ pub struct SftpUnfinishedUpload {
     pub removed_in: u64,
     pub local_name: Option<String>,
     pub local_modified: Option<i64>,
+    /// Its uploader said to replace the file of that name: carry it on with `overwrite`
+    pub overwrite: bool,
     pub can_discard: bool,
 }
 

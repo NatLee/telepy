@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { foldersToCreate, hideKnownParts, hoursLeft, localIdentity, MAX_RETRIES, newUploadId, PART_SIZE, partOutcome, partQuery, partRange, resumable, retryDelay, safeRel, sameLocalFile, topName, uploadClashes } from "./uploadParts.ts";
+import { continueAsks, foldersToCreate, hideKnownParts, hoursLeft, localIdentity, MAX_RETRIES, mayReplace, newUploadId, PART_SIZE, partOutcome, partQuery, partRange, resumable, retryDelay, safeRel, sameLocalFile, topName, uploadClashes } from "./uploadParts.ts";
 
 test("upload ids are what the backend accepts", () => {
     const id = newUploadId();
@@ -115,4 +115,28 @@ test("a device that did not answer and an original left under another name are n
     for (const [status, code, resent] of cases) {
         assert.equal(retryDelay(status, 0, code) !== null, resent, `${status} ${code}`);
     }
+});
+
+test("agreeing to replace covers what the question named, nothing else in the same upload", () => {
+    const cases: [string, { files: string[]; folders: string[] }, boolean, boolean][] = [
+        ["a.txt", { files: ["a.txt"], folders: [] }, false, true],
+        ["b.txt", { files: ["a.txt"], folders: [] }, false, false], // somebody may put one there later
+        ["photos/x.jpg", { files: [], folders: ["photos"] }, false, true],
+        ["photos/y/z.jpg", { files: [], folders: ["photos"] }, false, true],
+        ["notes/n.txt", { files: ["n.txt"], folders: ["photos"] }, false, false],
+        ["photos", { files: [], folders: ["photos"] }, false, false], // a file never replaces a folder
+        ["A.TXT", { files: ["a.txt"], folders: [] }, false, false],
+        ["A.TXT", { files: ["a.txt"], folders: [] }, true, true],
+    ];
+    for (const [rel, agreed, windows, may] of cases) assert.equal(mayReplace(agreed, windows)(rel), may, `${rel} ${JSON.stringify(agreed)} ${windows}`);
+});
+
+test("Continue asks about replacing only what was never agreed to", () => {
+    const existing = [{ name: "a.txt", dir: false }, { name: "photos", dir: true }];
+    assert.deepEqual(continueAsks({ name: "a.txt", overwrite: true }, existing), [], "agreed to when it began");
+    assert.deepEqual(continueAsks({ name: "a.txt", overwrite: false }, existing), ["a.txt"], "somebody made one meanwhile");
+    assert.deepEqual(continueAsks({ name: "b.txt", overwrite: false }, existing), [], "nothing of that name");
+    assert.deepEqual(continueAsks({ name: "A.txt", overwrite: false }, existing), [], "another name where letters count");
+    assert.deepEqual(continueAsks({ name: "A.txt", overwrite: false }, existing, true), ["a.txt"], "the same one on Windows");
+    assert.deepEqual(continueAsks({ name: "photos", overwrite: false }, existing), [], "a folder can't be replaced: the upload says so itself");
 });

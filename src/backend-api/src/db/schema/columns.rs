@@ -334,6 +334,9 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     // (`gateway/readers.rs`). NULL when it is about nobody: the device's own doing, what only somebody who manages the tunnel can do, and every
     // line from before there was this column.
     ("telepy_gateway_event", "about_user_id", "INTEGER NULL"),
+    // 上傳的人說過要取代同名的檔案：停在最後一步的上傳接著做時不必再問。/ The person uploading said to replace the file of that name: an upload that stopped at
+    // its last step is carried on without asking again.
+    ("telepy_upload_part", "overwrite", "bool NOT NULL DEFAULT 0"),
 ];
 
 #[cfg(test)]

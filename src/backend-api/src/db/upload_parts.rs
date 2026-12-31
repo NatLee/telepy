@@ -25,11 +25,13 @@ pub struct PartRow {
     pub local_modified: Option<i64>,
     /// 現在誰能寫（一次只有一個視窗）；NULL = 沒有（CLI、只有一段的檔案）。/ Who may write now; NULL = anyone with the id.
     pub lease: Option<String>,
+    /// 說過要取代同名的檔案。/ Said to replace the file of that name.
+    pub overwrite: bool,
     pub created_at: String,
     pub updated_at: String,
 }
 
-const COLS: &str = "id, tunnel_id, username, user_id, upload, target, part_path, total, received, local_name, local_modified, lease, created_at, updated_at";
+const COLS: &str = "id, tunnel_id, username, user_id, upload, target, part_path, total, received, local_name, local_modified, lease, overwrite, created_at, updated_at";
 
 /// 一筆新的（或同一個暫存檔重新開始）。/ A new entry, or the same part file starting over.
 pub struct NewPart<'a> {
@@ -43,17 +45,18 @@ pub struct NewPart<'a> {
     pub local_name: Option<&'a str>,
     pub local_modified: Option<i64>,
     pub lease: Option<&'a str>,
+    pub overwrite: bool,
     pub now: &'a str,
 }
 
 /// 記下（同一個暫存檔已經有了就重設成 0）；回傳那一筆的 id。/ Record it (the same part file restarts at 0); returns its id.
 pub async fn start(db: &Db, p: NewPart<'_>) -> sqlx::Result<i64> {
     sqlx::query_scalar(&format!(
-        "INSERT INTO {P} (tunnel_id, username, user_id, upload, target, part_path, total, received, local_name, local_modified, lease, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?) \
+        "INSERT INTO {P} (tunnel_id, username, user_id, upload, target, part_path, total, received, local_name, local_modified, lease, overwrite, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT (tunnel_id, username, part_path) DO UPDATE SET received = 0, total = excluded.total, updated_at = excluded.updated_at, \
          local_name = COALESCE(excluded.local_name, local_name), local_modified = COALESCE(excluded.local_modified, local_modified), \
-         lease = COALESCE(excluded.lease, lease) RETURNING id"
+         lease = COALESCE(excluded.lease, lease), overwrite = excluded.overwrite RETURNING id"
     ))
     .bind(p.tunnel_id)
     .bind(p.username)
@@ -65,6 +68,7 @@ pub async fn start(db: &Db, p: NewPart<'_>) -> sqlx::Result<i64> {
     .bind(p.local_name)
     .bind(p.local_modified)
     .bind(p.lease)
+    .bind(p.overwrite)
     .bind(p.now)
     .bind(p.now)
     .fetch_one(&db.write)
@@ -96,9 +100,9 @@ pub async fn touch(db: &Db, id: i64, received: u64, now: &str) -> sqlx::Result<(
     Ok(())
 }
 
-/// 換手：這個視窗接著寫。/ Hand the upload to this window.
-pub async fn take_lease(db: &Db, id: i64, lease: &str, now: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {P} SET lease = ?, updated_at = ? WHERE id = ?")).bind(lease).bind(now).bind(id).execute(&db.write).await?;
+/// 換手：這個視窗接著寫，要不要取代也照它說的。/ Hand the upload to this window, which also says whether it replaces.
+pub async fn take_lease(db: &Db, id: i64, lease: &str, overwrite: bool, now: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {P} SET lease = ?, overwrite = ?, updated_at = ? WHERE id = ?")).bind(lease).bind(overwrite).bind(now).bind(id).execute(&db.write).await?;
     Ok(())
 }
 
@@ -145,7 +149,7 @@ pub async fn for_account(db: &Db, tunnel_id: i64, username: &str) -> sqlx::Resul
         uploader: Option<String>,
     }
     let rows: Vec<WithName> = sqlx::query_as(&format!(
-        "SELECT p.id, p.tunnel_id, p.username, p.user_id, p.upload, p.target, p.part_path, p.total, p.received, p.local_name, p.local_modified, p.lease, \
+        "SELECT p.id, p.tunnel_id, p.username, p.user_id, p.upload, p.target, p.part_path, p.total, p.received, p.local_name, p.local_modified, p.lease, p.overwrite, \
          p.created_at, p.updated_at, u.username AS uploader FROM {P} p LEFT JOIN auth_user u ON u.id = p.user_id \
          WHERE p.tunnel_id = ? AND p.username = ? ORDER BY p.updated_at DESC LIMIT 2000"
     ))

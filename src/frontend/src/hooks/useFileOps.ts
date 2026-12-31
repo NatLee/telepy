@@ -14,7 +14,7 @@ import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { baseName, fileErrorKey, isActiveUpload, joinPath, nextUploads, type Busy, type BusyKind, type UploadJob } from "@/lib/fileManager";
-import { foldersToCreate, newUploadId, safeRel, sameLocalFile, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
+import { foldersToCreate, newUploadId, safeRel, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
 import { cancelUpload, uploadInParts } from "@/lib/uploadXhr";
 
 export interface OpResult<T = Record<string, unknown>> {
@@ -250,10 +250,15 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     /** 等別的請求回來才看清單的（捨棄之後）要看現在關了沒。/ A look that waited for another request (after a discard) asks whether it is closed by now. */
     const liveRef = useRef(live);
     useEffect(() => { liveRef.current = live; }, [live]);
+    /** 現在在哪個資料夾：回答晚到了，也不能把別的資料夾的放進來（「繼續」會照這裡的清單去取代檔案）。/ The folder shown now: an answer that comes late must
+     * not bring another folder's entries in here ("Continue" replaces files by this list). */
+    const here = useRef(currentPath);
+    useEffect(() => { here.current = currentPath; }, [currentPath]);
     const loadUnfinished = useCallback(async () => {
-        if (!currentPath || !live || !liveRef.current) return;
+        const shown = () => here.current === currentPath;
+        if (!currentPath || !live || !liveRef.current || !shown()) return;
         const r = await request<{ uploads: UnfinishedUpload[] }>("uploads", { method: "GET", query: `?dir=${encodeURIComponent(currentPath)}` });
-        setUnfinished(r.ok && Array.isArray(r.data?.uploads) ? r.data.uploads : []);
+        if (shown()) setUnfinished(r.ok && Array.isArray(r.data?.uploads) ? r.data.uploads : []);
     }, [currentPath, request, live]);
     useEffect(() => {
         setUnfinished([]);
@@ -279,11 +284,13 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     );
 
     /**
-     * 排進佇列。`items` 的 `rel` 是相對路徑（資料夾上傳時含資料夾，`parents` 會把它們建起來）；`emptyDirs` 先建。
-     * Queue files; `rel` may hold folders (created on the way); `emptyDirs` are created first.
+     * 排進佇列。`items` 的 `rel` 是相對路徑（資料夾上傳時含資料夾，`parents` 會把它們建起來）；`emptyDirs` 先建。`mayReplace` 說哪些
+     * 可以取代同名的檔案（沒給 = 都不行）；`target` 是「繼續」用的：那個上傳本來要去的地方，不管現在看著哪個資料夾。
+     * Queue files; `rel` may hold folders (created on the way); `emptyDirs` are created first. `mayReplace` says which may
+     * replace a file of the same name (none without it); `target` is for "Continue": where that upload was going, whatever folder is shown now.
      */
     const enqueue = useCallback(
-        (items: LocalItem[], opts: { overwrite?: boolean; emptyDirs?: string[] } = {}) => prepare(async (cancelled) => {
+        (items: LocalItem[], opts: { mayReplace?: (rel: string) => boolean; emptyDirs?: string[]; target?: string } = {}) => prepare(async (cancelled) => {
             const dir = currentPath;
             for (const d of foldersToCreate(opts.emptyDirs ?? [])) {
                 if (cancelled()) return;
@@ -304,8 +311,8 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
                     loaded: 0,
                     state: "queued",
                     dir,
-                    target: joinPath(dir, clean),
-                    overwrite: !!opts.overwrite,
+                    target: opts.target ?? joinPath(dir, clean),
+                    overwrite: opts.mayReplace?.(clean) ?? false,
                     parents: clean.includes("/"),
                     upload: newUploadId(),
                     retry: 0,
@@ -317,16 +324,6 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
         [currentPath, request, prepare],
     );
     const patchJob = useCallback((id: number, patch: Partial<UploadJob>) => setUploads((prev) => prev.map((j) => (j.id === id ? { ...j, ...patch } : j))), []);
-
-    /** 選回當初那個檔案就接著傳；不是同一個（名字、大小、修改時間不同）回 false。/ Continue with the same local file. */
-    const continueUnfinished = useCallback(
-        (u: UnfinishedUpload, file: File) => {
-            if (!sameLocalFile(file, u)) return false;
-            void enqueue([{ file, rel: u.name }]);
-            return true;
-        },
-        [enqueue],
-    );
 
     useEffect(() => {
         const ids = nextUploads(uploads).filter((id) => !started.current.has(id));
@@ -458,7 +455,6 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
         unfinished,
         loadUnfinished,
         discardUnfinished,
-        continueUnfinished,
         pathOf,
         mkdir,
         touch,

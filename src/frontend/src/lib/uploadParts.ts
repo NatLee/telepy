@@ -113,6 +113,8 @@ export interface UnfinishedUpload {
     part_name: string;
     total: number;
     received: number;
+    /** 開始時已經說好要取代同名的檔案。/ Replacing the file of that name was agreed to when it began. */
+    overwrite: boolean;
     by: string | null;
     mine: boolean;
     updated_at: string;
@@ -194,9 +196,10 @@ function ntfsUpper(c: string): string {
     return step ? String.fromCodePoint(n + step) : c;
 }
 
-export function uploadClashes(rels: string[], existing: { name: string; dir: boolean }[], ignoreCase = false): { files: string[]; folders: string[] } {
-    const files = new Set<string>();
-    const folders = new Set<string>();
+type Entry = { name: string; dir: boolean };
+
+/** 要上傳的這一個會碰到那裡的哪一個：檔案對檔案，或進到同名的資料夾裡。/ What is already there that an upload meets: a file for a file, or the folder it goes into. */
+function meets(existing: Entry[], ignoreCase: boolean): (rel: string) => Entry | undefined {
     // Windows 的資料夾不分大小寫、名字結尾的點與空白不算：`b.txt.` 會蓋掉 `B.txt`，列出的是裝置上那個名字（後端
     // `windows_name_key` 的同一套：一對一的大寫，`ß` 不會變成 `SS`）。/ Windows folders ignore case and trailing dots
     // and spaces: `b.txt.` replaces `B.txt`, and the name listed is the one on the device (the backend's
@@ -205,16 +208,37 @@ export function uploadClashes(rels: string[], existing: { name: string; dir: boo
     // they are; names to upload lose leading and trailing whitespace when the backend saves them (Rust's `trim`).
     const key = (n: string) => (ignoreCase ? windowsNameKey(n) : n);
     const byName = new Map(existing.map((e) => [key(e.name), e]));
-    for (const rel of rels) {
+    return (rel) => {
         const clean = safeRel(rel);
         const found = byName.get(key(rustTrim(topName(clean))));
-        if (!found) continue;
-        const nested = clean.includes("/");
-        // 檔案 ↔ 資料夾撞名不列：上傳時會說「那是一個資料夾 / 不是資料夾」。/ File vs folder clashes fail on their own.
-        if (nested && found.dir) folders.add(found.name);
-        else if (!nested && !found.dir) files.add(found.name);
-    }
-    return { files: [...files].sort(), folders: [...folders].sort() };
+        // 檔案 ↔ 資料夾撞名不算：上傳時會說「那是一個資料夾 / 不是資料夾」。/ File vs folder clashes fail on their own.
+        return found?.dir === clean.includes("/") ? found : undefined;
+    };
+}
+
+export function uploadClashes(rels: string[], existing: Entry[], ignoreCase = false): { files: string[]; folders: string[] } {
+    const met = rels.map(meets(existing, ignoreCase)).filter((e) => e !== undefined);
+    const names = (dir: boolean) => [...new Set(met.filter((e) => e.dir === dir).map((e) => e.name))].sort();
+    return { files: names(false), folders: names(true) };
+}
+
+/**
+ * 同意取代的只有問的時候說出名字的那些（檔案，或整個資料夾裡的）。一起上傳的別個，之後才有人放了同名的檔案，就不能不說一聲蓋掉。
+ * Agreeing to replace covers what the question named (a file, or what goes into a folder). Another one of the same upload
+ * whose name somebody takes later is not written over without a word.
+ */
+export function mayReplace(agreed: { files: string[]; folders: string[] }, ignoreCase = false): (rel: string) => boolean {
+    const met = meets([...agreed.files.map((name) => ({ name, dir: false })), ...agreed.folders.map((name) => ({ name, dir: true }))], ignoreCase);
+    return (rel) => met(rel) !== undefined;
+}
+
+/**
+ * 按「繼續」之前要問能不能取代的檔案：開始時說好要取代的就不再問；沒說過、而同名的檔案現在在那裡，就問（不問就送，傳完
+ * 才會停在「檔名已存在」）。/ The files "Continue" asks about first: none when replacing was agreed to at the beginning;
+ * otherwise the file of that name that is there by now (unasked, the upload would stop at "already exists" once sent).
+ */
+export function continueAsks(u: Pick<UnfinishedUpload, "name" | "overwrite">, existing: { name: string; dir: boolean }[], ignoreCase = false): string[] {
+    return u.overwrite ? [] : uploadClashes([u.name], existing, ignoreCase).files;
 }
 
 /** 空資料夾要先建（上層在前，去掉重複）。/ Empty folders to create, parents first. */
