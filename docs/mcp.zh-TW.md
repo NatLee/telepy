@@ -83,6 +83,7 @@ MCP client ── POST /mcp ─────────────────�
 ```
 
 - access token 是 `token_type: "mcp_access"` 的 JWT。網頁登入的 token 不能呼叫 `/mcp`。
+- 換發的回應在路上不見了的話，用戶端拿手上那把 refresh token 再問一次就好，新的那一組用過之前都可以。用過之後，舊的就不收了；換掉超過 30 秒才又出現的話，整個連線會失效，因為可能有別人拿著一份。
 - REST API 只在 token 可以呼叫的路由上接受 MCP 的 access token（見 [cli-tokens.zh-TW.md](cli-tokens.zh-TW.md)），`telepy` 命令列的瀏覽器登入就是這樣用它的。
 
 </details>

@@ -42,7 +42,7 @@ pub async fn principal(state: &AppState, token: Option<String>, ip: Option<Strin
     };
     let mut p = mcp::resolve_delegated(state, &token).await.map_err(|_| ProxyError::new(StatusCode::UNAUTHORIZED, "token_invalid", "The token is invalid, expired or revoked."))?;
     p.ip = ip;
-    state.api_tokens.note_use(&state.db, p.credential, p.ip.as_deref()).await;
+    state.api_tokens.note_use(&state.db, &p).await;
     Ok(p)
 }
 

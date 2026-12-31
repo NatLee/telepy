@@ -6,6 +6,8 @@ use crate::util::TimeMath;
 use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
+use crate::oauth::hash_token;
+use crate::oauth::renewal::{self, Held, How};
 use crate::util::{db_time, now_db};
 
 #[derive(Debug, Clone, FromRow)]
@@ -49,6 +51,8 @@ pub struct Grant {
     pub tunnel_ids: Option<String>,
     pub resource: String,
     pub refresh_token_hash: Option<String>,
+    /// 目前這一把換掉的那一把，還看不出目前這一把到了沒有的時候（[`renewal`]）。/ The one the current one replaced, while nothing shows that the current one arrived ([`renewal`]).
+    pub refresh_prev_hash: Option<String>,
     pub refresh_expires_at: Option<String>,
     pub created_at: String,
     pub last_used_at: Option<String>,
@@ -92,7 +96,7 @@ impl GrantWithClient {
 const C: &str = "telepy_oauth_client";
 const C_COLS: &str = "client_id, client_secret_hash, client_name, redirect_uris, token_endpoint_auth_method, client_uri, logo_uri, created_at, device";
 const G: &str = "telepy_oauth_grant";
-const G_COLS: &str = "id, user_id, client_id, scope, tunnel_ids, resource, refresh_token_hash, refresh_expires_at, created_at, last_used_at, revoked_at";
+const G_COLS: &str = "id, user_id, client_id, scope, tunnel_ids, resource, refresh_token_hash, refresh_prev_hash, refresh_expires_at, created_at, last_used_at, revoked_at";
 
 pub struct NewClient<'a> {
     pub client_id: &'a str,
@@ -179,36 +183,68 @@ pub async fn grant_by_id(db: &Db, id: i64) -> sqlx::Result<Option<Grant>> {
     sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE id = ?")).bind(id).fetch_optional(&db.read).await
 }
 
+/// 收這把 refresh token 的 grant：它是目前的那一把，或還沒用完的前一把（[`renewal`]）。/ The grant that takes this refresh token: its current one, or the one before that isn't used up yet ([`renewal`]).
 pub async fn grant_by_refresh_hash(db: &Db, hash: &str) -> sqlx::Result<Option<Grant>> {
-    sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE refresh_token_hash = ?")).bind(hash).fetch_optional(&db.read).await
+    sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE refresh_token_hash = ?1 OR refresh_prev_hash = ?1")).bind(hash).fetch_optional(&db.read).await
 }
 
-/// 輪替 refresh token：只有在舊雜湊仍是目前值時才更新（並行的兩次 refresh 只會有一個成功）。
-/// Rotate the refresh token; a compare-and-swap so two concurrent refreshes cannot both succeed.
-pub async fn grant_rotate_refresh(db: &Db, id: i64, old_hash: &str, new_hash: &str, expires_at: &str) -> sqlx::Result<bool> {
-    let n = sqlx::query(&format!(
-        "UPDATE {G} SET refresh_token_hash = ?, refresh_expires_at = ?, last_used_at = ? WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL"
+/// 拿 `presented` 換下一把（規則：[`renewal::answer`]）。讀和寫在同一個寫入交易裡：兩個同時來換的，後面那個看得到前面那個做了什麼。`None` = 不收它。
+/// Exchanges `presented` for the next one (the rules: [`renewal::answer`]). Reading and writing are one write transaction: of two that renew at once, the second sees what
+/// the first did. `None` = it isn't taken.
+pub async fn grant_renew(db: &Db, secret_key: &str, id: i64, presented: &str, expires_at: &str) -> sqlx::Result<Option<(String, How)>> {
+    let mut tx = db.begin_write().await?;
+    let now = now_db();
+    let held: Option<Held> = sqlx::query_as(&format!(
+        r#"SELECT g.refresh_token_hash AS "current", g.refresh_prev_hash AS "before", u.rotated_at AS exchanged_at FROM {G} g LEFT JOIN telepy_oauth_refresh_used u ON u.token_hash = g.refresh_prev_hash WHERE g.id = ? AND g.revoked_at IS NULL"#
     ))
-    .bind(new_hash)
-    .bind(expires_at)
-    .bind(now_db())
     .bind(id)
-    .bind(old_hash)
-    .execute(&db.write)
-    .await?
-    .rows_affected();
-    if n == 1 {
-        // 記下被換掉的那一把（重複使用偵測），順手清掉早就過期的。/ Remember the token just rotated away; drop long-dead ones.
-        sqlx::query("INSERT OR REPLACE INTO telepy_oauth_refresh_used (token_hash, grant_id, rotated_at) VALUES (?, ?, ?)").bind(old_hash).bind(id).bind(now_db()).execute(&db.write).await?;
-        let cutoff = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::from_std(crate::oauth::REFRESH_TOKEN_TTL).unwrap_or_default()));
-        sqlx::query("DELETE FROM telepy_oauth_refresh_used WHERE rotated_at < ?").bind(cutoff).execute(&db.write).await?;
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(held) = held else { return Ok(None) };
+    let Some((token, how)) = renewal::answer(secret_key, id, presented, &held, &now) else { return Ok(None) };
+    if how == How::Again {
+        return Ok(Some((token, how)));
     }
-    Ok(n == 1)
+    // 換掉的那一把要認得出來（重複使用偵測），當作丟了的那一把也是。/ The one replaced has to be known again (reuse detection), and so does one that counts as lost.
+    let replaced = hash_token(presented);
+    let lost = held.current.filter(|_| how == How::AfterLoss);
+    for (hash, void) in [(Some(&replaced), false), (lost.as_ref(), true)] {
+        let Some(hash) = hash else { continue };
+        sqlx::query("INSERT OR REPLACE INTO telepy_oauth_refresh_used (token_hash, grant_id, rotated_at, void) VALUES (?, ?, ?, ?)").bind(hash).bind(id).bind(&now).bind(void).execute(&mut *tx).await?;
+    }
+    sqlx::query(&format!("UPDATE {G} SET refresh_token_hash = ?, refresh_prev_hash = ?, refresh_expires_at = ?, last_used_at = ? WHERE id = ?"))
+        .bind(hash_token(&token))
+        .bind(&replaced)
+        .bind(expires_at)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // 早就過期的順手清掉。/ Long-dead ones go along the way.
+    let cutoff = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::from_std(crate::oauth::REFRESH_TOKEN_TTL).unwrap_or_default()));
+    sqlx::query("DELETE FROM telepy_oauth_refresh_used WHERE rotated_at < ?").bind(cutoff).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Some((token, how)))
 }
 
-/// 這把 refresh token 是不是已經被輪替掉的：(grant id, 何時換掉)。/ A refresh token that was rotated away: (grant, when).
-pub async fn refresh_used(db: &Db, hash: &str) -> sqlx::Result<Option<(i64, String)>> {
-    sqlx::query_as("SELECT grant_id, rotated_at FROM telepy_oauth_refresh_used WHERE token_hash = ?").bind(hash).fetch_optional(&db.read).await
+/// 一把不再是目前的 refresh token。/ A refresh token that is no longer the current one.
+#[derive(Debug, Clone, FromRow)]
+pub struct UsedRefresh {
+    pub grant_id: i64,
+    pub rotated_at: String,
+    /// 在當作丟了的那個回應裡（[`renewal`]）。/ It was in an answer that counts as lost ([`renewal`]).
+    pub void: bool,
+}
+
+/// 這把 refresh token 是不是換掉了，或作廢了。/ Whether this refresh token was replaced, or is void.
+pub async fn refresh_used(db: &Db, hash: &str) -> sqlx::Result<Option<UsedRefresh>> {
+    sqlx::query_as("SELECT grant_id, rotated_at, void FROM telepy_oauth_refresh_used WHERE token_hash = ?").bind(hash).fetch_optional(&db.read).await
+}
+
+/// 換到的那一把（`hash`）到了：它換掉的那一把到此為止。/ The token of a renewal (`hash`) arrived: that is the end of the one it replaced.
+pub async fn renewal_arrived(db: &Db, id: i64, hash: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {G} SET refresh_prev_hash = NULL WHERE id = ? AND refresh_token_hash = ? AND refresh_prev_hash IS NOT NULL")).bind(id).bind(hash).execute(&db.write).await?;
+    Ok(())
 }
 
 pub async fn grant_touch(db: &Db, id: i64) -> sqlx::Result<()> {
@@ -216,13 +252,13 @@ pub async fn grant_touch(db: &Db, id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// 撤銷，在呼叫的人的連線上：標記時間並丟掉 refresh token 雜湊（之後的 refresh / access 都失效）。回傳結束掉的那一個；先前撤銷過的、早就過期的，
+/// 撤銷，在呼叫的人的連線上：標記時間並丟掉 refresh token 的雜湊（之後的 refresh / access 都失效）。回傳結束掉的那一個；先前撤銷過的、早就過期的，
 /// 沒有東西可以結束。
-/// Revoke, on the caller's connection: note when, and drop the refresh token's hash (every later refresh and access fails). Returns the grant that
+/// Revoke, on the caller's connection: note when, and drop the refresh tokens' hashes (every later refresh and access fails). Returns the grant that
 /// ended by this; one revoked before, or long expired, had nothing left to end.
 pub async fn grant_revoke(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<Grant>> {
     let now = now_db();
-    let revoked: Option<Grant> = sqlx::query_as(&format!("UPDATE {G} SET revoked_at = ?, refresh_token_hash = NULL WHERE id = ? AND revoked_at IS NULL RETURNING {G_COLS}"))
+    let revoked: Option<Grant> = sqlx::query_as(&format!("UPDATE {G} SET revoked_at = ?, refresh_token_hash = NULL, refresh_prev_hash = NULL WHERE id = ? AND revoked_at IS NULL RETURNING {G_COLS}"))
         .bind(&now)
         .bind(id)
         .fetch_optional(conn)

@@ -62,6 +62,7 @@ impl McpPrincipal {
             denied: Vec::new(),
             token_expires: None,
             proxy_destinations: None,
+            renewed: None,
             machine: false,
         }
     }
@@ -107,6 +108,10 @@ pub struct McpPrincipal {
     /// API token 的裝置代理目的地清單（`proxy::destinations`）；None = 不限（OAuth / 網頁也是 None）。
     /// An API token's device proxy destinations; None = anywhere (always None for OAuth / web).
     pub proxy_destinations: Option<Vec<crate::proxy::destinations::Dest>>,
+    /// 換登入換到的新 access token，而它換掉的那一把 refresh token 還沒用完：用它就看得出新的到了（`api_tokens.note_use` 記下來）。值 = 和它一起給的 refresh token 的雜湊。
+    /// The access token of a renewal, while the refresh token that one replaced isn't used up yet: using it shows that the new one arrived (`api_tokens.note_use` notes it).
+    /// The hash of the refresh token it was given with.
+    pub renewed: Option<String>,
     /// 這是通道 token（機器身分，不是人）。它能打 REST（CLI、腳本），但不能接 `/mcp`：MCP app 要一個人登入網站用 OAuth 同意。
     /// A tunnel token (a machine identity, not a person). It may call REST (the CLI, scripts) but not `/mcp`: an MCP
     /// app is approved by a person signed in to the web, through OAuth.
@@ -239,6 +244,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         denied,
         token_expires: t.expires_iso(),
         proxy_destinations: t.destination_list(),
+        renewed: None,
         machine,
     })
 }
@@ -249,6 +255,7 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
     if grant.user_id != claims.user_id || grant.client_id != claims.client_id || !grant.is_active(&crate::util::now_db()) {
         return Err(McpAuthError::Invalid);
     }
+    let renewed = arriving(state, &grant, claims.refresh).await?;
     let user = db::users::by_id(&state.db, claims.user_id).await.ok().flatten().ok_or(McpAuthError::Invalid)?;
     if !user.is_active {
         return Err(McpAuthError::Invalid);
@@ -287,6 +294,23 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         denied,
         token_expires: None,
         proxy_destinations: None,
+        renewed,
         machine: false,
     })
+}
+
+/// 看 access token 是和哪一把 refresh token 一起給的（[`oauth::renewal`]）：在當作丟了的回應裡的不收；和目前那一把一起給、而它換掉的那一把還沒用完，用它就看得出新的到了
+/// （[`McpPrincipal::renewed`]）。
+/// Goes by the refresh token the access token was given with ([`oauth::renewal`]): one from an answer that counts as lost isn't taken; given with the current one while the
+/// one that replaced isn't used up yet, using it shows that the new one arrived ([`McpPrincipal::renewed`]).
+async fn arriving(state: &AppState, grant: &db::oauth::Grant, given_with: Option<String>) -> Result<Option<String>, McpAuthError> {
+    let Some(refresh) = given_with else { return Ok(None) };
+    if grant.refresh_token_hash.as_ref() == Some(&refresh) {
+        return Ok(grant.refresh_prev_hash.is_some().then_some(refresh));
+    }
+    let used = db::oauth::refresh_used(&state.db, &refresh).await.map_err(|_| McpAuthError::Invalid)?;
+    if used.is_some_and(|u| u.void) {
+        return Err(McpAuthError::Invalid);
+    }
+    Ok(None)
 }

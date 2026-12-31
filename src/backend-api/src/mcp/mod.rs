@@ -100,7 +100,7 @@ async fn require_token(State(state): State<AppState>, mut req: Request, next: Ne
         Ok(mut p) => {
             let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
             p.ip = ClientMeta::from_headers(req.headers(), peer, &state.config).ip;
-            state.api_tokens.note_use(&state.db, p.credential, p.ip.as_deref()).await;
+            state.api_tokens.note_use(&state.db, &p).await;
             let Some(token_id) = p.credential.token_id() else {
                 req.extensions_mut().insert(p);
                 return next.run(req).await;

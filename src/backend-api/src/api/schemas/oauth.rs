@@ -209,7 +209,7 @@ pub struct TokenResponse {
     pub token_type: String,
     #[schema(example = 3600)]
     pub expires_in: i64,
-    /// Rotated on every refresh (30 days)
+    /// Replaced on every refresh (30 days). If the answer to a refresh is lost, ask again with the token you still have: it is taken until the new pair has been used
     #[schema(example = "tpr_…")]
     pub refresh_token: String,
     #[schema(example = "tunnels:read ssh:exec ssh:files")]
