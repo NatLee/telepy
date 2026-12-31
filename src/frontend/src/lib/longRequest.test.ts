@@ -42,8 +42,8 @@ test("an answer counts once it was read in full; a proxy's own error page isn't 
 
 test("the result is whichever comes first; a cut request is waited for as long as the server is heard of", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    /** 一次請求裡發生的事。/ What happens during a request. */
-    type Happens = { told: string } | { finished: number } | { answer: Answer } | "dropped" | { quietFor: number };
+    /** 一次請求裡發生的事；`offline` 是通知那條連線斷著，`NOTICES-MISSED` 是伺服器說它漏了幾則。/ What happens during a request. `offline`: the connection for notices is down; `NOTICES-MISSED`: the server says that it left some out. */
+    type Happens = { told: string } | { finished: number } | { answer: Answer } | "dropped" | "offline" | "NOTICES-MISSED" | { quietFor: number };
     const begun = { told: "begun" };
     const telepy = (status: number) => ({ answer: { status, body: "answer", ours: true } });
     const proxy = (status: number) => ({ answer: { status, body: { message: "Gateway Timeout" }, ours: false } });
@@ -56,17 +56,24 @@ test("the result is whichever comes first; a cut request is waited for as long a
         { name: "the connection dropped", happens: [begun, "dropped", { finished: 200 }], want: result(200, "finish", true), cuts: [0] },
         { name: "a proxy gave up before it arrived", happens: [proxy(504)], want: result(504, { message: "Gateway Timeout" }, false) },
         { name: "dropped before it arrived", happens: ["dropped"], want: "dropped" },
+        { name: "a proxy gave up, and its arrival may have been missed", happens: ["offline", proxy(504)], want: LongRequestLost },
+        { name: "dropped, and its arrival may have been missed", happens: ["NOTICES-MISSED", "dropped"], want: LongRequestLost },
+        { name: "answered, whatever was missed", happens: ["offline", telepy(200)], want: result(200, "answer", false) },
+        { name: "an answer nobody waits for more of, whatever was missed", happens: ["NOTICES-MISSED", { answer: { status: 503, body: null, ours: false } }], want: result(503, null, false) },
+        { name: "its arrival was missed, and it is heard of later", happens: ["offline", { told: "read" }, proxy(504), { finished: 200 }], want: result(200, "finish", true), cuts: [504] },
         { name: "work that doesn't say what it does", silentWork: true, happens: [proxy(504), { finished: 200 }], want: result(200, "finish", true), cuts: [504] },
         { name: "heard of now and then", happens: [begun, proxy(504), { quietFor: 900 }, { told: "read" }, { quietFor: 900 }, { finished: 200 }], want: result(200, "finish", true), cuts: [504] },
         { name: "silent for too long", happens: [begun, proxy(504), { quietFor: 1000 }], want: LongRequestLost, cuts: [504] },
     ];
     for (const { name, silentWork, happens, want, cuts = [] } of cases) {
         const [heard, cutAt]: [string[], number[]] = [[], []];
-        const { hear, result } = follow<unknown>("r-1", { onCut: (status) => cutAt.push(status), onStep: silentWork ? undefined : ({ step }) => heard.push(step), waitMs: 1000 });
+        const { hear, missed, result } = follow<unknown>("r-1", { onCut: (status) => cutAt.push(status), onStep: silentWork ? undefined : ({ step }) => heard.push(step), waitMs: 1000 });
         let [answer, drop]: [(a: Answer) => void, (e: Error) => void] = [() => {}, () => {}];
         const came = result(new Promise<Answer>((yes, no) => ([answer, drop] = [yes, no]))).catch((e: unknown) => e);
         for (const it of happens) {
             if (it === "dropped") drop(new TypeError("dropped"));
+            else if (it === "offline") missed();
+            else if (it === "NOTICES-MISSED") hear({ action: it });
             else if ("told" in it) hear({ action: "REQUEST-PROGRESS", request: "r-1", told: { step: it.told } });
             else if ("finished" in it) hear({ action: "REQUEST-FINISHED", request: "r-1", status: it.finished, body: "finish" });
             else if ("answer" in it) answer(it.answer);
@@ -126,8 +133,10 @@ test("the wait after a cut ends only once nothing was heard for that long", asyn
 });
 
 test("the header and the notification match the backend", () => {
-    const rs = readFileSync(new URL("../../../backend-api/src/api/detached.rs", import.meta.url), "utf8");
+    const backend = (path: string) => readFileSync(new URL(`../../../backend-api/src/${path}`, import.meta.url), "utf8");
+    const rs = backend("api/detached.rs");
     assert.ok(rs.includes(`REQUEST_HEADER: &str = "${REQUEST_HEADER.toLowerCase()}"`), "header name");
     assert.ok(rs.includes('"action": "REQUEST-FINISHED"'), "notification action");
     assert.ok(rs.includes('"action": "REQUEST-PROGRESS", "request": request, "told": step'), "what is told while it runs");
+    assert.ok(backend("ws/notifications.rs").includes('"action": "NOTICES-MISSED"'), "what the server left out");
 });

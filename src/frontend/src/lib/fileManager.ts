@@ -392,6 +392,25 @@ export function fileErrorKey(code: string | null | undefined): TranslationKey | 
     return code ? ERROR_KEYS[code] ?? null : null;
 }
 
+/**
+ * 一批裡沒做成的一個。從通知來的結果，在要先確認是你的通道上不帶名字（後端 `api/sftp.rs` 的 `work`）：`path` 和 `error` 就沒有。
+ * One of a batch that failed. On a tunnel that asks who you are, a result that came as a notification names nothing (`work` in the
+ * backend's `api/sftp.rs`): no `path` and no `error` then.
+ */
+export interface Failure {
+    path?: string;
+    code?: string | null;
+    error?: string | null;
+}
+
+/** 幾個沒做成；第一個是哪個、為什麼。/ How many failed; which was the first, and why. */
+export function failuresText(t: (key: TranslationKey, vars?: Record<string, string | number>) => string, failed: readonly Failure[]): string {
+    const { path, code, error } = failed[0];
+    const [count, key] = [failed.length, fileErrorKey(code)];
+    const reason = key ? t(key) : error || t("files.genericError");
+    return path ? t("files.someFailed", { count, name: baseName(path), reason }) : t("files.someFailedUnnamed", { count, reason });
+}
+
 // ---------------------------------------------------------------- the FileFlow diagram
 
 /** 示意圖的位置：你的瀏覽器 ─web─ Telepy ─channel─ 裝置帳號。/ Spots on the path. */

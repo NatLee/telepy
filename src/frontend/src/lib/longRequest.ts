@@ -109,32 +109,35 @@ export interface LongOptions {
     onCut?: (status: number) => void;
     /**
      * 給了就表示這件事邊做邊說（後端 `run_telling`，一收到請求就先說一聲）：切斷時一句都還沒聽到，那請求就是沒有送到、沒有人在做，
-     * 回來的就是答案，不等。
+     * 回來的就是答案，不等。那段時間可能漏了通知（`missed`），就不知道有沒有送到，算收不到結果。
      * Given for work that says what it does (the backend's `run_telling`, which speaks up the moment the request arrives): when
      * nothing was heard before the cut, the request never arrived and nobody works on it, so what came back is the answer
-     * and nothing is waited for.
+     * and nothing is waited for. When notices may have been `missed` by then, nobody knows whether it arrived: no result.
      */
     onStep?: (step: ToldStep) => void;
     waitMs?: number;
 }
 
-/** 收不到結果（回應斷在半路，或被切斷又等太久）。/ No result arrived (the answer broke off, or the request was cut and nothing came in time). */
+/** 收不到結果（回應斷在半路；被切斷又等太久，或不知道有沒有送到）。/ No result arrived (the answer broke off; the request was cut and nothing came in time, or nobody knows whether it arrived). */
 export class LongRequestLost extends Error {}
 
 /**
- * 一個長請求，從送出到有結果：`hear` 收每一則通知，`result` 等結果。HTTP 的回應（`asked`）和做完的通知是同一份，哪個先到就用哪個；請求被切斷
+ * 一個長請求，從送出到有結果：`hear` 收每一則通知，`missed` = 可能漏了幾則，`result` 等結果。HTTP 的回應（`asked`）和做完的通知是同一份，哪個先到就用哪個；請求被切斷
  * （代理放棄了、連線斷掉）就只剩通知可等，等到安靜太久為止。
- * One long request, from being sent to its result: `hear` takes every notification, `result` waits. The HTTP answer (`asked`) and the
- * finish notification are the same thing, so whichever comes first is the result; once the request is cut (a proxy gave up, the
+ * One long request, from being sent to its result: `hear` takes every notification, `missed` = some may not have come, `result` waits. The
+ * HTTP answer (`asked`) and the finish notification are the same thing, so whichever comes first is the result; once the request is cut (a proxy gave up, the
  * connection dropped) only the notification is left to wait for, until it has been silent for too long.
  */
 export function follow<T>(id: string, { onCut, onStep, waitMs = CUT_WAIT_MS }: LongOptions = {}) {
     let finish: (a: Answer) => void = () => {};
     const finished = new Promise<Answer>((r) => (finish = r));
     let underWay = !onStep;
+    let unsure = false;
     let quiet: ReturnType<typeof silence> | null = null;
 
+    const missed = () => void (unsure = true);
     const hear = (msg: Notice) => {
+        if (msg.action === "NOTICES-MISSED") missed();
         const end = finishedFor(msg, id);
         if (end) finish({ ...end, ours: true });
         const step = stepFor(msg, id);
@@ -150,12 +153,13 @@ export function follow<T>(id: string, { onCut, onStep, waitMs = CUT_WAIT_MS }: L
         let status = 0;
         try {
             const first = await Promise.race([finished, asked]);
-            if (!underWay || !isCut(first)) return as(first, false);
+            if (!isCut(first) || !(underWay || unsure)) return as(first, false);
             status = first.status;
         } catch (e) {
             // 連線斷掉（離線、代理關掉連線）：伺服器可能還在做。/ The connection dropped: the server may still be working.
-            if (!underWay) throw e;
+            if (!(underWay || unsure)) throw e;
         }
+        if (!underWay) throw new LongRequestLost(`request cut (${status}), and whether it had arrived was missed`);
         onCut?.(status);
         quiet = silence(waitMs);
         const end = await Promise.race([finished, quiet.over]);
@@ -164,5 +168,5 @@ export function follow<T>(id: string, { onCut, onStep, waitMs = CUT_WAIT_MS }: L
         return as(end, true);
     };
 
-    return { hear, result };
+    return { hear, missed, result };
 }

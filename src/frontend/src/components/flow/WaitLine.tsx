@@ -7,7 +7,7 @@
  * do. Something quick shows nothing (`lib/waitLine.ts`). For a wait that has no steps to list; one that has them uses
  * `StepRail` / `ProgressSteps`. Work the server tells about uses `ServerWait`, which is this line inside.
  */
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { LineHold } from "@/components/ui/page-hold";
 import { useNow } from "@/hooks/useNow";
@@ -16,10 +16,12 @@ import { waitStage } from "@/lib/waitLine";
 import { FoldAway } from "./FoldAway";
 import { Elapsed } from "./ProgressSteps";
 
-export function WaitLine({ since, count, hint, note, atOnce = false, silent = false, className, children }: {
+export function WaitLine({ since, numbers = [], done = null, hint, note, atOnce = false, silent = false, className, children }: {
     since: number;
-    /** 第幾個，共幾個。/ Which one of how many. */
-    count?: ReactNode;
+    /** 第幾個共幾個、傳了多少。/ Which one of how many, how much of it was sent. */
+    numbers?: readonly string[];
+    /** 做了多少，0 到 1：畫成一條。/ How much is done, 0 to 1: drawn as a bar. */
+    done?: number | null;
     hint?: ReactNode;
     /** 現在就要說的；有它就不說 `hint`。之後可能會有、現在還沒有的給 `null`，來的時候才會展開。/ Said right away, in place of the `hint`. `null` when it may come later: it unfolds then. */
     note?: ReactNode;
@@ -39,13 +41,19 @@ export function WaitLine({ since, count, hint, note, atOnce = false, silent = fa
             <div className="relative min-w-0 flex-1">
                 <LineHold>
                     <p className="flex flex-wrap items-baseline gap-x-2">
-                        <span role={silent ? undefined : "status"} aria-hidden={silent || undefined} className="min-w-0 break-words text-foreground">{children}</span>
-                        {count && <span className="tabular-nums">{count}</span>}
+                        {!silent && <Aloud>{children}</Aloud>}
+                        <span aria-hidden className="min-w-0 break-words text-foreground">{children}</span>
+                        {numbers.map((said, i) => <span key={i} className="tabular-nums">{said}</span>)}
                         {stage !== "none" && <Elapsed since={since} />}
                     </p>
                 </LineHold>
+                <FoldAway open={done !== null} clip>
+                    <span className="mt-1.5 mb-1 block h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                        <span className="block h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.round((done ?? 0) * 100)}%` }} />
+                    </span>
+                </FoldAway>
                 {/* 收著的那一段唸不到，所以要唸的放在一直都在的這裡。/ What is folded away can't be read out, so what should be is here, where it always is. */}
-                {!silent && <span role="status" className="sr-only">{note}</span>}
+                {!silent && <Aloud>{note}</Aloud>}
                 {(hint !== undefined || note !== undefined) && (
                     <FoldAway open={!!more} clip>
                         <p aria-hidden={note ? true : undefined} className="pt-0.5 leading-relaxed">{more}</p>
@@ -54,4 +62,14 @@ export function WaitLine({ since, count, hint, note, atOnce = false, silent = fa
             </div>
         </div>
     );
+}
+
+/** 給螢幕閱讀器唸的。地方要先在，字晚一點才放進去：一起出現的字不一定會唸。/ What a screen reader says. The place comes first and the words a moment later: words that appear together with it may never be read out. */
+export function Aloud({ children }: { children: ReactNode }) {
+    const [there, setThere] = useState(false);
+    useEffect(() => {
+        const soon = setTimeout(() => setThere(true), 100);
+        return () => clearTimeout(soon);
+    }, []);
+    return <span role="status" className="sr-only">{there && children}</span>;
 }

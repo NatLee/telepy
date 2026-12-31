@@ -4,7 +4,7 @@ import {
     baseName, bitsToMode, EMPTY_SELECTION, extensionOf, fileErrorKey, fileKeyAction, fileSpotStates, flowNow, formatBytes, imageMime,
     joinPath, languageFor, linkFromClose, modeBits, modeFromString, modeOctal, moveCursor, nextUploads, parentPath, parseMode,
     previewKind, pruneSelection, selectAll, selectOnly, selectRange, toggleSelection, uploadSummary, validName, isActiveUpload, uploadListRows, type UploadJob,
-    lostText, readyAfter, STICKY_LINKS, type FileLink,
+    failuresText, lostText, readyAfter, STICKY_LINKS, type FileLink,
 } from "./fileManager.ts";
 
 test("paths join and climb on unix, SFTP-style Windows and backslash Windows paths", () => {
@@ -148,6 +148,18 @@ test("error codes and sizes", () => {
     assert.equal(formatBytes(512), "512 B");
     assert.equal(formatBytes(1536), "1.5 KB");
     assert.equal(formatBytes(50 * 1024 * 1024), "50 MB");
+});
+
+test("what failed is told by the first one: which, as far as that is known, and why", () => {
+    const t = (key: string, vars?: Record<string, string | number>) => (vars ? `${key}(${Object.values(vars).join(", ")})` : key);
+    const cases: [object[], string][] = [
+        [[{ path: "/home/pi/a.txt", code: "exists", error: "Already there" }, { path: "/home/pi/b", code: "failed" }], "files.someFailed(2, a.txt, files.err.exists)"],
+        [[{ path: "/home/pi/a.txt", code: "something_new", error: "Quota exceeded" }], "files.someFailed(1, a.txt, Quota exceeded)"],
+        // 名字不放進通知的那種通道（`api/sftp.rs` 的 `work`）。/ A tunnel whose names stay out of the notices (`work` in `api/sftp.rs`).
+        [[{ code: "exists" }], "files.someFailedUnnamed(1, files.err.exists)"],
+        [[{ code: "something_new" }, { code: "exists" }], "files.someFailedUnnamed(2, files.genericError)"],
+    ];
+    for (const [failed, text] of cases) assert.equal(failuresText(t, failed), text);
 });
 
 test("an unanswered session open has its own story, code and text", () => {

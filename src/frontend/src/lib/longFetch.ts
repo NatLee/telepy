@@ -15,9 +15,9 @@ export async function longFetch<T>(endpoint: string, init: RequestInit = {}, opt
     const id = newRequestId();
     const headers = new Headers(init.headers);
     headers.set(REQUEST_HEADER, id);
-    const { hear, result } = follow<T>(id, opts);
+    const { hear, missed, result } = follow<T>(id, opts);
     // 先聽再送：做完的通知可能比回應先到。/ Listen before sending: the finish may come before the answer does.
-    const stop = onNotification(hear);
+    const stop = onNotification(hear, missed);
     try {
         return await result(apiFetch(endpoint, { ...init, headers }).then((res) => answerTo(id, res)));
     } finally {

@@ -4,18 +4,24 @@
  * 檔案管理的 REST 操作（/api/sftp/*）：建資料夾 / 新檔案、改名、搬移、複製、權限、刪除（先數再刪）、stat、文字檔讀寫、
  * 下載（一次性連結，瀏覽器自己下載：直接寫到磁碟、有自己的進度；資料夾 / 多選是邊打包邊送的 zip），以及上傳佇列
  * （同時 3 個、每個分段送、斷了重送那段、可以取消；資料夾整個傳）。全部走後端連線池共用的那條 SFTP channel。
- * 「現在在做什麼」（busy）給 info 視覺說明用。錯誤碼 → `files.err.*`。
+ * 「現在在做什麼」（busy）給 info 視覺說明用；做得久的（數、刪、複製、搬、改權限）伺服器會說做到哪（`working`，`components/flow/ServerWait.tsx`
+ * 顯示），請求被前面的代理切斷了也等得到結果。錯誤碼 → `files.err.*`。
  * File-manager REST operations: downloads go through one-time links the browser opens itself (straight to disk, its
  * own progress; folders / several items stream as one zip), and the upload queue sends files in parts (three at a
- * time, failed parts resent, cancellable, folders included). `busy` feeds the FileFlow diagram.
+ * time, failed parts resent, cancellable, folders included). `busy` feeds the FileFlow diagram. What takes long (counting,
+ * deleting, copying, moving, permissions) is told by the server as it goes (`working`, shown by `components/flow/ServerWait.tsx`),
+ * and its result arrives though a proxy in front cuts the request.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
+import { useWaits } from "@/hooks/useWaits";
 import { useI18n } from "@/lib/i18n";
-import { baseName, fileErrorKey, isActiveUpload, joinPath, nextUploads, type Busy, type BusyKind, type UploadJob } from "@/lib/fileManager";
+import { baseName, failuresText, fileErrorKey, isActiveUpload, joinPath, nextUploads, type Busy, type BusyKind, type Failure, type UploadJob } from "@/lib/fileManager";
+import { longFetch, LongRequestLost } from "@/lib/longFetch";
 import { foldersToCreate, newUploadId, safeRel, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
 import { cancelUpload, uploadInParts } from "@/lib/uploadXhr";
+import type { FileJob, FileWork } from "@/lib/waits";
 
 export interface OpResult<T = Record<string, unknown>> {
     ok: boolean;
@@ -59,12 +65,6 @@ export interface TextFile {
     content?: string;
 }
 
-interface Failure {
-    path: string;
-    code: string | null;
-    error: string | null;
-}
-
 /** 讓瀏覽器自己打開下載連結（Content-Disposition: attachment，頁面不會離開）。/ Let the browser download a link. */
 function startBrowserDownload(url: string) {
     const a = document.createElement("a");
@@ -76,6 +76,8 @@ function startBrowserDownload(url: string) {
     document.body.removeChild(a);
 }
 
+const BUSY: Record<FileWork, BusyKind> = { fileCount: "counting", fileDelete: "deleting", fileCopy: "copying", fileMove: "moving", fileChmod: "chmod" };
+
 let nextJobId = 1;
 /** 有「正在上傳」的未完成上傳時多久再看一次。/ How soon an "uploading now" entry is looked at again. */
 const UNFINISHED_RECHECK = 15_000;
@@ -85,6 +87,8 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     const { t } = useI18n();
     const { showError, showSuccess, showToast } = useToast();
     const [busy, setBusy] = useState<Busy | null>(null);
+    /** 還在做的，每一件各自說做到哪。/ What is still being done, each telling how far it is. */
+    const { waits: working, start } = useWaits<FileJob>();
     const [uploads, setUploads] = useState<UploadJob[]>([]);
     const started = useRef(new Set<number>());
     /** 排隊中的 File 物件（state 裡只放可序列化的欄位）。/ The queued File objects. */
@@ -113,7 +117,7 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     const pathOf = useCallback((name: string) => joinPath(currentPath, name), [currentPath]);
 
     const errorText = useCallback(
-        (res: Response, data: { code?: string; error?: string; path?: string } | null) => {
+        (res: Pick<Response, "status">, data: { code?: string; error?: string; path?: string } | null) => {
             const key = fileErrorKey(data?.code);
             return key ? t(key, { path: data?.path ?? "" }) : responseError(res, data, t("files.genericError"));
         },
@@ -140,32 +144,53 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
         [base, errorText, t],
     );
 
+    /**
+     * [`request`]，給做得久的：邊做邊聽得到做到哪，請求被切斷也等得到結果；結果沒有來就重讀這個資料夾，看得出做到哪裡。`of` = 已經知道一共有幾個。
+     * `request` for what takes long: how far it is comes in while it runs, and the result though the request is cut. When none came,
+     * the folder is read again, which shows how far it got. `of`: how many there are, when that is known already.
+     */
+    const work = useCallback(
+        async <T,>(what: FileWork, op: string, body: { paths: string[] } & Record<string, unknown>, { query = "", of }: { query?: string; of?: number } = {}): Promise<OpResult<T>> => {
+            const { told, end } = start({ what, count: body.paths.length });
+            try {
+                const res = await longFetch<T & { code?: string; error?: string }>(`${base(op)}${query}`, { method: "POST", body: JSON.stringify(body) }, { ...told, onStep: (step) => told.onStep(of ? { ...step, of } : step) });
+                return { ok: res.ok, status: res.status, data: res.body, code: res.body?.code ?? null, message: res.ok ? "" : errorText(res, res.body) };
+            } catch (e) {
+                const lost = e instanceof LongRequestLost;
+                if (lost) reloadRef.current();
+                return { ok: false, status: 0, data: null, code: null, message: lost ? t("api.cutNoResult") : t("files.err.network", { error: e instanceof Error ? e.message : String(e) }) };
+            } finally {
+                end();
+            }
+        },
+        [base, start, errorText, t],
+    );
+
     /** 批次結果：有失敗就說第一個為什麼。/ Batch results: explain the first failure. */
     const reportFailures = useCallback(
         (failed: Failure[] | undefined) => {
             if (!failed?.length) return false;
-            const first = failed[0];
-            const key = fileErrorKey(first.code);
-            showError(t("files.someFailed", { count: failed.length, name: baseName(first.path), reason: key ? t(key) : first.error || "" }));
+            showError(failuresText(t, failed));
             return true;
         },
         [showError, t],
     );
 
-    const simple = useCallback(
-        async (op: string, body: unknown, kind: BusyKind, success: string, count?: number) => {
-            const r = await request<{ failed?: Failure[] }>(op, { body }, kind, count);
+    /** 說結果，有動到的就重讀。/ Tell how it went, and read again what it changed. */
+    const tell = useCallback(
+        (r: OpResult<{ failed?: Failure[] }>, success: string) => {
             if (!r.ok) {
                 showError(r.message);
                 return false;
             }
             const failed = reportFailures(r.data?.failed);
-            if (!failed && success) showSuccess(success);
+            if (!failed) showSuccess(success);
             reloadRef.current();
             return !failed;
         },
-        [request, reportFailures, showError, showSuccess],
+        [reportFailures, showError, showSuccess],
     );
+    const simple = useCallback(async (op: string, body: unknown, kind: BusyKind, success: string) => tell(await request(op, { body }, kind), success), [request, tell]);
 
     const mkdir = useCallback((name: string) => simple("mkdir", { path: pathOf(name) }, "creating", t("files.done.mkdir", { name })), [simple, pathOf, t]);
     const touch = useCallback((name: string) => simple("touch", { path: pathOf(name) }, "creating", t("files.done.touch", { name })), [simple, pathOf, t]);
@@ -174,21 +199,21 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
         [simple, pathOf, t],
     );
     const move = useCallback(
-        (names: string[], destination: string) => simple("rename", { paths: names.map(pathOf), destination }, "moving", t("files.done.move", { count: names.length, dest: baseName(destination) }), names.length),
-        [simple, pathOf, t],
+        async (names: string[], destination: string) => tell(await work("fileMove", "rename", { paths: names.map(pathOf), destination }), t("files.done.move", { count: names.length, dest: baseName(destination) })),
+        [work, tell, pathOf, t],
     );
     const copy = useCallback(
-        (names: string[], destination: string) => simple("copy", { paths: names.map(pathOf), destination }, "copying", t("files.done.copy", { count: names.length, dest: baseName(destination) }), names.length),
-        [simple, pathOf, t],
+        async (names: string[], destination: string) => tell(await work("fileCopy", "copy", { paths: names.map(pathOf), destination }), t("files.done.copy", { count: names.length, dest: baseName(destination) })),
+        [work, tell, pathOf, t],
     );
     const chmod = useCallback(
-        (names: string[], mode: string, recursive: boolean) => simple("chmod", { paths: names.map(pathOf), mode, recursive }, "chmod", t("files.done.chmod", { mode }), names.length),
-        [simple, pathOf, t],
+        async (names: string[], mode: string, recursive: boolean) => tell(await work("fileChmod", "chmod", { paths: names.map(pathOf), mode, recursive }), t("files.done.chmod", { mode })),
+        [work, tell, pathOf, t],
     );
-    const countDelete = useCallback((names: string[]) => request<Tally>("delete", { body: { paths: names.map(pathOf) }, query: "?count=1" }, "counting", names.length), [request, pathOf]);
+    const countDelete = useCallback((names: string[]) => work<Tally>("fileCount", "delete", { paths: names.map(pathOf) }, { query: "?count=1" }), [work, pathOf]);
     const remove = useCallback(
-        async (names: string[]) => {
-            const r = await request<{ removed: number; failed?: Failure[] }>("delete", { body: { paths: names.map(pathOf) } }, "deleting", names.length);
+        async (names: string[], counted: Tally) => {
+            const r = await work<{ removed: number; failed?: Failure[] }>("fileDelete", "delete", { paths: names.map(pathOf) }, { of: counted.truncated ? undefined : counted.entries });
             if (!r.ok) {
                 showError(r.message);
                 return false;
@@ -197,7 +222,7 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
             reloadRef.current();
             return true;
         },
-        [request, pathOf, reportFailures, showError, showSuccess, t],
+        [work, pathOf, reportFailures, showError, showSuccess, t],
     );
     const stat = useCallback((name: string) => request<FileStat>("stat", { method: "GET", query: `?path=${encodeURIComponent(pathOf(name))}` }, "reading"), [request, pathOf]);
     const readText = useCallback((path: string) => request<TextFile>("text", { method: "GET", query: `?path=${encodeURIComponent(path)}` }, "reading"), [request]);
@@ -440,10 +465,12 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     const clearUploads = useCallback(() => setUploads((prev) => prev.filter(isActiveUpload)), []);
 
     const uploading = uploads.filter(isActiveUpload).length;
-    const effectiveBusy: Busy | null = busy ?? (uploading ? { kind: "uploading", count: uploading } : null);
+    const newest = [...working.keys()].at(-1);
+    const effectiveBusy: Busy | null = busy ?? (newest ? { kind: BUSY[newest.what], count: newest.count } : uploading ? { kind: "uploading", count: uploading } : null);
 
     return {
         busy: effectiveBusy,
+        working,
         uploads,
         preparing: preparing > 0,
         prepare,

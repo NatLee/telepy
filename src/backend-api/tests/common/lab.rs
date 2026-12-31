@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -189,6 +189,45 @@ pub struct Machine {
     holds: Arc<Holds>,
     dropped: Arc<AtomicUsize>,
     in_use: Arc<Mutex<InUse>>,
+    held_files: Arc<HeldFiles>,
+}
+
+/// 檔案請求（SFTP）的種類。/ The kinds of file requests (SFTP).
+pub mod file_request {
+    pub const WRITE: u8 = 6;
+    pub const SETSTAT: u8 = 9;
+    pub const READDIR: u8 = 12;
+    pub const REMOVE: u8 = 13;
+    pub const REALPATH: u8 = 16;
+    pub const RENAME: u8 = 18;
+}
+
+/// 壓住檔案請求（[`Machine::hold_files`]）。/ Holds file requests up ([`Machine::hold_files`]).
+#[derive(Default)]
+struct HeldFiles {
+    /// 哪一種、還有幾個照過。/ Which kind, and how many of them still pass.
+    kind: Mutex<Option<(u8, usize)>>,
+    /// 有一個停在那裡了。/ One is waiting there.
+    waits: AtomicBool,
+    released: tokio::sync::Notify,
+}
+
+impl HeldFiles {
+    /// 輪到這個請求了才回來。/ Comes back when it is this request's turn.
+    async fn turn(&self, kind: u8) {
+        loop {
+            let released = self.released.notified();
+            match self.kind.lock().unwrap().as_mut() {
+                Some((held, left)) if *held == kind && *left > 0 => {
+                    *left -= 1;
+                    return;
+                }
+                Some((held, _)) if *held == kind => self.waits.store(true, Ordering::SeqCst),
+                _ => return,
+            }
+            released.await;
+        }
+    }
 }
 
 /// 測試控制的「不回答開 session」（[`Machine::hold_session_opens`]）。russh 的 `ChannelOpenHandle` 一 drop 就自動拒絕，
@@ -278,18 +317,23 @@ impl InUse {
     }
 }
 
-/// 假的 Windows 裝置的 SFTP：一個封包一個封包轉給 sftp-server。正開著的檔（[`InUse`]）換不掉（`posix-rename`，回
-/// 「Permission denied」）、也打不開來寫（回「Failure」），跟 Win32-OpenSSH 一樣：它開來讀的檔，別人不能刪，開來寫的人也不准別人讀。
-/// SFTP on the pretend Windows device, passed on to sftp-server packet by packet. A file that is open ([`InUse`]) can't be
-/// replaced (`posix-rename`: "Permission denied") nor opened for writing ("Failure"), as with Win32-OpenSSH: what it has
-/// open for reading can't be deleted, and whoever opens a file for writing lets nobody read it.
-async fn sftp_as_windows(mut from: impl tokio::io::AsyncRead + Unpin, to: &mut tokio::process::ChildStdin, back: &tokio::sync::Mutex<impl tokio::io::AsyncWrite + Unpin>, in_use: &Mutex<InUse>) -> std::io::Result<()> {
+/// 一個封包一個封包轉給 sftp-server，被壓住的（[`HeldFiles`]）等放行。假的 Windows 裝置上正開著的檔（[`InUse`]）換不掉
+/// （`posix-rename`，回「Permission denied」）、也打不開來寫（回「Failure」），跟 Win32-OpenSSH 一樣：它開來讀的檔，別人不能刪，開來寫的
+/// 人也不准別人讀。
+/// Passes SFTP on to sftp-server packet by packet; what is held up ([`HeldFiles`]) waits to be let go. On the pretend Windows
+/// device a file that is open ([`InUse`]) can't be replaced (`posix-rename`: "Permission denied") nor opened for writing
+/// ("Failure"), as with Win32-OpenSSH: what it has open for reading can't be deleted, and whoever opens a file for writing lets
+/// nobody read it.
+async fn sftp_by_packet(mut from: impl tokio::io::AsyncRead + Unpin, to: &mut tokio::process::ChildStdin, back: &tokio::sync::Mutex<impl tokio::io::AsyncWrite + Unpin>, in_use: &Mutex<InUse>, held: &HeldFiles) -> std::io::Result<()> {
     const OPEN: u8 = 3;
     const EXTENDED: u8 = 200;
     const STATUS: u8 = 101;
     loop {
         let mut packet = vec![0; from.read_u32().await? as usize];
         from.read_exact(&mut packet).await?;
+        if let Some(kind) = packet.first() {
+            held.turn(*kind).await;
+        }
         // 種類（1 byte）、編號（4 bytes），之後是欄位；字串 = 長度加內容。/ The kind (1 byte), the id (4), then the fields; a string is its length and its bytes.
         let number = |at: usize| packet.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
         let string = |at: usize| -> Option<(&str, usize)> {
@@ -330,6 +374,24 @@ struct ConnSessions {
 }
 
 impl Machine {
+    /// 這一種檔案請求（[`file_request`]）的前 `pass` 個照過，再來的停在那裡等 [`Self::release_files`]；同一條 channel 上後面的
+    /// 也就跟著等。/ Lets the first `pass` of these file requests ([`file_request`]) through; the next waits for
+    /// [`Self::release_files`], and so does what comes after it on the same channel.
+    pub fn hold_files(&self, kind: u8, pass: usize) {
+        *self.held_files.kind.lock().unwrap() = Some((kind, pass));
+    }
+
+    /// 停在那裡了嗎。/ Whether one is waiting there by now.
+    pub fn holds_files(&self) -> bool {
+        self.held_files.waits.load(Ordering::SeqCst)
+    }
+
+    pub fn release_files(&self) {
+        *self.held_files.kind.lock().unwrap() = None;
+        self.held_files.waits.store(false, Ordering::SeqCst);
+        self.held_files.released.notify_waiters();
+    }
+
     /// pretend_windows：每個檔接下來 `times` 次換掉它、打開來寫都被拒絕，像正被別的程式開著；`saves` = 那個程式這時存進檔案的
     /// 內容。/ pretend_windows: the next `times` tries to replace a file or open it for writing are refused, each file by itself,
     /// as when some program has it open; `saves` = what that program saves into the file meanwhile.
@@ -586,6 +648,7 @@ struct MachineState {
     holds: Arc<Holds>,
     dropped: Arc<AtomicUsize>,
     in_use: Arc<Mutex<InUse>>,
+    held_files: Arc<HeldFiles>,
 }
 
 /// 一個 session channel 的 PTY 狀態（term + 視窗大小），`tty` 指令與 shell 的 `tty` 行會印出來。
@@ -1018,20 +1081,16 @@ impl server::Handler for SshdHandler {
         // 帳號有自己的家目錄就從那裡開始（authorized_keys 測試用）。/ Per-account home when it exists.
         let own = self.m.home.join(self.user.clone().unwrap_or_default());
         let home = if self.user.is_some() && own.is_dir() { own } else { self.m.home.clone() };
-        let (windows, in_use) = (self.m.opts.pretend_windows, self.m.in_use.clone());
+        let (in_use, held) = (self.m.in_use.clone(), self.m.held_files.clone());
         tokio::spawn(async move {
             let Ok(mut child) = Command::new(bin).current_dir(&home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() else {
                 return;
             };
             let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-            let (mut r, w) = tokio::io::split(ch.into_stream());
+            let (r, w) = tokio::io::split(ch.into_stream());
             let w = tokio::sync::Mutex::new(w);
             let to_child = async {
-                if windows {
-                    let _ = sftp_as_windows(r, &mut stdin, &w, &in_use).await;
-                } else {
-                    let _ = tokio::io::copy(&mut r, &mut stdin).await;
-                }
+                let _ = sftp_by_packet(r, &mut stdin, &w, &in_use, &held).await;
                 drop(stdin); // EOF → sftp-server exits
             };
             let from_child = async {
@@ -1121,6 +1180,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
     let holds = Arc::new(Holds { pending: AtomicUsize::new(0), held: AtomicUsize::new(0), released: tokio::sync::watch::channel(0).0, direct_pending: AtomicUsize::new(0), direct_held: AtomicUsize::new(0), login_pending: Mutex::new(Vec::new()), login_held: AtomicUsize::new(0), login_released: tokio::sync::watch::channel(0).0 });
     let dropped = Arc::new(AtomicUsize::new(0));
     let in_use = Arc::new(Mutex::new(InUse::default()));
+    let held_files = Arc::new(HeldFiles::default());
     let state = Arc::new(MachineState {
         name: name.to_string(),
         accounts: accounts.iter().map(|(u, keys)| (u.to_string(), keys.iter().map(|k| (*k).clone()).collect())).collect(),
@@ -1138,6 +1198,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
         holds: holds.clone(),
         dropped: dropped.clone(),
         in_use: in_use.clone(),
+        held_files: held_files.clone(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1152,7 +1213,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
             });
         }
     });
-    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, execs, sftp_starts, open_sessions, telepy_keys, holds, dropped, in_use }
+    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, execs, sftp_starts, open_sessions, telepy_keys, holds, dropped, in_use, held_files }
 }
 
 // ------------------------------------------------------------------ lab

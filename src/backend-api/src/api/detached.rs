@@ -72,6 +72,18 @@ pub fn finished_message(request: &str, what: &str, tunnel_id: Option<i64>, resul
     json!({ "action": "REQUEST-FINISHED", "request": request, "what": what, "tunnel_id": tunnel_id, "status": status, "body": body })
 }
 
+/// 拿掉這些欄位，裡面每一層都是。純函式。/ Takes these fields out, at any depth. Pure.
+fn leave_out(value: &mut Value, fields: &[&str]) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|field, _| !fields.contains(&field.as_str()));
+            map.values_mut().for_each(|v| leave_out(v, fields));
+        }
+        Value::Array(all) => all.iter_mut().for_each(|v| leave_out(v, fields)),
+        _ => {}
+    }
+}
+
 /// 在自己的 task 裡跑 `work`，等它做完回傳它的結果；請求被切斷時 task 照樣跑完，做完通知 `user_id`（有代號時）。
 /// Run `work` in its own task and return its result; a cut request does not stop it, and `user_id` is told when it ends
 /// (when the browser sent an id).
@@ -79,11 +91,11 @@ pub async fn run<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &
 where
     F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
 {
-    ended(what, begin(state, user_id, headers, what, tunnel_id, work).await)
+    ended(what, begin(state, user_id, headers, what, tunnel_id, &[], work).await)
 }
 
-/// [`run`] 的 task。/ [`run`]'s task.
-fn begin<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, work: F) -> JoinHandle<ApiResult<Json<Value>>>
+/// [`run`] 的 task；`unsaid` 的欄位不放進做完的通知（[`run_telling_without`]）。/ [`run`]'s task; the `unsaid` fields are left out of the finish notice ([`run_telling_without`]).
+fn begin<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, unsaid: &'static [&'static str], work: F) -> JoinHandle<ApiResult<Json<Value>>>
 where
     F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
 {
@@ -92,7 +104,9 @@ where
     tokio::spawn(async move {
         let result = work.await;
         if let Some(id) = request {
-            hub.notify_users([user_id], &finished_message(&id, what, tunnel_id, &result));
+            let mut end = finished_message(&id, what, tunnel_id, &result);
+            leave_out(&mut end, unsaid);
+            hub.notify_user(user_id, &end);
         }
         result
     })
@@ -115,7 +129,7 @@ const COUNT_EVERY: Duration = Duration::from_millis(250);
 pub struct Told {
     to: Option<Listener>,
     /// 不說的欄位（[`Told::without`]）。/ Fields that are not said ([`Told::without`]).
-    kept_back: &'static [&'static str],
+    kept_back: Vec<&'static str>,
     /// 上一次說的。/ What was said last.
     said: Mutex<Value>,
     /// 上次說數字是什麼時候。/ When numbers were last said.
@@ -135,8 +149,9 @@ impl Told {
     }
 
     /// 聽的人不該知道的欄位：之後的每一步都不說。/ Fields that are not for whoever listens: no step says them from here on.
-    pub fn without(self, fields: &'static [&'static str]) -> Self {
-        Self { kept_back: fields, ..self }
+    pub fn without(mut self, fields: &'static [&'static str]) -> Self {
+        self.kept_back.extend(fields);
+        self
     }
 
     /// 現在在做什麼。跟上一句一樣就不再說：拿掉名字和數目之後（[`Self::without`]），說了幾次本身就是數目。
@@ -145,9 +160,7 @@ impl Told {
     pub fn say(&self, step: &Value) {
         let Some(to) = &self.to else { return };
         let mut step = step.clone();
-        if let Some(fields) = step.as_object_mut() {
-            fields.retain(|field, _| !self.kept_back.contains(&field.as_str()));
-        }
+        leave_out(&mut step, &self.kept_back);
         if std::mem::replace(&mut *self.said.locked(), step.clone()) == step {
             return;
         }
@@ -158,14 +171,16 @@ impl Told {
         }
     }
 
-    /// [`Self::say`]，給一直在變的數字：剛說過就不說，免得一個大資料夾送出幾萬則。
-    /// [`Self::say`] for numbers that keep changing: not again right after the last, or a large folder would send tens of thousands.
+    /// [`Self::say`]，給一直在變的數字：剛說過就不說，免得一個大資料夾送出幾萬則；換了一步的第一個馬上說。
+    /// [`Self::say`] for numbers that keep changing: not again right after the last, or a large folder would send tens of thousands. The first
+    /// one of another step is said at once.
     pub fn count(&self, step: &Value) {
         if self.to.is_none() {
             return;
         }
+        let another = self.said.locked().get("step") != step.get("step");
         let mut counted = self.counted.locked();
-        if counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
+        if another || counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
             *counted = Some(Instant::now());
             drop(counted);
             self.say(step);
@@ -187,9 +202,20 @@ pub async fn run_telling<F>(state: &AppState, user_id: i64, headers: &HeaderMap,
 where
     F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
 {
-    let told = request_id(headers).map_or_else(Told::default, |request| Told::to(Listener::Page { hub: state.hub.clone(), user: user_id, request }));
+    run_telling_without(state, user_id, headers, what, tunnel_id, &[], work).await
+}
+
+/// [`run_telling`]，`unsaid` 的欄位不放進任何通知，步驟和做完的那一則都是，裡面每一層都是。通知送到這個人登入的每一個瀏覽器，回應只給發出請求的那一個：
+/// 那一個才看得到的（確認過是你才開得了的檔案），就只在回應裡。
+/// [`run_telling`], with the `unsaid` fields left out of every notice, the steps' and the finish's, at any depth. A notice reaches every browser this person is signed in
+/// with, the answer only the one that asked: what only that one may see (files that open once you confirmed it's you) is in the answer alone.
+pub async fn run_telling_without<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, unsaid: &'static [&'static str], work: impl FnOnce(Told) -> F) -> ApiResult<Json<Value>>
+where
+    F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
+{
+    let told = request_id(headers).map_or_else(Told::default, |request| Told::to(Listener::Page { hub: state.hub.clone(), user: user_id, request })).without(unsaid);
     told.say(&json!({ "step": BEGUN }));
-    run(state, user_id, headers, what, tunnel_id, work(told)).await
+    ended(what, begin(state, user_id, headers, what, tunnel_id, unsaid, work(told)).await)
 }
 
 /// 請求要邊做邊聽嗎：`Accept` 裡有 `text/event-stream`。/ Whether the request wants to hear the steps: `text/event-stream`
@@ -215,7 +241,7 @@ where
         return plain(run(state, user_id, headers, what, tunnel_id, work(Told::default())).await);
     }
     let (to, mut steps) = mpsc::unbounded_channel();
-    let task = begin(state, user_id, headers, what, tunnel_id, work(Told::to(Listener::Answer(to))));
+    let task = begin(state, user_id, headers, what, tunnel_id, &[], work(Told::to(Listener::Answer(to))));
     let Some(first) = steps.recv().await else { return plain(ended(what, task.await)) };
     let told = futures::stream::unfold((Some(first), steps, Some(task)), move |(first, mut steps, mut task)| async move {
         let next = match first {
@@ -283,8 +309,8 @@ mod tests {
         assert_eq!(request_id(&HeaderMap::new()), None);
     }
 
-    /// 一直在變的數字：第一個馬上說，剛說過的不說，隔一會兒又說；說「在做什麼」的每一句都說，除非跟上一句一樣（不說的欄位拿掉之後）。
-    /// Numbers that keep changing: the first is said at once, not again right after it, and again a little later; what is being done is said every
+    /// 一直在變的數字：每一種的第一個馬上說，剛說過的不說，隔一會兒又說；說「在做什麼」的每一句都說，除非跟上一句一樣（不說的欄位拿掉之後）。
+    /// Numbers that keep changing: the first of each step is said at once, not again right after it, and again a little later; what is being done is said every
     /// time, unless it is what was said last (without the fields that are kept back).
     #[test]
     fn numbers_are_said_now_and_then_and_each_step_once() {
@@ -296,6 +322,8 @@ mod tests {
             told.count(&json!({ "step": "delete", "done": done }));
         }
         assert_eq!(said(), [json!({ "action": "REQUEST-PROGRESS", "request": "r1", "told": { "step": "delete", "done": 1 } })]);
+        told.count(&json!({ "step": "plan", "done": 1 }));
+        assert_eq!(said().len(), 1, "the first number of another step isn't held back");
         told.say(&json!({ "step": "seal" }));
         told.say(&json!({ "step": "health" }));
         assert_eq!(said().iter().map(|m| m["told"]["step"].clone()).collect::<Vec<_>>(), ["seal", "health"]);

@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use common::lab::{sftp_server_bin, Lab, LabUser, MachineOpts};
+use common::lab::{file_request, sftp_server_bin, Lab, LabUser, MachineOpts};
+use common::wait::{self, LIMIT};
 use common::Resp;
 use serde_json::{json, Value};
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
@@ -44,6 +45,20 @@ impl Hears {
         }
     }
 
+    /// 等到做完的通知：回到那裡為止說過的每一步，和結果。/ Waits for the notice that it is done: every step said up to it, and the result.
+    async fn finished(&mut self, request: &str) -> (Vec<Value>, Value) {
+        let mut said = Vec::new();
+        loop {
+            let raw = tokio::time::timeout(Duration::from_secs(30), self.0.recv()).await.unwrap_or_else(|_| panic!("never finished; only {said:?}")).unwrap();
+            let message = serde_json::from_str::<Value>(&raw).unwrap()["message"].clone();
+            if message["action"] == "REQUEST-FINISHED" {
+                assert_eq!((message["request"].as_str(), message["status"].as_u64()), (Some(request), Some(200)), "{message}");
+                return (said, message["body"].clone());
+            }
+            said.extend(Self::step(&raw, request));
+        }
+    }
+
     /// 說過、還沒讀的每一步。/ Every step said and not read yet.
     fn so_far(&mut self, request: &str) -> Vec<Value> {
         let mut said = Vec::new();
@@ -64,11 +79,15 @@ fn begun() -> Value {
 
 /// 一個 POST，帶著網頁給它的代號（`None` = 沒帶）；回應帶著同一個。/ A POST with the id the page gave it (`None`: without one); the answer carries the same.
 async fn post(lab: &Lab, user: &LabUser, path: &str, request: Option<&str>) -> Resp {
+    send(lab, user, path, request, &json!({})).await
+}
+
+async fn send(lab: &Lab, user: &LabUser, path: &str, request: Option<&str>, body: &Value) -> Resp {
     let mut req = axum::http::Request::builder().method("POST").uri(path).header("authorization", format!("Bearer {}", user.token)).header("content-type", "application/json");
     if let Some(id) = request {
         req = req.header("x-telepy-request", id);
     }
-    let resp = lab.app.send(req.body(axum::body::Body::from("{}")).unwrap()).await;
+    let resp = lab.app.send(req.body(axum::body::Body::from(body.to_string())).unwrap()).await;
     assert_eq!(resp.headers.get("x-telepy-request").map(|v| v.to_str().unwrap()), request, "whose answer it is");
     resp
 }
@@ -194,5 +213,258 @@ async fn a_refresh_of_the_facts_says_what_it_asks() {
         let done = post(&lab, &alice, &format!("/api/reverse/server/{}/probe", dev.tunnel_id), Some("r-1")).await;
         assert_eq!(done.status, StatusCode::OK, "{name}: {}", done.text);
         assert_eq!(hears.so_far("r-1"), want, "{name}");
+    }
+}
+
+/// 每個檔案和它的權限；內容不是整份的（[`SIZE`] 個 `x`）也看得出來。/ Every file with its permissions; one whose content is not whole ([`SIZE`] times `x`) shows.
+fn tree(at: &std::path::Path) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut left = vec![at.to_path_buf()];
+    while let Some(path) = left.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let whole = meta.is_dir() || std::fs::read(&path).is_ok_and(|b| b.len() == SIZE && b.iter().all(|x| *x == b'x'));
+        all.push(format!("{} {:o}{}", path.strip_prefix(at.parent().unwrap()).unwrap().display(), meta.permissions().mode() & 0o777, if whole { "" } else { " not whole" }));
+        if meta.is_dir() {
+            left.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+    all.sort();
+    all
+}
+
+const SIZE: usize = 100_000;
+
+/// 檔案工作做到哪，在它做的時候說；請求被切斷了（前面的代理不等了）照樣做完，結果送到。以前複製、搬移、改權限會停在半路。每一種都壓在裝置做到
+/// 一半的地方，在那裡切斷。/ File work says how far it is while it is at it, and when the request is cut (a proxy gave up on it) it goes on to the end and the result
+/// arrives. Copying, moving and changing permissions used to stop half way. Each is held up on the device in the middle of it, and cut there.
+#[tokio::test]
+async fn file_work_says_how_far_it_is_and_goes_on_when_the_request_is_cut() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    // 沒有 shell 的裝置：複製要經過 Telepy。/ A device without a shell: copies go through Telepy.
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
+    let home = pc.account_home("ubuntu");
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let mut hears = Hears::new(&lab, &alice);
+
+    let whole = |mode: u32| ["", "/a", "/b", "/sub", "/sub/c"].map(|f| format!("work{f} {mode:o}")).to_vec();
+    let there = home.join("there");
+    let cases = [
+        ("delete?count=1", json!({"paths": ["~/work"]}), (file_request::READDIR, 2), vec![json!({"step": "count", "n": 1})], json!({"files": 3, "dirs": 2, "links": 0, "bytes": 3 * SIZE, "entries": 5, "truncated": false}), (whole(0o700), vec![])),
+        ("delete", json!({"paths": ["~/work"]}), (file_request::REMOVE, 1), vec![json!({"step": "delete", "n": 1})], json!({"removed": 5, "failed": []}), (vec![], vec![])),
+        ("chmod", json!({"paths": ["~/work"], "mode": "750", "recursive": true}), (file_request::SETSTAT, 1), vec![json!({"step": "chmod", "n": 1})], json!({"changed": 5, "mode": "0750", "failed": []}), (whole(0o750), vec![])),
+        ("rename", json!({"paths": ["~/work/a", "~/work/b", "~/work/sub"], "destination": "~/there"}), (file_request::RENAME, 1), vec![json!({"step": "move", "n": 1, "of": 3})], json!({"moved": 3, "failed": []}), (vec!["work 700".into()], vec!["there 700", "there/a 700", "there/b 700", "there/sub 700", "there/sub/c 700"])),
+        ("copy", json!({"paths": ["~/work/a", "~/work/sub"], "destination": "~/there"}), (file_request::WRITE, 1), vec![json!({"step": "copy", "name": "a", "n": 1, "of": 2})], json!({"copied": 2, "method": "stream", "failed": []}), (whole(0o700), vec!["there 700", "there/a 700", "there/sub 700", "there/sub/c 700"])),
+    ];
+    for (op, body, (kind, pass), so_far, result, (work, moved)) in cases {
+        for dir in ["work", "there"] {
+            let _ = std::fs::remove_dir_all(home.join(dir));
+        }
+        std::fs::create_dir_all(home.join("work/sub")).unwrap();
+        std::fs::create_dir_all(&there).unwrap();
+        for file in ["work/a", "work/b", "work/sub/c"] {
+            std::fs::write(home.join(file), vec![b'x'; SIZE]).unwrap();
+        }
+        for path in ["work/a", "work/b", "work/sub/c", "work/sub", "work", "there"] {
+            std::fs::set_permissions(home.join(path), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        pc.hold_files(kind, pass);
+        let path = op.split_once('?').map_or_else(|| format!("/api/sftp/{op}/{}/ubuntu", dev.tunnel_id), |(op, query)| format!("/api/sftp/{op}/{}/ubuntu?{query}", dev.tunnel_id));
+        tokio::select! {
+            done = send(&lab, &alice, &path, Some("r-1"), &body) => panic!("{op}: done although the device was held up: {}", done.text),
+            () = wait::until("the device to be in the middle of it", LIMIT, || pc.holds_files()) => {}
+        }
+        // 裝置還停在那裡，請求已經斷了：到這裡為止的都說過了。/ The device still stands there and the request is gone: what was done so far has been said.
+        let mut said = hears.so_far("r-1");
+        assert_eq!(said[..=so_far.len()], [&[begun()][..], &so_far].concat(), "{op}: {said:?}");
+        tokio::time::sleep(NUMBERS_APART).await;
+        pc.release_files();
+        let (rest, body) = hears.finished("r-1").await;
+        said.extend(rest);
+        for (field, value) in result.as_object().unwrap() {
+            assert_eq!(&body[field], value, "{op}: {body}");
+        }
+        assert_eq!((tree(&home.join("work")), tree(&there)), (work, if moved.is_empty() { vec!["there 700".to_string()] } else { moved.iter().map(ToString::to_string).collect() }), "{op}");
+        // 只說這一件事，數字一直往前：第幾個，還有那一個複製了多少、共多少。/ Only this is told, and the numbers only go up: which one, and how much of it was copied, of how much.
+        let steps = &said[1..];
+        assert!(steps.iter().all(|s| s["step"] == so_far[0]["step"]), "{op}: {said:?}");
+        let numbers: Vec<(u64, u64)> = steps.iter().map(|s| (s["n"].as_u64().unwrap(), s["bytes"].as_u64().unwrap_or(0))).collect();
+        assert!(numbers.len() > 1 && numbers.is_sorted(), "{op}: {said:?}");
+        assert!(op != "copy" || said.iter().any(|s| s["n"] == 1 && s["bytes"].as_u64() > Some(0) && s["total"] == SIZE), "{op}: {said:?}");
+    }
+}
+
+/// 一直在變的數字隔這麼久一定又說一次（`Told::count` 的間隔再多一點）。/ After this long, numbers that keep changing are said again for sure (a little more than the pace of `Told::count`).
+const NUMBERS_APART: Duration = Duration::from_millis(300);
+/// 複製之前數得比這還久才會說。/ The counting before a copy is told once it took this long.
+const COUNTED_LONG: Duration = Duration::from_millis(1100);
+
+/// 改權限做到一半，一個資料夾進不去：在它之前改好的照樣算，數字不會倒退，後面選的照做。
+/// Half way through a change of permissions one folder can't be entered: what was changed before it still counts, the numbers don't go back, and what else was picked is done.
+#[tokio::test]
+async fn what_was_changed_before_a_failure_still_counts() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
+    let home = pc.account_home("ubuntu");
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    std::fs::create_dir_all(home.join("work/shut")).unwrap();
+    for file in ["work/a", "work/b", "last"] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    std::fs::set_permissions(home.join("work/shut"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(home.join("work/shut")).is_ok() {
+        eprintln!("skipping: nothing is shut for this user");
+        return;
+    }
+    let mut hears = Hears::new(&lab, &alice);
+    // 停在 `last`：隔得夠久，它的數字一定會說。/ Held at `last`, for long enough that its number is said for sure.
+    pc.hold_files(file_request::SETSTAT, 2);
+    let chmod = format!("/api/sftp/chmod/{}/ubuntu", dev.tunnel_id);
+    let body = json!({"paths": ["~/work", "~/last"], "mode": "640", "recursive": true});
+    let (done, ()) = tokio::join!(send(&lab, &alice, &chmod, Some("r-1"), &body), async {
+        wait::until("the device to be at the last one", LIMIT, || pc.holds_files()).await;
+        tokio::time::sleep(NUMBERS_APART).await;
+        pc.release_files();
+    });
+    std::fs::set_permissions(home.join("work/shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((done.json["changed"].as_u64(), done.json["failed"][0]["code"].as_str(), done.json["failed"].as_array().map(Vec::len)), (Some(3), Some("permission_denied"), Some(1)), "{}", done.text);
+    let said = hears.so_far("r-1");
+    let numbers: Vec<u64> = said[1..].iter().filter(|s| s["step"] == "chmod").map(|s| s["n"].as_u64().unwrap()).collect();
+    assert!(numbers.first() == Some(&1) && numbers.last() == Some(&3) && numbers.is_sorted(), "{said:?}");
+}
+
+/// 經過 Telepy 複製一個裡面都是空檔案的資料夾：數得久就說數到幾個，再說複製到第幾個，不會因為沒有內容可傳就一直沒聲音。
+/// A folder of empty files is copied through Telepy: when counting takes long it says how many it has counted, then how many it has copied, instead of nothing at all because there is
+/// no content to send.
+#[tokio::test]
+async fn a_copy_with_nothing_to_send_is_heard_of_too() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
+    let home = pc.account_home("ubuntu");
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    std::fs::create_dir_all(home.join("work/sub")).unwrap();
+    std::fs::create_dir_all(home.join("there")).unwrap();
+    std::fs::write(home.join("work/sub/empty"), "").unwrap();
+    let copy = format!("/api/sftp/copy/{}/ubuntu", dev.tunnel_id);
+    let body = json!({"paths": ["~/work"], "destination": "~/there"});
+    let mut hears = Hears::new(&lab, &alice);
+    // 先停在數第二個資料夾的時候，再停在複製它的時候：第一個已經複製好了。/ Held while the second folder is counted, then while it is copied, when the first has been.
+    pc.hold_files(file_request::READDIR, 2);
+    let (done, ()) = tokio::join!(send(&lab, &alice, &copy, Some("r-1"), &body), async {
+        wait::until("the device to be counting the second folder", LIMIT, || pc.holds_files()).await;
+        tokio::time::sleep(COUNTED_LONG).await;
+        pc.release_files();
+        pc.hold_files(file_request::SETSTAT, 1);
+        wait::until("the device to be copying the second folder", LIMIT, || pc.holds_files()).await;
+        tokio::time::sleep(NUMBERS_APART).await;
+        pc.release_files();
+    });
+    assert_eq!(done.json["copied"], 1, "{}", done.text);
+    let said = hears.so_far("r-1");
+    let at = json!({"step": "copy", "name": "work", "n": 1, "of": 1});
+    let copied = |entries: u32| json!({"step": "copy", "name": "work", "n": 1, "of": 1, "bytes": 0, "total": 0, "entries": entries});
+    assert_eq!(said[..5], [begun(), at, json!({"step": "count", "n": 3}), copied(1), copied(2)], "{said:?}");
+    assert!(home.join("there/work/sub/empty").exists());
+}
+
+/// 每次打開都要再確認是你的通道：通知也送到這個人沒有確認過的瀏覽器，所以裡面沒有任何檔名和路徑，只有數目和為什麼；發出請求的那個瀏覽器，回應裡照樣都有。
+/// On a tunnel that asks you to confirm it's you: notices also reach this person's browsers that did not, so no file name or path is in any of them, only the numbers and the
+/// reasons. The browser that asked has it all in its answer.
+#[tokio::test]
+async fn no_notice_names_a_file_of_a_tunnel_that_asks_who_you_are() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
+    let home = pc.account_home("ubuntu");
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    std::fs::create_dir_all(home.join("secret-place")).unwrap();
+    for file in ["secret-plan", "secret-list", "secret-place/secret-list"] {
+        std::fs::write(home.join(file), "x").unwrap();
+    }
+    let state = &lab.app.state;
+    telepy_server::db::tunnels::set_require_step_up(&state.db, dev.tunnel_id, true).await.unwrap();
+    let (confirmed, _) = state.step_up.grant(alice.id);
+    let copy = format!("/api/sftp/copy/{}/ubuntu", dev.tunnel_id);
+    let body = json!({"paths": ["~/secret-plan", "~/secret-list", "~/secret-gone"], "destination": "~/secret-place"});
+    let ask = |step_up: Option<&str>| {
+        let mut req = axum::http::Request::post(&copy).header("authorization", format!("Bearer {}", alice.token)).header("content-type", "application/json").header("x-telepy-request", "r-1");
+        if let Some(token) = step_up {
+            req = req.header("x-telepy-step-up", token);
+        }
+        lab.app.send(req.body(axum::body::Body::from(body.to_string())).unwrap())
+    };
+    let mut other_browser = state.hub.subscribe_user(alice.id);
+    assert_eq!(ask(None).await.json["code"], "step_up_required");
+    let answer = ask(Some(&confirmed)).await;
+    assert_eq!((answer.json["copied"].as_u64(), answer.json["failed"][0]["path"].as_str().is_some_and(|p| p.ends_with("/secret-list"))), (Some(1), true), "{}", answer.text);
+
+    let notices: Vec<Value> = std::iter::from_fn(|| other_browser.try_recv().ok()).map(|raw| serde_json::from_str::<Value>(&raw).unwrap()["message"].clone()).collect();
+    assert!(notices.iter().all(|n| !n.to_string().contains("secret")), "{notices:#?}");
+    assert_eq!(notices[1]["told"], json!({"step": "copy", "n": 1, "of": 3}));
+    let end = notices.last().unwrap();
+    assert_eq!((end["action"].as_str(), end["status"].as_u64()), (Some("REQUEST-FINISHED"), Some(200)));
+    assert_eq!(end["body"], json!({"copied": 1, "method": "stream", "failed": [{"code": "exists"}, {"code": "not_found"}]}));
+}
+
+/// 裝置自己複製（`cp`）：說輪到哪一個、是第幾個；請求被切斷了照樣複製完。
+/// The device copies by itself (`cp`): it says which one it is at and how many there are, and goes on to the last although the request is cut.
+#[tokio::test]
+async fn a_copy_on_the_device_names_the_one_it_is_at() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let pc = lab.machine_with("pc", &[("ubuntu", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    let home = pc.account_home("ubuntu");
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    for dir in ["bin", "there"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    for file in ["one", "two", "three"] {
+        std::fs::write(home.join(file), file).unwrap();
+    }
+    // 複製 `two` 時停住，等到有 `go`。/ At `two` it stops until there is `go`.
+    std::fs::write(home.join("bin/cp"), "#!/bin/sh\ncase \"$*\" in\n*two*) : > \"$HOME/began\"; until [ -e \"$HOME/go\" ]; do sleep 0.05; done ;;\nesac\nexec /bin/cp \"$@\"\n").unwrap();
+    std::fs::set_permissions(home.join("bin/cp"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut hears = Hears::new(&lab, &alice);
+    let body = json!({"paths": ["~/one", "~/two", "~/three"], "destination": "~/there"});
+    let copy = format!("/api/sftp/copy/{}/ubuntu", dev.tunnel_id);
+    tokio::select! {
+        done = send(&lab, &alice, &copy, Some("r-1"), &body) => panic!("done although the device was held up: {}", done.text),
+        () = wait::until("the device to copy the second", LIMIT, || home.join("began").exists()) => {}
+    }
+    std::fs::write(home.join("go"), "").unwrap();
+    let (said, body) = hears.finished("r-1").await;
+    let one = |name: &str, n: u32| json!({"step": "copy", "name": name, "n": n, "of": 3});
+    assert_eq!(said, [begun(), one("one", 1), one("two", 2), one("three", 3)]);
+    assert_eq!((body["copied"].as_i64(), body["method"].as_str()), (Some(3), Some("device")), "{body}");
+    for file in ["one", "two", "three"] {
+        assert_eq!(std::fs::read_to_string(home.join("there").join(file)).unwrap(), file);
     }
 }
