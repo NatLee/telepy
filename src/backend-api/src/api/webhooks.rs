@@ -583,9 +583,8 @@ async fn send_test(State(state): State<AppState>, AuthUser(me): AuthUser, Path(i
     let row = manageable(&state, &me, id).await?;
     let tunnels = db::webhooks::tunnels_of(&state.db, id).await?;
     let hook = Hook::new(row, tunnels);
-    let allow_private = state.webhooks.allow_private(&hook).await;
     let event = Event::new(Kind::Test).data(json!({ "by": me.username })).link("/tunnels/webhooks");
-    let out = state.webhooks.deliver(&hook, &event, &How::Test, allow_private).await;
+    let out = state.webhooks.deliver(&hook, &event, &How::Test).await;
     Ok(Json(json!({ "ok": out.ok, "http_status": out.status, "error": if out.error.is_empty() { Value::Null } else { json!(out.error) }, "duration_ms": out.duration_ms })))
 }
 
@@ -650,8 +649,7 @@ async fn redeliver(State(state): State<AppState>, AuthUser(me): AuthUser, Path((
     };
     let tunnels = db::webhooks::tunnels_of(&state.db, id).await?;
     let hook = Hook::new(row, tunnels);
-    let allow_private = state.webhooks.allow_private(&hook).await;
-    let out = state.webhooks.deliver(&hook, &event, &How::Again { from: d.id, message_id: d.message_id.clone() }, allow_private).await;
+    let out = state.webhooks.deliver(&hook, &event, &How::Again { from: d.id, message_id: d.message_id.clone() }).await;
     Ok(Json(json!({ "ok": out.ok, "http_status": out.status, "error": if out.error.is_empty() { Value::Null } else { json!(out.error) }, "duration_ms": out.duration_ms })))
 }
 
