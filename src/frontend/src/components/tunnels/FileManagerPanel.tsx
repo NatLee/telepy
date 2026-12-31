@@ -41,7 +41,7 @@ import { FileViewerDialog, type ViewerTarget } from "@/components/files/FileView
 import { FileFlowDialog, type LanFlowContext } from "@/components/files/FileFlowDialog";
 import { WaitLine } from "@/components/flow/WaitLine";
 import { readDropped } from "@/lib/droppedFiles";
-import { hideKnownParts, hoursLeft, uploadClashes, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
+import { continueAsks, hideKnownParts, hoursLeft, mayReplace, sameLocalFile, uploadClashes, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
 
 /** 佔滿瀏覽器視窗（只有終端機頁的側欄給）。/ Filling the browser window (only the terminal page's side panel offers it). */
 export interface FilesFill {
@@ -106,6 +106,11 @@ function sizeText(item: FileItem): string {
     const b = bytesOf(item);
     if (b !== null) return formatBytes(b);
     return String(item.size ?? "");
+}
+
+/** 前五個名字；不只五個就說還有幾個。/ The first five names, and how many more there are. */
+function firstNames(names: string[]): string {
+    return names.slice(0, 5).join(", ") + (names.length > 5 ? ` +${names.length - 5}` : "");
 }
 
 function FileIcon({ item }: { item: FileItem }) {
@@ -212,22 +217,37 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
 
     // ------------------------------------------------------------ uploads (button + drop)
 
+    /** 這個資料夾現在有的名字（上傳前比對用）。/ The names in this folder now, for the check before an upload. */
+    const present = useMemo(() => sorted.map((i) => ({ name: i.name, dir: isDir(i) })), [sorted]);
     const startUpload = useCallback(
         (items: LocalItem[], emptyDirs: string[] = []) => {
             if (!items.length && !emptyDirs.length) return;
-            const { files, folders } = uploadClashes(
-                [...items.map((i) => i.rel || i.file.name), ...emptyDirs],
-                sorted.map((i) => ({ name: i.name, dir: isDir(i) })),
-                shellType === "powershell",
-            );
+            const windows = shellType === "powershell";
+            const clashes = uploadClashes([...items.map((i) => i.rel || i.file.name), ...emptyDirs], present, windows);
             setShowUploads(true);
             // 比對的是這個資料夾，取代也只能在這個資料夾：讀拖進來的檔案時，面板可能已經換到別處。/ Checked against this folder, so
             // replaced in this folder: the panel may have moved on while the drop was being read.
-            if (files.length || folders.length) setReplace({ files, folders, run: () => void ops.enqueue(items, { overwrite: true, emptyDirs }) });
+            if (clashes.files.length || clashes.folders.length) setReplace({ ...clashes, run: () => void ops.enqueue(items, { mayReplace: mayReplace(clashes, windows), emptyDirs }) });
             else void ops.enqueue(items, { emptyDirs });
         },
-        [sorted, ops, shellType],
+        [present, ops, shellType],
     );
+
+    /** 選回當初那個檔案就接著傳；要不要先問能不能取代看 `continueAsks`。/ The same local file picked again: carry on; whether to
+     * ask about replacing first is up to `continueAsks`. */
+    const continueUpload = (u: UnfinishedUpload, file: File) => {
+        if (!sameLocalFile(file, u)) {
+            showError(t("files.unfinished.different", { name: u.name }));
+            return;
+        }
+        const go = (overwrite: boolean) => {
+            setShowUploads(true);
+            void ops.enqueue([{ file, rel: u.name }], { mayReplace: () => overwrite, target: u.target });
+        };
+        const files = continueAsks(u, present, shellType === "powershell");
+        if (files.length) setReplace({ files, folders: [], run: () => go(true) });
+        else go(u.overwrite);
+    };
 
     // 拖進來的可以是資料夾：整個傳上去（裡面的資料夾照建）。/ Dropped folders upload whole.
     const onDropFiles = (e: React.DragEvent) => {
@@ -583,9 +603,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                                 const u = continuing.current;
                                 e.target.value = "";
                                 continuing.current = null;
-                                if (!file || !u) return;
-                                setShowUploads(true);
-                                if (!ops.continueUnfinished(u, file)) showError(t("files.unfinished.different", { name: u.name }));
+                                if (file && u) continueUpload(u, file);
                             }}
                         />
                         <button type="button" className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-foreground" onClick={() => setShowUnfinished((v) => !v)} aria-expanded={showUnfinished}>
@@ -867,8 +885,8 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                 title={replace?.folders.length ? t("files.replace.titleFolders") : t("files.replace.title", { count: replace?.files.length ?? 0 })}
                 message={
                     <span className="flex flex-col gap-1.5">
-                        {!!replace?.files.length && <span>{t("files.replace.body", { names: replace.files.slice(0, 5).join(", ") })}</span>}
-                        {!!replace?.folders.length && <span>{t("files.replace.bodyFolders", { names: replace.folders.slice(0, 5).join(", ") })}</span>}
+                        {!!replace?.files.length && <span>{t("files.replace.body", { names: firstNames(replace.files) })}</span>}
+                        {!!replace?.folders.length && <span>{t("files.replace.bodyFolders", { names: firstNames(replace.folders) })}</span>}
                     </span>
                 }
                 confirmText={t("files.replace.action")}

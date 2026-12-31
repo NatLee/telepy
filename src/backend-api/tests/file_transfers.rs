@@ -532,6 +532,18 @@ async fn unfinished_uploads_resume_safely_and_are_cleaned() {
     age(&lab, y["upload"].as_str().unwrap(), chrono::Duration::minutes(2)).await;
     let y2 = start(&bob.token, json!({"path": "~/same.bin", "total": 30000, "local": same, "overwrite": true})).await.1;
     assert_eq!((y2["resumed"].as_bool(), y2["offset"].as_u64()), (Some(true), Some(10_000)), "{y2}");
+    // 說過要取代的記在那一筆上，清單會說：停在最後一步的，按「繼續」才知道不必再問、也不會被「已經有同名的」擋下。
+    // That it is to replace the file is kept with the upload and told in the list: "Continue" on one that stopped at its last
+    // step then neither asks again nor gets refused for the name being taken.
+    let replaces = async |token: &str, upload: &Value| {
+        let r = lab.app.get(&format!("/api/sftp/uploads/{id}/ubuntu?dir=~"), Some(token)).await;
+        r.json["uploads"].as_array().unwrap().iter().find(|u| u["upload"] == *upload).unwrap_or_else(|| panic!("{}", r.text))["overwrite"].clone()
+    };
+    let (_, z) = start(&alice.token, json!({"path": "~/same.bin", "total": 30000, "local": {"name": "same.bin", "modified": 6}, "overwrite": true})).await;
+    put(&alice.token, q("~/same.bin", &z, 0, 30000, "&overwrite=1"), data[..10_000].to_vec()).await;
+    assert_eq!(replaces(&alice.token, &z["upload"]).await, true, "said when it began");
+    assert_eq!(replaces(&bob.token, &y2["upload"]).await, true, "said when it was taken up again");
+    assert_eq!(replaces(&alice.token, &c2["upload"]).await, false, "never said");
     put(&bob.token, q("~/same.bin", &y2, 10_000, 30000, &format!("&check={}", sha_hex(&bobs[..10_000]))), bobs[10_000..20_000].to_vec()).await;
     let (s, j) = put(&bob.token, q("~/same.bin", &y2, 20_000, 30000, ""), bobs[20_000..].to_vec()).await;
     assert_eq!((s, j["code"].as_str(), j["kept"].as_bool()), (409, Some("exists"), Some(true)), "{j}");
