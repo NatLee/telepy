@@ -1925,8 +1925,14 @@ async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_
     // 快到期：stderr 提醒一次（stdout 給腳本的照舊乾淨）。/ Ending soon: one notice on stderr (stdout stays clean for scripts).
     assert_eq!(o.stderr.matches("this API token expires in").count(), 1, "{}", o.stderr);
     assert!(!o.stdout.contains("expires in"), "{}", o.stdout);
-    let o = telepy_env(h, &["--server", &base, "whoami"], &[("TELEPY_TOKEN_FILE", f)]).await;
-    assert!(o.code == 0 && o.stdout.contains("tunnel token of box"), "{}\n{}", o.stdout, o.stderr);
+    // 旁邊的 `TELEPY_TOKEN` 是空的（CI 沒填值的變數）就是沒給，讀檔。/ An empty `TELEPY_TOKEN` beside it (a variable CI never filled in) is none at all: the file is read.
+    for more in [&[("TELEPY_TOKEN_FILE", f)][..], &[("TELEPY_TOKEN_FILE", f), ("TELEPY_TOKEN", "")]] {
+        let o = telepy_env(h, &["--server", &base, "whoami"], more).await;
+        assert!(o.code == 0 && o.stdout.contains("tunnel token of box"), "{more:?}: {}\n{}", o.stdout, o.stderr);
+    }
+    // 只有空白的不是空的，是一個不對的 token：照樣拿去問，被拒絕時說得出是哪裡來的。/ One of blanks alone is not empty but a wrong token: it is sent as it is, and the refusal names where it came from.
+    let o = telepy_env(h, &["--server", &base, "whoami"], &[("TELEPY_TOKEN_FILE", f), ("TELEPY_TOKEN", " ")]).await;
+    assert!(o.code == 3 && o.stderr.contains("TELEPY_TOKEN"), "{}: {}", o.code, o.stderr);
     std::fs::write(h.join("empty"), "\n").unwrap();
     let o = telepy(h, &["--server", &base, "--token-file", h.join("empty").to_str().unwrap(), "whoami"]).await;
     assert!(o.code != 0 && o.stderr.contains("empty"), "{}", o.stderr);

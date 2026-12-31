@@ -238,17 +238,15 @@ fn reason_words(reason: &str) -> &str {
     }
 }
 
-/// 正在做的那幾步（可能同時兩步）→ 轉圈那一行說什麼。`quiet`（`--json`）：Ctrl+C 離開就沒有報告，不叫人按。純函式。/ The steps being taken (there may be two at once) → what
-/// the turning line says. `quiet` (`--json`): Ctrl+C leaves without the report, so it is not offered. Pure.
-fn doing(name: &str, active: &[String], quiet: bool) -> String {
+/// 正在做的那幾步（可能同時兩步）→ 轉圈那一行說什麼。純函式。/ The steps being taken (there may be two at once) → what the turning line says. Pure.
+fn doing(name: &str, active: &[String]) -> String {
     let on = |step: &str| active.iter().any(|a| a == step);
     match (on("service"), on("keys")) {
         (true, true) => tr!("Taking the service and the keys off {name}"),
         (true, false) => tr!("Taking the service off {name}"),
         (false, true) => tr!("Taking the keys off {name}"),
         _ if on("stop") => tr!("Waiting for {name} to disconnect"),
-        _ if on("watch") && !quiet => tr!("Checking {name} stays away (Ctrl+C: don't wait)"),
-        _ if on("watch") => tr!("Checking {name} stays away"),
+        _ if on("watch") => tr!("Checking {name} stays away (Ctrl+C: don't wait)"),
         _ => tr!("Deleting {name}"),
     }
 }
@@ -264,6 +262,13 @@ enum Reached {
     Kept,
     /// 從 Telepy 刪掉了。/ Deleted from Telepy.
     Gone,
+    /// 做完了，要說的也都說了（或正在說）。/ All done, and all said (or being said).
+    Told,
+}
+
+/// 只知道刪掉了：伺服器沒有說報告（舊的），或連線斷過。/ All that is known is that it is deleted: the server told no report (an older one), or the connection was cut.
+fn only_deleted() -> Value {
+    json!({ "deleted": true, "steps": [] })
 }
 
 /// 這一步說明刪除一定會做下去嗎：伺服器只在步驟 `service` 看不成裝置時停下來，別的步驟開始了、或那一步有別的結果，就不會停了。純函式。
@@ -306,18 +311,20 @@ impl Live {
         let so_far = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
         let (now, known, who, raw) = (reached.clone(), so_far.clone(), name.to_string(), raw.to_string());
         crate::signals::watch(move |stop| {
-            let reached = *now.locked();
+            // 說完之前不放：正在印的報告先印完（[`Live::finish`]），這裡要說的也不會被追上。/ Held to the end: a report being
+            // printed is printed whole first ([`Live::finish`]), and nothing overtakes what is said here.
+            let reached = now.locked();
             // 在同一把鎖裡說完就結束：轉圈那一行不會又畫回來。/ Said and ended under one lock: the turning line is not drawn again.
             ui::over_spinner(|| {
-                match reached {
+                match *reached {
+                    Reached::Told => {}
                     Reached::Gone => {
                         ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
-                        if let (Some(report), false) = (known.locked().as_ref(), quiet) {
-                            left_by_hand(report);
-                        }
-                        // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
-                        if stop == crate::signals::Stop::CtrlC && !quiet {
-                            std::process::exit(0);
+                        // 那時候知道的報告：沒等的那一步不在裡面。/ The report as known by now: the step that was not waited for is not in it.
+                        match known.locked().take() {
+                            report if quiet => drop(print_json(&report.unwrap_or_else(only_deleted))),
+                            Some(report) => left_by_hand(&report),
+                            None => {}
                         }
                     }
                     Reached::Kept => {
@@ -334,15 +341,19 @@ impl Live {
                         ui::hint(ts!("See whether it is gone: telepy ls"));
                     }
                 }
+                // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
+                if stop == crate::signals::Stop::CtrlC && matches!(*reached, Reached::Gone | Reached::Told) {
+                    crate::end(0);
+                }
                 crate::signals::leave(crate::signals::Why::Signal(stop));
             });
         });
-        Live { line: Self::turning(name, quiet), name: name.to_string(), quiet, active: Vec::new(), printed: Vec::new(), asks, reached, so_far }
+        Live { line: Self::turning(name), name: name.to_string(), quiet, active: Vec::new(), printed: Vec::new(), asks, reached, so_far }
     }
 
     /// 轉圈的那一行，還沒有哪一步在做。/ The turning line, before any step is being taken.
-    fn turning(name: &str, quiet: bool) -> Option<ui::Spinner> {
-        ui::spin(&doing(name, &[], quiet), Duration::from_millis(350), None)
+    fn turning(name: &str) -> Option<ui::Spinner> {
+        ui::spin(&doing(name, &[]), Duration::from_millis(350), None)
     }
 
     /// 伺服器停下來沒有刪：擦掉那一行，接下來要問人。/ The server stopped without deleting: the line goes, a question comes.
@@ -357,7 +368,7 @@ impl Live {
         self.asks = false;
         self.active.clear();
         self.printed.clear();
-        self.line = Self::turning(&self.name, self.quiet);
+        self.line = Self::turning(&self.name);
     }
 
     /// 伺服器說的一步：開始了就換那一行，結束了就印出來。/ A step as the server tells it: one that starts changes the
@@ -382,7 +393,7 @@ impl Live {
         if let Some(line) = &self.line {
             // 只有「看它回不回來」是固定那麼久；其他的秒數是最多等多久。/ Only "does it come back" takes exactly that long; elsewhere the seconds are the longest wait.
             let left = (id == "watch" && state == "active").then(|| st.at("secs").as_u64()).flatten().map(Duration::from_secs);
-            line.say(&doing(&self.name, &self.active, self.quiet), left);
+            line.say(&doing(&self.name, &self.active), left);
         }
     }
 
@@ -412,14 +423,26 @@ impl Live {
         }
     }
 
-    /// 做完了：補上伺服器沒有邊做邊說的（舊的伺服器、連線斷過）。/ It is over: whatever the server did not tell on the way
-    /// (an older server, a connection that was cut).
-    fn finish(mut self, report: &Value) {
+    /// 做完了：補上伺服器沒有邊做邊說的（舊的伺服器、連線斷過），再說還有什麼要自己動手，`--json` 就是印出報告。
+    /// It is over: whatever the server did not tell on the way (an older server, a connection that was cut), then what is
+    /// left to do by hand; with `--json`, the report.
+    fn finish(mut self, report: &Value) -> Result<()> {
         self.line = None;
         for st in report.at("steps").as_array().into_iter().flatten() {
             self.ended(st);
         }
         self.said_deleted();
+        // 說完之前不放：Ctrl+C 不會把報告切成一半（[`Live::start`]）。/ Held until all is said: Ctrl+C does not cut the report in half ([`Live::start`]).
+        let mut reached = self.reached.locked();
+        *reached = Reached::Told;
+        if self.quiet {
+            return print_json(report);
+        }
+        if report.at("service").at("came_back").as_bool() == Some(true) {
+            ui::hint(ts!("Something on the device still starts this tunnel. It can't get in any more; to end it, look there for a service, a crontab line or a container that runs it."));
+        }
+        left_by_hand(report);
+        Ok(())
     }
 }
 
@@ -582,18 +605,10 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
                 Gone::No if looking => bail!(tr!("{name} is still listed after {} s: Telepy deletes nothing when its look at the device breaks off, and may have stopped there. Look at it in the Telepy web app, or try again: telepy rm {raw}", GONE_WAIT.as_secs())),
                 Gone::No => bail!(tr!("{name} is still listed after {} s: look at it in the Telepy web app (a delete may still be running there).", GONE_WAIT.as_secs())),
             }
-            json!({ "deleted": true, "steps": [] })
+            only_deleted()
         }
     };
-    live.finish(&report);
-    if a.json {
-        return print_json(&report).map(|_| 0);
-    }
-    if report.at("service").at("came_back").as_bool() == Some(true) {
-        ui::hint(ts!("Something on the device still starts this tunnel. It can't get in any more; to end it, look there for a service, a crontab line or a container that runs it."));
-    }
-    left_by_hand(&report);
-    Ok(0)
+    live.finish(&report).map(|()| 0)
 }
 
 /// 報告裡要人自己動手的事。看裝置會不會又來之前就知道了，所以不等的人（Ctrl+C）也聽得到。/ What the report leaves to do by
@@ -781,11 +796,10 @@ mod tests {
             [("device service", "done", ""), ("device keys", "skipped", "the device is offline"), ("staying away", "failed", "the device tried to connect again"), ("new-step", "failed", "a later reason")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
         );
         // 同時做的兩步說在一起；倒數那一步說得出可以不等。/ Two steps taken at once are said together; the one that counts down says it can be left.
-        let say = |steps: &[&str], quiet: bool| doing("lab", &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>(), quiet);
-        let on = |steps: &[&str]| say(steps, false);
+        let on = |steps: &[&str]| doing("lab", &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(on(&["service", "keys"]), "Taking the service and the keys off lab");
         assert_eq!(on(&["keys"]), "Taking the keys off lab");
         assert_eq!(on(&["telepy"]), "Deleting lab");
-        assert!(on(&["watch"]).contains("Ctrl+C") && !say(&["watch"], true).contains("Ctrl+C"), "with --json leaving it means no report");
+        assert!(on(&["watch"]).contains("Ctrl+C"));
     }
 }

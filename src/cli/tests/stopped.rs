@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 
 #[path = "rig/signals.rs"]
 mod signals;
+#[path = "rig/full_disk.rs"]
+mod full_disk;
 
 const HANG: Duration = Duration::from_secs(60);
 
@@ -535,10 +537,11 @@ fn a_delete_is_told_step_by_step() {
 }
 
 /// 停不下來的刪除：還沒刪掉時照訊號結束、說它還在做；刪掉之後是「不等了」，結束碼 0，要自己動手的事（還留在裝置上的金鑰）
-/// 照樣說，只有「它有沒有又來」沒人知道；斷線就說刪除還在做。
+/// 照樣說，只有「它有沒有又來」沒人知道；斷線就說刪除還在做。`--json` 也一樣：刪掉之後不等的，印的是那時候知道的報告。
 /// A delete cannot be called off: before the tunnel is gone the command ends by the signal and says it goes on; after, it
 /// is only "not waiting" with exit 0, and what is left to do by hand (keys still on the device) is said all the same,
-/// only whether the device comes back stays unknown; a cut connection says the delete goes on.
+/// only whether the device comes back stays unknown; a cut connection says the delete goes on. The same with `--json`:
+/// not waiting once it is deleted prints the report as known by then.
 #[test]
 fn leaving_a_delete_says_how_far_it_is() {
     for (name, id, mark, code, says, not) in [("box", 1, "HALF", None, "box is still being deleted", "Deleted box"), ("nas", 2, "GONE", Some(0), "nas is deleted. Whether its device", "still being deleted")] {
@@ -554,6 +557,34 @@ fn leaving_a_delete_says_how_far_it_is() {
         assert_eq!(all.contains("1 key Telepy installed is still on the device"), code == Some(0), "{name}: only once the report was told: {all}");
         assert!(!all.contains("Something on the device still starts this tunnel."), "{name}: nobody watched to the end: {all}");
     }
+    // 報告沒有沒等的那一步；`kill` 停掉的也印，再照訊號結束。/ The report lacks the step nobody waited for; one stopped with `kill` prints it too, then ends by the signal.
+    for (name, id, mark, sig, code) in [("nas", 2, "GONE", libc::SIGINT, Some(0)), ("nas", 2, "GONE", libc::SIGTERM, None), ("box", 1, "HALF", libc::SIGINT, None)] {
+        let server = fake(Duration::ZERO, 9);
+        let home = tempfile::tempdir().unwrap();
+        let child = server.command(&["rm", name, "--yes", "--json"], home.path()).spawn().unwrap();
+        server.wait_for(&format!("{mark} {id}"), 1);
+        std::thread::sleep(Duration::from_millis(300));
+        let (out, err) = stop(child, sig);
+        assert_eq!((out.status.code(), out.status.signal()), (code, code.is_none().then_some(sig)), "{name}: {err}");
+        if mark == "HALF" {
+            assert!(out.stdout.is_empty() && err.contains("box is still being deleted"), "nothing is known yet: {out:?}");
+            continue;
+        }
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+        let steps: Vec<&str> = report["steps"].as_array().unwrap().iter().filter_map(|s| s["step"].as_str()).collect();
+        assert_eq!((&report["deleted"], &report["keys_left"], steps), (&json!(true), &json!(1), vec!["service", "keys", "stop", "telepy", "disconnect"]), "{report}");
+        assert!(err.contains("nas is deleted. Whether its device") && !err.contains("still on the device"), "what the report says is not said twice: {err}");
+    }
+    // 報告寫不出去（磁碟滿），就不說成功。/ A report that can't be written (a full disk) is no success.
+    let server = fake(Duration::ZERO, 9);
+    let home = tempfile::tempdir().unwrap();
+    let mut rm = server.command(&["rm", "nas", "--yes", "--json"], home.path());
+    rm.stdout(std::fs::File::create(home.path().join("report")).unwrap());
+    let child = full_disk::no_room_left(&mut rm).spawn().unwrap();
+    server.wait_for("GONE 2", 1);
+    std::thread::sleep(Duration::from_millis(300));
+    let (out, err) = stop(child, libc::SIGINT);
+    assert!(out.status.code() == Some(1) && err.contains("could not write the output"), "{:?}: {err}", out.status);
     let server = fake(Duration::ZERO, 9);
     let home = tempfile::tempdir().unwrap();
     let child = server.command(&["rm", "later", "--yes"], home.path()).spawn().unwrap();
