@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
@@ -16,46 +17,45 @@ export function useManageUsersModal(tunnelId: number | null, isOpen: boolean) {
     const [canManage, setCanManage] = useState(false);
     const [savingDefault, setSavingDefault] = useState<number | null>(null);
     const [newUsername, setNewUsername] = useState("");
-    const [loading, setLoading] = useState(false);
     const [deleteConfirm, setDeleteConfirm] = useState<{ isOpen: boolean; user: TargetAccount | null }>({ isOpen: false, user: null });
     const { showSuccess, showError } = useToast();
 
-    const fetchUsers = useCallback(async () => {
-        if (!tunnelId) return;
-        setLoading(true);
-        try {
-            const res = await apiFetch(`/api/reverse/server/${tunnelId}/usernames`);
-            if (res.ok) {
-                const data = await res.json();
-                const list = data?.usernames ?? (Array.isArray(data) ? data : (data.results ?? []));
-                setUsers(list);
-                setDefaultId(data?.default_username_id ?? null);
-                setAdminSharees(typeof data?.admin_sharees === "number" ? data.admin_sharees : null);
-                setCanManage(data?.can_manage === true);
-            } else {
-                showError(t("manageUsers.fetchFailed"));
-            }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("manageUsers.fetchFailed"));
-        } finally {
-            setLoading(false);
-        }
-    }, [tunnelId, showError, t]);
+    const { waiting: loading, read, changed, reset } = useReads();
+    const fetchUsers = useCallback(
+        async (quiet = false) => {
+            if (!tunnelId) return;
+            await read(
+                async () => {
+                    const res = await apiFetch(`/api/reverse/server/${tunnelId}/usernames`);
+                    return res.ok ? await res.json() : null;
+                },
+                (data) => {
+                    setUsers(data?.usernames ?? (Array.isArray(data) ? data : (data.results ?? [])));
+                    setDefaultId(data?.default_username_id ?? null);
+                    setAdminSharees(typeof data?.admin_sharees === "number" ? data.admin_sharees : null);
+                    setCanManage(data?.can_manage === true);
+                },
+                { quiet, failed: (message) => showError(message ?? t("manageUsers.fetchFailed")) },
+            );
+        },
+        [tunnelId, read, showError, t]
+    );
 
     useEffect(() => {
-        if (isOpen) {
-            fetchUsers();
-            setNewUsername("");
-        }
-    }, [isOpen, tunnelId, fetchUsers]);
+        if (!isOpen) return;
+        void fetchUsers();
+        setNewUsername("");
+        // 關掉、或換了一條通道：還在路上的不算了。/ Closed, or another tunnel: what is on its way no longer counts.
+        return reset;
+    }, [isOpen, tunnelId, fetchUsers, reset]);
 
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: (msg) => {
-            if (isOpen && msg.tunnel_id === tunnelId) {
-                fetchUsers();
-            }
-        }
+            if (isOpen && msg.tunnel_id === tunnelId) void fetchUsers(true);
+        },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            if (isOpen) void fetchUsers(true);
+        },
     });
 
     const handleAddUser = async (e: React.FormEvent) => {
@@ -128,7 +128,7 @@ export function useManageUsersModal(tunnelId: number | null, isOpen: boolean) {
         try {
             const res = await apiFetch(`/api/reverse/server/${tunnelId}/default-username`, { method: "PATCH", body: JSON.stringify({ default_username_id: id }) });
             if (res.ok) {
-                setDefaultId(id);
+                changed(() => setDefaultId(id));
                 showSuccess(id === null ? t("manageUsers.defaultCleared") : t("manageUsers.defaultSet", { username: users.find((u) => u.id === id)?.username ?? "" }));
             } else {
                 showError(t("manageUsers.defaultFailed"));

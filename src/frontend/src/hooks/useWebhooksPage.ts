@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useToast } from "@/components/ui/Toast";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useI18n } from "@/lib/i18n";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -26,18 +27,26 @@ export function useWebhooksPage(scope: WebhookScope = "user") {
     const [failed, setFailed] = useState(false);
     const [tunnels, setTunnels] = useState<{ id: number; name: string }[]>([]);
 
+    const { read } = useReads();
+    const readList = useCallback(
+        async (quiet: boolean): Promise<boolean> => {
+            const outcome = await read(
+                async () => {
+                    const res = await apiFetch("/api/webhooks");
+                    return res.ok ? ((await res.json()) as WebhookList) : null;
+                },
+                (list) => {
+                    setData(list);
+                    setFailed(false);
+                },
+                { quiet, failed: () => setFailed(true) },
+            );
+            return outcome !== "failed";
+        },
+        [read],
+    );
     // 回傳有沒有拿到（重新整理鈕的勾勾）。/ Answers whether it arrived (the Refresh button's check).
-    const load = useCallback(async (): Promise<boolean> => {
-        try {
-            const res = await apiFetch("/api/webhooks");
-            if (res.ok) setData((await res.json()) as WebhookList);
-            setFailed(!res.ok);
-            return res.ok;
-        } catch {
-            setFailed(true);
-            return false;
-        }
-    }, []);
+    const load = useCallback(() => readList(false), [readList]);
 
     useEffect(() => {
         const first = setTimeout(() => void load(), 0);
@@ -64,7 +73,8 @@ export function useWebhooksPage(scope: WebhookScope = "user") {
     }, []);
 
     // 一直失敗被暫停：重抓讓卡片跟上。/ A webhook was paused: refetch so the card catches up.
-    useNotificationHandlers({ [NOTIFICATION_ACTIONS.WEBHOOK_PAUSED]: () => void load() });
+    const again = () => void readList(true);
+    useNotificationHandlers({ [NOTIFICATION_ACTIONS.WEBHOOK_PAUSED]: again, [NOTIFICATION_ACTIONS.NOTICES_MISSED]: again });
 
     /** 新增或修改；欄位錯誤回給表單；新增成功回傳新的 webhook。/ Create or change; field errors go back to the form. */
     const save = async (input: WebhookInput, existing: Webhook | null): Promise<{ errors: WebhookErrors } | { saved: Webhook }> => {

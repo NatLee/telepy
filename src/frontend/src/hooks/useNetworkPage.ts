@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
+import { useOnlinePorts } from "@/hooks/useOnlinePorts";
+import { portsOf, withOnline } from "@/lib/onlinePorts";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
@@ -116,20 +118,21 @@ export function useNetworkPage() {
     const searchParams = useSearchParams();
     const focusTunnel = searchParams.get("tunnel");
 
-    // 即時上下線（通知帶 port → status）。/ Live online state keyed by reverse port.
-    const [ports, setPorts] = useState<Record<string, boolean>>({});
+    const { ports, asking } = useOnlinePorts();
     const [query, setQuery] = useState("");
     // 已經提示過完成的掃描（通知與輪詢都可能先看到）。/ Scans whose completion was already announced.
     const announced = useRef<Set<string>>(new Set());
     const firstLoad = useRef(true);
 
     const readTopology = async (): Promise<ListRead<TopologyTunnel[]>> => {
+        const online = asking();
         const res = await apiFetch("/api/reverse/lan/topology");
         if (!res.ok) return { ok: false };
         const data = await readJson<{ tunnels?: TopologyTunnel[] }>(res);
         // 200 但內容壞了：讀不到，不是「沒有裝置」。/ A 200 with a broken body is a failure, not "no devices".
         if (!data || !Array.isArray(data.tunnels)) return { ok: false };
         const list = data.tunnels;
+        online(portsOf(list));
         // 第一次載入時已經結束的掃描不再提示。/ Scans already finished at the first load are not announced.
         if (firstLoad.current) {
             firstLoad.current = false;
@@ -153,9 +156,10 @@ export function useNetworkPage() {
         // 讀不到、而且之後沒有更新的答案時才說。/ Said only while nothing newer was applied.
         onReadError: () => showError(t("network.loadFailed")),
     });
-    const tunnels = topology.data;
+    // 清單上的 `online` 一直是現在的。/ The list's `online` is always the current one.
+    const tunnels = useMemo(() => withOnline(topology.data, ports), [topology.data, ports]);
     const loading = !topology.loaded;
-    const { setLocal: setTunnels, write } = topology;
+    const { setLocal: setTunnels, write, loadQuietly } = topology;
     // 回傳有沒有拿到（重新整理鈕的勾勾）。/ Answers whether it arrived (the Refresh button's check).
     const fetchTopology = topology.load;
 
@@ -192,8 +196,8 @@ export function useNetworkPage() {
     const refetchSoon = useRef<ReturnType<typeof setTimeout> | null>(null);
     const scheduleRefetch = useCallback(() => {
         if (refetchSoon.current) clearTimeout(refetchSoon.current);
-        refetchSoon.current = setTimeout(() => void fetchTopology(), 300);
-    }, [fetchTopology]);
+        refetchSoon.current = setTimeout(() => void loadQuietly(), 300);
+    }, [loadQuietly]);
     useEffect(() => () => { if (refetchSoon.current) clearTimeout(refetchSoon.current); }, []);
 
     const handlers = useMemo(
@@ -206,15 +210,7 @@ export function useNetworkPage() {
             [NOTIFICATION_ACTIONS.UPDATED_LAN_HOSTS]: () => scheduleRefetch(),
             [NOTIFICATION_ACTIONS.LAN_NEW_HOSTS]: () => scheduleRefetch(),
             [NOTIFICATION_ACTIONS.LAN_HOST_WATCH]: () => scheduleRefetch(),
-            [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg: NotificationPayload) => {
-                if (msg.port !== undefined) setPorts((prev) => ({ ...prev, [String(msg.port)]: msg.status === "connected" }));
-            },
-            [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA]: (msg: NotificationPayload) => {
-                if (!Array.isArray(msg.data)) return;
-                const map: Record<string, boolean> = {};
-                for (const p of msg.data) map[String(p)] = true;
-                setPorts(map);
-            },
+            [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => scheduleRefetch(),
         }),
         [patchScan, scheduleRefetch]
     );
@@ -246,13 +242,7 @@ export function useNetworkPage() {
         for (const tn of tunnels) if (tn.scan && !scanRunning(tn.scan) && tn.scan.started_by === me) announce(tn, tn.scan);
     }, [tunnels, announce, me]);
 
-    const isOnline = useCallback(
-        (tn: TopologyTunnel) => {
-            const live = ports[String(tn.reverse_port)];
-            return live !== undefined ? live : tn.online === true;
-        },
-        [ports]
-    );
+    const isOnline = useCallback((tn: TopologyTunnel) => tn.online === true, []);
 
     const startScan = useCallback(
         (tn: TopologyTunnel, opts: ScanOptions): Promise<string | null> =>

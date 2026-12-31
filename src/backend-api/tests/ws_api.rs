@@ -64,16 +64,45 @@ async fn notifications_auth_ping_and_fanout() {
     send_json(&mut ws, json!({"type": "ping"})).await;
     assert_eq!(close_code(&next(&mut ws).await), Some(4000));
 
-    // good token: ping/pong + hub fan-out
-    let mut ws = connect(&base, "/ws/notifications/").await;
-    send_json(&mut ws, json!({"type": "auth", "token": token})).await;
-    send_json(&mut ws, json!({"type": "ping"})).await;
-    assert_eq!(next_json(&mut ws).await, json!({"type": "pong"}));
-    // subscription is registered synchronously after auth; give the server a tick to be safe
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // good token: `ready` once nothing can be missed any more, then the fan-out and ping/pong
+    let mut ws = notifications(&base, &token).await;
     app.state.hub.notify_user(uid, &json!({"action": "UPDATED-TUNNELS", "tunnel_id": 7}));
     assert_eq!(next_json(&mut ws).await, json!({"message": {"action": "UPDATED-TUNNELS", "tunnel_id": 7}}));
+    send_json(&mut ws, json!({"type": "ping"})).await;
+    assert_eq!(next_json(&mut ws).await, json!({"type": "pong"}));
+
+    // 來不及送的丟掉了：留著的都送完之後說一次，頁面才知道要重讀（重讀的比它們都新）。
+    // More than the socket can hold: told once, after what was kept, so the page reads again (and reads newer than all of it).
+    for n in 0..400 {
+        app.state.hub.notify_user(uid, &json!({"action": "UPDATED-TUNNELS", "tunnel_id": n}));
+    }
+    let mut kept = Vec::new();
+    let then = loop {
+        let notice = next_json(&mut ws).await["message"].take();
+        match notice["tunnel_id"].as_i64() {
+            Some(n) => kept.push(n),
+            None => break notice,
+        }
+    };
+    assert_eq!(then, json!({"action": "NOTICES-MISSED"}));
+    assert_eq!(kept, (400 - kept.len() as i64..400).collect::<Vec<_>>(), "the newest ones are kept, in order");
+    assert!((1..400).contains(&kept.len()), "{} kept", kept.len());
+    nothing_more(&mut ws).await;
     ws.close(None).await.unwrap();
+}
+
+/// 通知 socket，伺服器說 `ready` 才回：從這一刻起的通知都收得到。/ A notifications socket, returned at `ready`: every notice from here on arrives.
+async fn notifications(base: &str, token: &str) -> Ws {
+    let mut ws = connect(base, "/ws/notifications/").await;
+    send_json(&mut ws, json!({"type": "auth", "token": token})).await;
+    assert_eq!(next_json(&mut ws).await, json!({"type": "ready"}));
+    ws
+}
+
+/// 沒有別的通知在等：ping 的回答就是下一則。/ No notice is waiting: the ping's answer comes next.
+async fn nothing_more(ws: &mut Ws) {
+    send_json(ws, json!({"type": "ping"})).await;
+    assert_eq!(next_json(ws).await, json!({"type": "pong"}));
 }
 
 #[tokio::test]
@@ -103,10 +132,7 @@ async fn tunnel_connection_status_and_monitor_cycle() {
     assert_eq!(initial["rtt_ms"], Value::Null);
     assert_eq!(initial["host_friendly_name"], "box");
 
-    let mut notif = connect(&base, "/ws/notifications/").await;
-    send_json(&mut notif, json!({"type": "auth", "token": token})).await;
-    send_json(&mut notif, json!({"type": "ping"})).await;
-    assert_eq!(next_json(&mut notif).await, json!({"type": "pong"}));
+    let mut notif = notifications(&base, &token).await;
 
     // feed a sample where the port is listening + a latency, run two monitor cycles (debounce)
     app.state.status.set_listen_ports([port as u16].into_iter().collect());
@@ -142,6 +168,68 @@ async fn tunnel_connection_status_and_monitor_cycle() {
     let r = app.get("/api/reverse/server/dashboard", Some(&token)).await;
     assert_eq!(r.json["ports"][port.to_string()], true);
     assert_eq!(r.json["latency"][port.to_string()], 87.3);
+}
+
+/// 短暫斷一下（還沒久到算斷線）不通知，但剛好在那時讀的頁面記的是「離線」：狀態回到原樣時送一份完整的清單，那一頁才改得回來。
+/// A drop too short to count is not announced, but a page that read right then holds "offline": once things are as they
+/// were, the whole list goes out, so that page is right again.
+#[tokio::test]
+async fn a_page_read_during_a_short_drop_is_put_right() {
+    let app = common::spawn().await;
+    let token = app.login("admin", "pw").await;
+    let r = app.get("/api/reverse/issue/token", Some(&token)).await;
+    let t = r.json["token"].as_str().unwrap().to_string();
+    let r = app.post(&format!("/api/reverse/create/key/{t}"), Some(&token), json!({"host_friendly_name": "box", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq4u5n7tS1kO6o4m3yQ0tYQd6v7Jc5Zq8Hh3n5Vt7Wk x"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let port = r.json["reverse_port"].as_i64().unwrap();
+    let base = serve(&app).await;
+    let mut runner = telepy_server::monitor::runner::Runner::default();
+    let up = || app.state.status.set_listen_ports([port as u16].into_iter().collect());
+    let down = || app.state.status.set_listen_ports(Default::default());
+    let list = |ports: Value| json!({"message": {"action": "UPDATE-TUNNEL-STATUS-DATA", "data": ports, "details": "Reverse server status have been updated"}});
+
+    // 沒有連上過：連上一下又斷，誰都沒聽說——看到「在線」的那一頁要改回來。/ Never online: up for a moment, announced to nobody.
+    telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    let mut notif = notifications(&base, &token).await;
+    up();
+    down();
+    telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    assert_eq!(next_json(&mut notif).await, list(json!([])), "nothing is online");
+    nothing_more(&mut notif).await;
+
+    // 連上了（兩輪）。/ Online for good (two rounds).
+    up();
+    for _ in 0..2 {
+        telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    }
+    assert_eq!(next_json(&mut notif).await, list(json!([port])));
+    assert_eq!(next_json(&mut notif).await["message"]["action"], "UPDATE-TUNNEL-STATUS");
+    nothing_more(&mut notif).await;
+
+    // 兩輪之間斷一下：沒有一輪看到。/ A drop between two rounds: no round saw it.
+    down();
+    up();
+    telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    assert_eq!(next_json(&mut notif).await, list(json!([port])));
+    nothing_more(&mut notif).await;
+
+    // 有一輪看到了、還沒算數就回來：等回來才說。/ One round saw it but it came back before it counted: said once it is back.
+    down();
+    telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    nothing_more(&mut notif).await;
+    up();
+    telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    assert_eq!(next_json(&mut notif).await, list(json!([port])));
+    nothing_more(&mut notif).await;
+
+    // 真的斷了：照舊的通知，之後什麼都不欠。/ A real drop: the usual notice, and nothing owed afterwards.
+    down();
+    for _ in 0..3 {
+        telepy_server::monitor::runner::cycle(&app.state, &mut runner).await.unwrap();
+    }
+    let m = next_json(&mut notif).await;
+    assert_eq!((m["message"]["action"].as_str(), m["message"]["status"].as_str()), (Some("UPDATE-TUNNEL-STATUS"), Some("disconnected")));
+    nothing_more(&mut notif).await;
 }
 
 /// 終端機在開 SSH 之前就由 Telepy 拒絕的關閉碼（PTY、resize、pong 等真正連到裝置的部分在 tests/terminal_e2e.rs）。

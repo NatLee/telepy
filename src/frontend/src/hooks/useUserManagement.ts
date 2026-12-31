@@ -140,5 +140,5 @@ export function useUserManagement(enabled: boolean) {
     const list = users.data;
     // `failed` = 還沒有清單、最後一次讀取失敗了：頁面說讀不到，不說「沒有使用者」。/ `failed` = no list yet and the last
     // read failed: the page says it could not load, not "no users".
-    return { users: list ?? [], loading: enabled && list === null && (reading > 0 || !users.loaded), failed: list === null && users.failed, fetchUsers, updateUser, resetMfa };
+    return { users: list ?? [], loading: enabled && list === null && (reading > 0 || !users.loaded), failed: list === null && users.failed, fetchUsers, followUsers: users.loadQuietly, updateUser, resetMfa };
 }

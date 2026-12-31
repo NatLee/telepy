@@ -11,7 +11,8 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "./auth";
-import { NotificationPayload } from "./notificationActions";
+import { NOTIFICATION_ACTIONS, type NotificationPayload } from "./notificationActions";
+import { reconnectStart, reconnectStep, type ReconnectState } from "./reconnect";
 import { ReconnectingSocket, type SocketPhase } from "./reconnectingSocket";
 
 export type { SocketPhase } from "./reconnectingSocket";
@@ -28,11 +29,13 @@ type NotificationListener = {
     onMessage: (msg: unknown) => void;
     onStatus: (connected: boolean) => void;
     onPhase: (phase: SocketPhase) => void;
+    /** 有一段收不到通知，現在收得到了：那段時間漏掉什麼不知道（`lib/reconnect.ts`）。/ Notices come again after a stretch without them: what was missed is unknown. */
+    onMissed?: () => void;
 };
 
 class NotificationHub {
     private socket: ReconnectingSocket | null = null;
-    private listeners = new Set<NotificationListener>();
+    private listeners = new Map<NotificationListener, ReconnectState>();
     private connected = false;
     private phase: SocketPhase = { state: "connecting" };
     private teardownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -41,7 +44,7 @@ class NotificationHub {
         // 取消待處理的關閉，讓 StrictMode/換頁的瞬間 remount 重用同一條連線。
         if (this.teardownTimer) { clearTimeout(this.teardownTimer); this.teardownTimer = null; }
 
-        this.listeners.add(listener);
+        this.listeners.set(listener, reconnectStart(this.connected));
         listener.onStatus(this.connected);
         listener.onPhase(this.phase);
 
@@ -49,18 +52,30 @@ class NotificationHub {
             this.socket = new ReconnectingSocket({
                 path: "/ws/notifications/",
                 heartbeat: true,
+                // 伺服器說 `ready` 才算連上：從那一刻起的通知都收得到，之前讀到的東西才知道要不要重讀。
+                // Connected once the server says `ready`: every notice from then on arrives, so it is known what to read again.
+                waitForReady: true,
                 onStatus: (c) => {
                     this.connected = c;
-                    this.listeners.forEach((l) => l.onStatus(c));
+                    this.listeners.forEach((state, l) => {
+                        const step = reconnectStep(state, c);
+                        this.listeners.set(l, step.state);
+                        l.onStatus(c);
+                        if (step.reread) l.onMissed?.();
+                    });
                 },
                 onPhase: (p) => {
                     this.phase = p;
-                    this.listeners.forEach((l) => l.onPhase(p));
+                    this.listeners.forEach((_, l) => l.onPhase(p));
                 },
                 onMessage: (data) => {
                     let parsed: unknown;
                     try { parsed = JSON.parse(data); } catch { parsed = data; }
-                    this.listeners.forEach((l) => l.onMessage(parsed));
+                    if ((parsed as { type?: unknown } | null)?.type === "ready") {
+                        this.socket?.ready();
+                        return;
+                    }
+                    this.listeners.forEach((_, l) => l.onMessage(parsed));
                 },
             });
             this.socket.start();
@@ -144,6 +159,10 @@ export function onNotification(handler: (msg: NotificationPayload) => void): () 
  * Dispatch notifications to handlers by action. Every message goes straight from the socket to its handler
  * instead of through a `lastMessage` state, which kept only the last of messages arriving before a render
  * (a lost "count: 0" presence update left a tunnel showing "in use").
+ *
+ * 連線斷過、或頁面打開時還沒連上：連上的那一刻呼叫 `NOTICES_MISSED` 那一項，靠通知保持最新的資料在那裡重讀一次。
+ * After a stretch without the connection (a drop, or the page opened before it was up) the `NOTICES_MISSED` entry is
+ * called as soon as it is back: data kept current by notifications is read again there.
  */
 export function useNotificationHandlers(
     handlers: Partial<Record<string, (msg: NotificationPayload) => void>>
@@ -166,6 +185,7 @@ export function useNotificationHandlers(
             },
             onStatus: () => {},
             onPhase: () => {},
+            onMissed: () => handlersRef.current[NOTIFICATION_ACTIONS.NOTICES_MISSED]?.({ action: NOTIFICATION_ACTIONS.NOTICES_MISSED }),
         });
     }, [accessToken]);
 }

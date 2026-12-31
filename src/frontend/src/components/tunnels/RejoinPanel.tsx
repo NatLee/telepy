@@ -81,6 +81,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             [NOTIFICATION_ACTIONS.DEVICE_INSTALL_UPDATED]: (msg: NotificationPayload) => {
                 if (msg.tunnel_id === tunnelId) load();
             },
+            [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => load(),
         }),
         [tunnelId, load]
     );

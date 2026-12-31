@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch, readJson } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { parseCarriers, type CarrierRun, type CarriersView } from "@/lib/carriers";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
@@ -18,26 +19,31 @@ export function useCarriers() {
     const [busy, setBusy] = useState<CarrierAction | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    const load = useCallback(async (): Promise<boolean> => {
-        try {
-            const res = await apiFetch("/api/site/carriers");
-            const v = res.ok ? parseCarriers(await readJson<unknown>(res)) : null;
-            if (v) setView(v);
-            setFailed(!v);
-            return !!v;
-        } catch {
-            setFailed(true);
-            return false;
-        }
-    }, []);
+    const { read, changed } = useReads();
+    const load = useCallback(
+        (quiet: boolean) =>
+            read(
+                async () => {
+                    const res = await apiFetch("/api/site/carriers");
+                    return res.ok ? parseCarriers(await readJson<unknown>(res)) : null;
+                },
+                (v) => {
+                    setView(v);
+                    setFailed(false);
+                },
+                { quiet, failed: () => setFailed(true) },
+            ),
+        [read],
+    );
 
     useEffect(() => {
-        void load();
+        void load(false);
     }, [load]);
 
     useNotificationHandlers({
-        [NOTIFICATION_ACTIONS.CARRIERS_UPDATED]: () => void load(),
-        [NOTIFICATION_ACTIONS.CARRIERS_UPDATE_FAILED]: () => void load(),
+        [NOTIFICATION_ACTIONS.CARRIERS_UPDATED]: () => void load(true),
+        [NOTIFICATION_ACTIONS.CARRIERS_UPDATE_FAILED]: () => void load(true),
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void load(true),
     });
 
     /** 回錯誤訊息（409 busy 之類）或 null。/ The error message (409 busy…) or null. */
@@ -56,7 +62,7 @@ export function useCarriers() {
         setBusy("check");
         try {
             const v = parseCarriers(await post("/api/site/carriers/check", {}));
-            if (v) setView(v);
+            if (v) changed(() => setView(v));
             return !!v;
         } finally {
             setBusy(null);
@@ -69,7 +75,7 @@ export function useCarriers() {
         try {
             const json = (await post("/api/site/carriers/update", targets ? { targets } : {})) as { carriers?: unknown } | null;
             const v = parseCarriers(json?.carriers);
-            if (v) setView(v);
+            if (v) changed(() => setView(v));
             return v?.last_run ?? null;
         } finally {
             setBusy(null);
@@ -80,7 +86,7 @@ export function useCarriers() {
         setBusy("auto");
         try {
             const ok = (await post("/api/site/settings", { carrier_auto_update: on })) !== null;
-            if (ok) await load();
+            if (ok) await load(false);
             return ok;
         } finally {
             setBusy(null);

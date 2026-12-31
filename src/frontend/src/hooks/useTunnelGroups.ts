@@ -7,8 +7,6 @@
 import { useCallback } from "react";
 import { useOrderedList } from "@/hooks/useOrderedList";
 import { fromElsewhere, tabId } from "@/lib/tabId";
-import { useReconnect } from "@/hooks/useKeySourcesFollow";
-import { useNotificationWsStatus } from "@/components/layout/AppLayout";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import { apiFetch, readJson, responseError } from "@/lib/api";
@@ -50,13 +48,12 @@ export function useTunnelGroups() {
     });
     const { load, write: ordered, setLocal } = list;
 
-    // 別處改了通道群組（另一個分頁、CLI），或某條通道不再分享給我（它會離開我的群組）、通知的連線斷過又接上：重讀。
+    // 別處改了通道群組（另一個分頁、CLI），或某條通道不再分享給我（它會離開我的群組）、可能漏了通知：重讀。
     // 自己的寫入還在路上也沒關係：寫入完成時的規則會再讀一次。
     // Tunnel groups changed elsewhere (another tab, the CLI), a tunnel is no longer shared with me (it leaves my group),
-    // or the notification connection came back: read again. A write of our own on its way does not matter: the rule at
-    // the end of the write reads again.
+    // or notifications may have been missed: read again. A write of our own on its way does not matter: the rule at the
+    // end of the write reads again.
     const follow = useCallback(() => void load(), [load]);
-    useReconnect(useNotificationWsStatus().isConnected, follow);
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.KEY_SOURCES_CHANGED]: (msg) => {
             if (msg.scope === "tunnel-groups" && fromElsewhere(msg, tabId())) follow();
@@ -64,6 +61,7 @@ export function useTunnelGroups() {
         // 通道不再分享給我、或被刪掉 / 改了：它會離開我的群組。/ A tunnel no longer shared with me, deleted or changed: it leaves my group.
         [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: follow,
         [NOTIFICATION_ACTIONS.UPDATED_TUNNELS]: follow,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: follow,
     });
 
     const write = useCallback(

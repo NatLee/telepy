@@ -4,6 +4,12 @@
  */
 
 export const NOTIFICATION_ACTIONS = {
+    // 可能漏了通知：連線斷過又接上（或頁面打開後才第一次連上）由 `lib/websocket.ts` 說，伺服器來不及送而丟掉時由伺服器說。靠通知
+    // 保持最新的東西都要重讀一次；用 `useNotificationHandlers` 的檔案要處理它，或在 `lib/noticesMissed.test.ts` 說為什麼不用。
+    // Notices may have been missed: `lib/websocket.ts` says so when the connection is back after a gap (or comes up for
+    // the first time after the page opened), the server when it had to drop some. Whatever notices keep current is read
+    // again; every file with `useNotificationHandlers` handles this one or tells `lib/noticesMissed.test.ts` why not.
+    NOTICES_MISSED: "NOTICES-MISSED",
     UPDATE_TUNNEL_STATUS_DATA: "UPDATE-TUNNEL-STATUS-DATA",
     UPDATE_TUNNEL_STATUS: "UPDATE-TUNNEL-STATUS",
     UPDATE_TUNNEL_LATENCY: "UPDATE-TUNNEL-LATENCY",

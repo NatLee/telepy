@@ -191,6 +191,20 @@ test("an open dialog checks again when its own tunnel connects, drops or is remo
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_LATENCY, { tunnel_id: 6, tunnels: [{ id: 6 }] }, false],
     ];
     for (const [action, msg, want] of cases) assert.equal(deviceStateChanged(action, msg, 6), want, `${action} ${JSON.stringify(msg)}`);
+    // 一份完整的在線清單：跟畫面上的不一樣才算。/ The whole list of who is online counts when it differs from what is shown.
+    const list = NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA;
+    const box = (online: boolean) => ({ online, tunnel: { reverse_port: 1029 } });
+    const lists: [unknown, ReturnType<typeof box> | null, boolean][] = [
+        [[1029, 1030], box(false), true],
+        [[1030], box(true), true],
+        [[1029], box(true), false],
+        [[], box(false), false],
+        ["1029", box(false), false],
+        // 第一次檢查還沒回來。/ The first check is not back yet.
+        [[1029], null, true],
+        ["1029", null, false],
+    ];
+    for (const [data, shown, want] of lists) assert.equal(deviceStateChanged(list, { data }, 6, shown), want, `${JSON.stringify(data)} ${JSON.stringify(shown)}`);
     // 提示只在圖和計畫真的會不一樣時出現。/ The notice shows only when the diagram and the plan really differ.
     const at = "2026-12-23T07:49:26Z";
     assert.equal(planDiffers({ online: false, left_at: at }, { online: true, left_at: null }), true);

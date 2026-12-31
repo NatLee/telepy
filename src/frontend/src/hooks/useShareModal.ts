@@ -5,7 +5,8 @@
  * server whom it would reach first, and decides whether the list has to be looked at before it is made.
  */
 import { useState, useEffect, useCallback } from "react";
-import { apiFetch, responseError } from "@/lib/api";
+import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
@@ -34,7 +35,6 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const [availableUsers, setAvailableUsers] = useState<any[]>([]);
     const [selectedUser, setSelectedUser] = useState<string>("");
-    const [loading, setLoading] = useState(false);
     const [tunnelUsernames, setTunnelUsernames] = useState<ReverseServerUsername[]>([]);
     const [selectedAllowedIds, setSelectedAllowedIds] = useState<number[]>([]);
     const [editTargetUsersModal, setEditTargetUsersModal] = useState<{ userId: number, username: string, allowedIds: number[] } | null>(null);
@@ -44,60 +44,74 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const { showSuccess, showError, showToast } = useToast();
     const { make, waiting, dialog, cancel } = useShareChange();
 
-    const fetchUsers = useCallback(async () => {
-        if (!tunnelId) return;
-        setLoading(true);
-        try {
-            const [sharedRes, availableRes, usernamesRes] = await Promise.all([
-                apiFetch(`/tunnels/shared-users/${tunnelId}`),
-                canAdd ? apiFetch(`/tunnels/available-users/${tunnelId}`) : Promise.resolve(null),
-                apiFetch(`/api/reverse/server/${tunnelId}/usernames`),
-            ]);
+    const { waiting: loading, read, reset } = useReads();
+    /** `quiet` = 背景重讀：名單留在畫面上（打到一半的期限也是），讀不到不說。/ `quiet` = a read in the background: the list stays on screen (with an end date being typed) and a failure is not said. */
+    const fetchUsers = useCallback(
+        async (quiet = false) => {
+            if (!tunnelId) return;
+            await read(
+                async () => {
+                    const [sharedRes, availableRes, usernamesRes] = await Promise.all([
+                        apiFetch(`/tunnels/shared-users/${tunnelId}`),
+                        canAdd ? apiFetch(`/tunnels/available-users/${tunnelId}`) : Promise.resolve(null),
+                        apiFetch(`/api/reverse/server/${tunnelId}/usernames`),
+                    ]);
+                    if (!sharedRes.ok || (availableRes && !availableRes.ok)) throw new Error(t("share.fetchSharedFailed"));
+                    return {
+                        shared: (await sharedRes.json()).users,
+                        available: availableRes ? (await availableRes.json()).users : [],
+                        accounts: usernamesRes.ok ? ((await readJson<{ usernames?: ReverseServerUsername[] }>(usernamesRes))?.usernames ?? null) : null,
+                    };
+                },
+                (answer) => {
+                    setSharedUsers(answer.shared);
+                    setAvailableUsers(answer.available);
+                    if (answer.accounts) setTunnelUsernames(answer.accounts);
+                },
+                { quiet, failed: (message) => showError(message ?? t("share.fetchUsersFailed")) },
+            );
+        },
+        [tunnelId, canAdd, read, showError, t]
+    );
 
-            if (sharedRes.ok && (!availableRes || availableRes.ok)) {
-                setSharedUsers((await sharedRes.json()).users);
-                setAvailableUsers(availableRes ? (await availableRes.json()).users : []);
-            } else {
-                showError(t("share.fetchSharedFailed"));
-            }
-            if (usernamesRes.ok) {
-                const data = await usernamesRes.json();
-                setTunnelUsernames(data?.usernames ?? []);
-            }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.fetchUsersFailed"));
-        } finally {
-            setLoading(false);
-        }
-    }, [tunnelId, canAdd, showError, t]);
-
-    useEffect(() => {
-        if (isOpen) {
-            fetchUsers();
+    // 每次打開（或換一條通道）都從頭來：上次的名單不先顯示，上次取消時選的人、勾的帳號、期限不帶到這次。關上時不動，
+    // 視窗收起來的那一下還看得到。
+    // Each opening (or another tunnel) starts afresh: the last list is not shown first, and the person, accounts and end
+    // chosen in a cancelled attempt don't go out with this one. Closing changes nothing: the dialog is seen going away.
+    const opening = isOpen ? tunnelId : null;
+    const [opened, setOpened] = useState(opening);
+    if (opened !== opening) {
+        setOpened(opening);
+        if (opening !== null) {
+            setSharedUsers([]);
             setSelectedUser("");
-            // 上次取消時勾的帳號不帶到這次。/ Accounts ticked in a cancelled attempt don't go out with this one.
             setSelectedAllowedIds([]);
             setExpiryPreset("never");
             setExpiryDate("");
         }
-    }, [isOpen, fetchUsers]);
+    }
+    useEffect(() => {
+        if (!isOpen) return;
+        void fetchUsers();
+        // 關掉、或換了一條通道：還在路上的不算了。/ Closed, or another tunnel: what is on its way no longer counts.
+        return reset;
+    }, [isOpen, fetchUsers, reset]);
 
     // Handle WebSocket updates for shares, permissions, and allowed usernames
+    const again = (msg: { tunnel_id?: number }) => {
+        if (isOpen && msg.tunnel_id === tunnelId) void fetchUsers(true);
+    };
     useNotificationHandlers({
-        [NOTIFICATION_ACTIONS.TUNNEL_SHARED]: (msg) => {
-            if (isOpen && msg.tunnel_id === tunnelId) fetchUsers();
+        [NOTIFICATION_ACTIONS.TUNNEL_SHARED]: again,
+        [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: again,
+        [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: again,
+        [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: again,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            if (isOpen) void fetchUsers(true);
         },
-        [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: (msg) => {
-            if (isOpen && msg.tunnel_id === tunnelId) fetchUsers();
-        },
-        [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: (msg) => {
-            if (isOpen && msg.tunnel_id === tunnelId) fetchUsers();
-        },
-        [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: (msg) => {
-            if (isOpen && msg.tunnel_id === tunnelId) fetchUsers();
-        }
     });
+
+    const refresh = useCallback(() => fetchUsers(), [fetchUsers]);
 
     /** 做一個改動：成功才 `done` 並重讀名單，失敗說出原因。/ Make a change: on success `done` and a fresh list, otherwise the reason. */
     const change = async (what: ShareChange, failed: string, done?: (data: unknown) => void): Promise<boolean> => {
@@ -219,7 +233,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             sharedUsers, setSharedUsers,
             availableUsers, setAvailableUsers,
             selectedUser, setSelectedUser,
-            loading, setLoading,
+            loading,
             tunnelUsernames, setTunnelUsernames,
             selectedAllowedIds, setSelectedAllowedIds,
             editTargetUsersModal, setEditTargetUsersModal,
@@ -233,7 +247,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             handleSaveAllowed,
             handleUpdateExpiry,
             handleOwnShare,
-            refresh: fetchUsers,
+            refresh,
         },
         /** 在等伺服器說會改到誰、或在做。/ Waiting for the server to say whom it reaches, or to make it. */
         waiting,

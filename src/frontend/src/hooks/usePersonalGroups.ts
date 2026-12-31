@@ -56,6 +56,9 @@ export function usePersonalGroups(enabled: boolean, onChanged?: () => void) {
         [NOTIFICATION_ACTIONS.PERSONAL_GROUP_LEFT]: () => {
             if (enabled) void load();
         },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            if (enabled) void load();
+        },
     });
 
     /** 寫入：成功時回答（整份清單）照順序放上去，回傳新建的 id（或 true）；失敗 = null。/ A write: its answer (the whole

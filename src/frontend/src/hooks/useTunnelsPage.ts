@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { apiFetch, readJson } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/lib/auth";
+import { useOnlinePorts } from "@/hooks/useOnlinePorts";
+import { useReads } from "@/hooks/useReads";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { allowNotification } from "@/hooks/useNotifyPrefs";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
@@ -17,8 +19,8 @@ export function useTunnelsPage() {
     // 通知處理器讀「目前」的列表用（不必等 setState 的 updater 執行）。/ Latest list for notification handlers.
     const tunnelsRef = useRef<Tunnel[]>([]);
     tunnelsRef.current = tunnels;
-    const [portsMap, setPortsMap] = useState<Record<string, boolean>>({});
-    const [loading, setLoading] = useState(true);
+    const { ports: portsMap, asking } = useOnlinePorts();
+    const { waiting: loading, read, changed } = useReads(true);
 
     // 分享、登入帳號、腳本、SSH 設定、刪除、離開：跟通道頁面共用。/ The dialogs, shared with the tunnel page.
     const modals = useTunnelModals();
@@ -29,36 +31,35 @@ export function useTunnelsPage() {
     // silent = 背景重抓（不轉圈、失敗不吵）；回傳有沒有拿到列表。/ silent = background refresh: no spinner, no error
     // toast. Answers whether the list arrived.
     const load = useCallback(async (silent: boolean): Promise<boolean> => {
-        try {
-            if (!silent) setLoading(true);
-            // 單一「一次到位」端點：一個請求就拿到 tunnels + ports（取代先前幾個平行請求 = 幾次往返、幾次重複的 JWT 使用者查詢）。
-            // 回應裡的 latency 這一頁不用：列表不顯示延遲（在通道頁面），所以也不聽每 5 秒一次的 UPDATE-TUNNEL-LATENCY——
-            // 以前每一則都讓整個列表重畫一次。/ Single dashboard endpoint replaces the old request fan-out. Its `latency`
-            // is not used here: the list shows no latency (the tunnel's page does), so the 5-second UPDATE-TUNNEL-LATENCY
-            // messages are not listened to either — each one used to re-render the whole list.
-            const res = await apiFetch("/api/reverse/server/dashboard");
-
-            if (res.ok) {
-                const data = await readJson<{
-                    tunnels?: Tunnel[];
-                    ports?: Record<string, boolean>;
-                }>(res);
-                setTunnels(Array.isArray(data?.tunnels) ? data!.tunnels : []);
-                setPortsMap(data?.ports && typeof data.ports === "object" ? data.ports : {});
-                return true;
-            }
-            // 帳號還在「先設定好」的閘門後面（臨時密碼、管理員要求的兩步驟）：閘門會蓋住這一頁，不另外報錯。
-            // The account is behind the set-up gate (a temporary password, required two-step): the gate covers this page.
-            if (res.status === 403 && (await readJson<{ code?: string }>(res.clone()))?.code === "mfa_enrollment_required") return false;
-            if (!silent) showError(t("tunnels.fetchFailed"));
-            return false;
-        } catch (e) {
-            if (!silent) showError((e instanceof Error && e.message) || t("tunnels.fetchFailed"));
-            return false;
-        } finally {
-            if (!silent) setLoading(false);
-        }
-    }, [showError, t]);
+        const online = asking();
+        let gated = false;
+        const outcome = await read(
+            async () => {
+                // 單一「一次到位」端點：一個請求就拿到 tunnels + ports（取代先前幾個平行請求 = 幾次往返、幾次重複的 JWT 使用者查詢）。
+                // 回應裡的 latency 這一頁不用：列表不顯示延遲（在通道頁面），所以也不聽每 5 秒一次的 UPDATE-TUNNEL-LATENCY——
+                // 以前每一則都讓整個列表重畫一次。/ Single dashboard endpoint replaces the old request fan-out. Its `latency`
+                // is not used here: the list shows no latency (the tunnel's page does), so the 5-second UPDATE-TUNNEL-LATENCY
+                // messages are not listened to either — each one used to re-render the whole list.
+                const res = await apiFetch("/api/reverse/server/dashboard");
+                const data = await readJson<{ tunnels?: Tunnel[]; ports?: Record<string, boolean>; code?: string }>(res);
+                // 帳號還在「先設定好」的閘門後面（臨時密碼、管理員要求的兩步驟）：閘門會蓋住這一頁，不另外報錯。
+                // The account is behind the set-up gate (a temporary password, required two-step): the gate covers this page.
+                gated = res.status === 403 && data?.code === "mfa_enrollment_required";
+                return res.ok && Array.isArray(data?.tunnels) ? { tunnels: data.tunnels, ports: data.ports ?? {} } : null;
+            },
+            (answer) => {
+                setTunnels(answer.tunnels);
+                online(answer.ports);
+            },
+            {
+                quiet: silent,
+                failed: (message) => {
+                    if (!gated) showError(message ?? t("tunnels.fetchFailed"));
+                },
+            },
+        );
+        return outcome !== "failed";
+    }, [asking, read, showError, t]);
     const fetchData = useCallback(() => load(false), [load]);
 
     // 裝置連上 / 斷線後靜默重抓一次列表，讓公網 IP（endpoint）跟著換；連續的狀態變化合併成一次。
@@ -81,28 +82,15 @@ export function useTunnelsPage() {
     }, []);
 
     useNotificationHandlers({
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA]: (msg) => {
-            if (Array.isArray(msg.data)) {
-                const map: Record<string, boolean> = {};
-                for (const p of msg.data) {
-                    map[String(p)] = true;
-                }
-                setPortsMap(map);
-            }
-        },
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg) => {
-            if (msg.port !== undefined) {
-                setPortsMap(prev => ({ ...prev, [String(msg.port)]: msg.status === "connected" }));
-                reloadSoon();
-            }
-        },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void load(true),
+        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: () => reloadSoon(),
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_HEALTH]: (msg) => {
             // 降級 / 恢復：直接換這條的 health；變成降級時提醒一次。/ Degraded / recovered: patch it; warn once when it degrades.
             const id = msg.tunnel_id;
             const health = msg.health;
             if (id === undefined || (health !== "online" && health !== "degraded" && health !== "offline")) return;
             const tunnel = tunnelsRef.current.find(tn => tn.id === id);
-            setTunnels(prev => prev.map(tn => (tn.id === id ? { ...tn, health } : tn)));
+            changed(() => setTunnels(prev => prev.map(tn => (tn.id === id ? { ...tn, health } : tn))));
             if (health === "degraded" && tunnel && allowNotification(msg, "toast")) showToast(t("tunnels.degradedToast", { name: tunnel.host_friendly_name }), "warning");
         },
         [NOTIFICATION_ACTIONS.TUNNEL_IP_CHANGED]: (msg) => {
@@ -135,12 +123,12 @@ export function useTunnelsPage() {
             const count = typeof msg.count === "number" ? msg.count : null;
             if (id === undefined || count === null) return;
             const detailed = Array.isArray(tunnelsRef.current.find(tn => tn.id === id)?.presence?.sessions);
-            setTunnels(prev => prev.map(tn => (tn.id === id ? { ...tn, presence: { count, sessions: tn.presence?.sessions ?? null } } : tn)));
+            changed(() => setTunnels(prev => prev.map(tn => (tn.id === id ? { ...tn, presence: { count, sessions: tn.presence?.sessions ?? null } } : tn))));
             if (detailed) reloadSoon();
         },
         [NOTIFICATION_ACTIONS.TUNNEL_SHARED]: (msg) => {
             if (msg.details && allowNotification(msg, "toast")) showSuccess(msg.details);
-            fetchData();
+            void load(true);
         },
         [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: (msg) => {
             // 限時分享到期是提醒，不是成功。/ A timed share ending is a heads-up, not a success.
@@ -148,7 +136,7 @@ export function useTunnelsPage() {
                 if (msg.expired) showToast(msg.details, "warning");
                 else showSuccess(msg.details);
             }
-            fetchData();
+            void load(true);
         },
         [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: (msg) => {
             // 暫時授權到期是提醒。/ A temporary grant ending is a heads-up.
@@ -156,30 +144,30 @@ export function useTunnelsPage() {
                 if (msg.temporary_ended) showToast(msg.details, "warning");
                 else showSuccess(msg.details);
             }
-            fetchData();
+            void load(true);
         },
         // 存取申請：新申請（給 owner / ADMIN）、決定（給申請人）、其他變動只刷新。
         // Access requests: new (owner / ADMIN), decided (requester), other changes just refresh.
         [NOTIFICATION_ACTIONS.ACCESS_REQUEST_CREATED]: (msg) => {
             if (msg.details && allowNotification(msg, "toast")) showToast(msg.details, "info");
-            fetchData();
+            void load(true);
         },
         [NOTIFICATION_ACTIONS.ACCESS_REQUEST_DECIDED]: (msg) => {
             if (msg.details && allowNotification(msg, "toast")) {
                 if (msg.status === "approved") showSuccess(msg.details);
                 else showToast(msg.details, "warning");
             }
-            fetchData();
+            void load(true);
         },
         [NOTIFICATION_ACTIONS.ACCESS_REQUEST_UPDATED]: () => {
-            fetchData();
+            void load(true);
         },
         [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: (msg) => {
             if (msg.details) showSuccess(msg.details);
-            fetchData();
+            void load(true);
         },
         [NOTIFICATION_ACTIONS.UPDATED_TUNNELS]: () => {
-            fetchData();
+            void load(true);
         },
         // 別人的 AI agent 連上／離開我的隧道時提示（自己的 agent 不吵）。/ Toast when someone else's agent uses my tunnel.
         [NOTIFICATION_ACTIONS.AI_SESSION_OPENED]: (msg) => {
@@ -192,7 +180,7 @@ export function useTunnelsPage() {
         [NOTIFICATION_ACTIONS.HOST_KEY_CHANGED]: (msg) => {
             const name = tunnels.find((tn) => tn.id === msg.tunnel_id)?.host_friendly_name ?? `#${msg.tunnel_id ?? "?"}`;
             if (allowNotification(msg, "toast")) showError(t("hostKey.notify", { name }));
-            fetchData();
+            void load(true);
         },
         // 別的帳號把隧道指到了我的機器（已被拒）：提醒去看誰碰得到那台。/ Another account's tunnel reached my machine (refused).
         [NOTIFICATION_ACTIONS.DEVICE_CLAIM_ATTEMPT]: (msg) => {
@@ -203,14 +191,17 @@ export function useTunnelsPage() {
 
     const leaving = useLeaveTunnel(modals, fetchData);
 
-    // 釘選：先改畫面再送出，失敗就改回來。/ Pin: update the list first, roll back on failure.
+    // 釘選：先改畫面再送出，失敗就改回來；做完再放一次（送出途中讀到的可能還是原來的）。
+    // Pin: update the list first, roll back on failure; set once more when it is done (what was read while it was being sent may still be the old one).
     const togglePin = async (tunnelId: number, pinned: boolean) => {
-        setTunnels(prev => prev.map(tn => (tn.id === tunnelId ? { ...tn, pinned } : tn)));
+        const show = (on: boolean) => changed(() => setTunnels(prev => prev.map(tn => (tn.id === tunnelId ? { ...tn, pinned: on } : tn))));
+        show(pinned);
         try {
             const res = await apiFetch(`/api/reverse/server/${tunnelId}/pin`, { method: pinned ? "PUT" : "DELETE" });
             if (!res.ok) throw new Error();
+            show(pinned);
         } catch {
-            setTunnels(prev => prev.map(tn => (tn.id === tunnelId ? { ...tn, pinned: !pinned } : tn)));
+            show(!pinned);
             showError(t("tunnels.pinFailed"));
         }
     };

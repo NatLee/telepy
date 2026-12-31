@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Chip } from "@/components/ui/section";
 import { useToast } from "@/components/ui/Toast";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { useAuth } from "@/lib/auth";
 import { countdown, dropRequest, secondsLeft, showsInCenter, upsertRequest } from "@/lib/commandRules";
 import { useI18n } from "@/lib/i18n";
@@ -47,16 +48,23 @@ export function CommandApprovalsProvider({ children }: { children: React.ReactNo
     const me = user?.id;
     const [pending, setPending] = useState<CommandRequest[]>([]);
 
+    const { read, changed } = useReads();
+
+    // 讀不到就留著現有的，下一則通知或回到分頁時再試。/ A failed read keeps what is shown; tried again on the next notification or tab focus.
     const reload = useCallback(async () => {
-        try {
-            const res = await apiFetch("/api/command-requests?status=pending");
-            if (!res.ok) return;
-            const body = (await res.json()) as { requests: CommandRequest[] };
-            setPending(body.requests.filter((r) => r.can_decide));
-        } catch {
-            /* 下一則通知或回到分頁時再試。/ Retried on the next notification or tab focus. */
-        }
-    }, []);
+        await read(
+            async () => {
+                const res = await apiFetch("/api/command-requests?status=pending");
+                return res.ok ? ((await res.json()) as { requests: CommandRequest[] }).requests : null;
+            },
+            (requests) => setPending(requests.filter((r) => r.can_decide)),
+            { quiet: true },
+        );
+    }, [read]);
+    // 來了新的、或決定掉的：正在重讀的那份是之前問的，不能把新的那張（和上面打到一半的原因）換掉，也不能把決定掉的帶回來。
+    // A new one came, or one was decided: a list asked for before that must not take the new card away (with the reason
+    // being typed on it) nor bring the decided one back.
+    const change = useCallback((to: (p: CommandRequest[]) => CommandRequest[]) => changed(() => setPending(to)), [changed]);
 
     useEffect(() => {
         const first = setTimeout(() => void reload(), 0);
@@ -73,12 +81,13 @@ export function CommandApprovalsProvider({ children }: { children: React.ReactNo
         [NOTIFICATION_ACTIONS.COMMAND_APPROVAL_REQUESTED]: (msg) => {
             const req = msg.request as CommandRequest | undefined;
             const approvers = Array.isArray(msg.approver_ids) ? (msg.approver_ids as number[]) : [];
-            if (req && me !== undefined && approvers.includes(me)) setPending((p) => upsertRequest(p, { ...req, can_decide: true }));
+            if (req && me !== undefined && approvers.includes(me)) change((p) => upsertRequest(p, { ...req, can_decide: true }));
         },
         [NOTIFICATION_ACTIONS.COMMAND_APPROVAL_DECIDED]: (msg) => {
             const req = msg.request as CommandRequest | undefined;
-            if (req) setPending((p) => dropRequest(p, req.id));
+            if (req) change((p) => dropRequest(p, req.id));
         },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void reload(),
     });
 
     const decide = useCallback(
@@ -89,20 +98,20 @@ export function CommandApprovalsProvider({ children }: { children: React.ReactNo
                 body: JSON.stringify(approve ? {} : { reason: reason ?? "" }),
             });
             if (res.ok) {
-                setPending((p) => dropRequest(p, id));
+                change((p) => dropRequest(p, id));
                 return true;
             }
             const body = await readJson<{ code?: string }>(res);
             if (res.status === 409 || res.status === 404) {
                 // 別人先決定了、或申請已經結束。/ Someone decided first, or the request is over.
-                setPending((p) => dropRequest(p, id));
+                change((p) => dropRequest(p, id));
                 showToast(t("commands.alreadyDecided"), "info");
                 return false;
             }
             showError(responseError(res, body, t("commands.decideFailed")));
             return false;
         },
-        [showError, showToast, t],
+        [change, showError, showToast, t],
     );
 
     const value = useMemo(() => ({ pending, reload, decide }), [pending, reload, decide]);

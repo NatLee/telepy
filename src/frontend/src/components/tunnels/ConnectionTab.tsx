@@ -31,6 +31,8 @@ const VIA_LABEL: Record<"ssh" | "wss" | "ws", TranslationKey> = { ssh: "platform
 
 interface Props {
     tunnel: Pick<Tunnel, "id" | "host_friendly_name" | "way_in" | "endpoint">;
+    /** 裝置現在在不在線（頁面自己的）。/ Whether the device is online now (the page's own). */
+    online: boolean;
     /** 這一頁正在看（打開時才讀裝置上的安裝）。/ This tab is showing (the install view is read only then). */
     active: boolean;
     /** 擁有者或 Admin：能換、看得到裝置上的安裝。/ Owner or Admin: may switch and sees the install section. */
@@ -40,11 +42,11 @@ interface Props {
     onConnect?: () => void;
 }
 
-export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }: Props) {
+export function ConnectionTab({ tunnel, online, active, manager, onChanged, onConnect }: Props) {
     const { t, tn } = useI18n();
     const https = useHttps();
     // 上半的換方式與下半的「裝置上的安裝」共用一份資料，裝置只盤點一次。/ One view for both halves; one survey.
-    const d = useDeviceInstall(manager ? tunnel.id : null, active, manager, onChanged);
+    const d = useDeviceInstall(manager ? tunnel.id : null, active, manager, online, onChanged);
     const [switchOpen, setSwitchOpen] = useState(false);
     const [compareOpen, setCompareOpen] = useState(false);
 

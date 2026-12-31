@@ -56,6 +56,7 @@ export function useLiveSessions(scope: ViewScope = "mine") {
         [NOTIFICATION_ACTIONS.AI_SESSION_OPENED]: refetch,
         [NOTIFICATION_ACTIONS.AI_SESSION_CLOSED]: refetch,
         [NOTIFICATION_ACTIONS.SESSION_ENDED]: refetch,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: refetch,
     });
 
     /** 結束一個 session；成功回 true。/ End a session; true on success. */

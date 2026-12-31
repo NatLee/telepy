@@ -16,6 +16,7 @@ import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { allowNotification } from "@/hooks/useNotifyPrefs";
+import { useReads } from "@/hooks/useReads";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
 import { toolLabel } from "@/lib/aiAccess";
 import { countCalls, filterCalls, withTimes, type CallTimes, type ToolFilter, type WhoFilter } from "@/lib/aiActivity";
@@ -124,50 +125,64 @@ export function useAiActivityPage(scope: ViewScope = "mine") {
     const [tunnels, setTunnels] = useState<FilterOption[]>([]);
     const [users, setUsers] = useState<FilterOption[]>([]);
 
+    const { read: readSessions, changed: sessionsChanged } = useReads();
     const fetchSessions = useCallback(async (): Promise<boolean> => {
-        try {
-            const res = await apiFetch(all ? "/api/ai/sessions?scope=all" : "/api/ai/sessions");
-            if (res.ok) setSessions(await res.json());
-            return res.ok;
-        } catch {
-            /* keep the previous list */
-            return false;
-        }
-    }, [all]);
+        const outcome = await readSessions(
+            async () => {
+                const res = await apiFetch(all ? "/api/ai/sessions?scope=all" : "/api/ai/sessions");
+                return res.ok ? ((await res.json()) as AiSession[]) : null;
+            },
+            setSessions,
+            { quiet: true },
+        );
+        return outcome !== "failed";
+    }, [all, readSessions]);
 
+    const { read: readApps } = useReads();
     const fetchApps = useCallback(async () => {
         if (all) return;
-        try {
-            const res = await apiFetch("/api/oauth/grants");
-            setApps(res.ok ? await res.json() : []);
-        } catch {
-            setApps([]);
-        }
-    }, [all]);
+        await readApps(
+            async () => {
+                const res = await apiFetch("/api/oauth/grants");
+                return res.ok ? ((await res.json()) as OAuthGrant[]) : null;
+            },
+            setApps,
+            { failed: () => setApps((shown) => shown ?? []) },
+        );
+    }, [all, readApps]);
 
-    const fetchActivity = useCallback(async (): Promise<boolean> => {
-        try {
-            const qs = new URLSearchParams({ limit: String(limit) });
-            if (all) qs.set("scope", "all");
-            if (tunnelFilter !== ALL) qs.set("tunnel_id", tunnelFilter);
-            if (all && userFilter !== ALL) qs.set("user_id", userFilter);
-            if (appFilter !== ALL) qs.set("grant_id", appFilter);
-            const res = await apiFetch(`/api/ai/activity?${qs.toString()}`);
-            if (res.ok) {
-                setRows(await res.json());
-                setRowsLimit(limit);
-                setFetchedAt(new Date());
-                return true;
-            }
-            showError(t("activity.fetchFailed"));
-            return false;
-        } catch (e) {
-            showError(e instanceof Error ? e.message : t("activity.fetchFailed"));
-            return false;
-        } finally {
-            setRowsFor(`${tunnelFilter}|${userFilter}|${appFilter}`);
-        }
-    }, [all, tunnelFilter, userFilter, appFilter, limit, showError, t]);
+    const { read: readActivity, reset: forgetActivity } = useReads();
+    const fetchActivity = useCallback(
+        async (quiet = false): Promise<boolean> => {
+            const key = `${tunnelFilter}|${userFilter}|${appFilter}`;
+            const outcome = await readActivity(
+                async () => {
+                    const qs = new URLSearchParams({ limit: String(limit) });
+                    if (all) qs.set("scope", "all");
+                    if (tunnelFilter !== ALL) qs.set("tunnel_id", tunnelFilter);
+                    if (all && userFilter !== ALL) qs.set("user_id", userFilter);
+                    if (appFilter !== ALL) qs.set("grant_id", appFilter);
+                    const res = await apiFetch(`/api/ai/activity?${qs.toString()}`);
+                    return res.ok ? ((await res.json()) as AiActivityRow[]) : null;
+                },
+                (list) => {
+                    setRows(list);
+                    setRowsLimit(limit);
+                    setFetchedAt(new Date());
+                    setRowsFor(key);
+                },
+                {
+                    quiet,
+                    failed: (message) => {
+                        setRowsFor(key);
+                        showError(message ?? t("activity.fetchFailed"));
+                    },
+                },
+            );
+            return outcome !== "failed";
+        },
+        [all, tunnelFilter, userFilter, appFilter, limit, readActivity, showError, t]
+    );
 
     // 回傳開著的連線與紀錄都拿到了沒（重新整理鈕的勾勾）。/ Answers whether both lists arrived (the Refresh button's check).
     const refresh = useCallback(async () => {
@@ -192,8 +207,10 @@ export function useAiActivityPage(scope: ViewScope = "mine") {
         })();
         return () => {
             cancelled = true;
+            // 換了篩選：還在路上的是另一組的。/ Another filter: what is on its way is for the one before.
+            forgetActivity();
         };
-    }, [fetchSessions, fetchActivity]);
+    }, [fetchSessions, fetchActivity, forgetActivity]);
 
     // 篩選選項（隧道：看得到的，管理區 = 全站附擁有者；使用者：只有管理區）。
     // Filter options (tunnels I can see, or every tunnel with its owner in the admin section; users in the admin section).
@@ -238,14 +255,18 @@ export function useAiActivityPage(scope: ViewScope = "mine") {
     const onSessionEvent = useCallback(
         (msg: NotificationPayload) => {
             if (msg.by && msg.by !== user?.username && msg.details && allowNotification(msg, "toast")) showSuccess(msg.details);
-            fetchSessions();
-            fetchActivity();
+            void fetchSessions();
+            void fetchActivity(true);
         },
         [user?.username, showSuccess, fetchSessions, fetchActivity]
     );
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.AI_SESSION_OPENED]: onSessionEvent,
         [NOTIFICATION_ACTIONS.AI_SESSION_CLOSED]: onSessionEvent,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            void fetchSessions();
+            void fetchActivity(true);
+        },
     });
 
     const closeSession = useCallback(
@@ -254,7 +275,7 @@ export function useAiActivityPage(scope: ViewScope = "mine") {
                 const res = await apiFetch(`/api/ai/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
                 if (res.ok || res.status === 404) {
                     showSuccess(t("activity.sessionClosed", { app: s.client_name, tunnel: s.tunnel.name }));
-                    setSessions((prev) => prev.filter((x) => x.id !== s.id));
+                    sessionsChanged(() => setSessions((prev) => prev.filter((x) => x.id !== s.id)));
                 } else {
                     showError(t("activity.sessionCloseFailed"));
                 }
@@ -262,7 +283,7 @@ export function useAiActivityPage(scope: ViewScope = "mine") {
                 showError(t("activity.sessionCloseFailed"));
             }
         },
-        [showError, showSuccess, t]
+        [sessionsChanged, showError, showSuccess, t]
     );
 
     const fmt = useMemo(() => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }), [locale]);

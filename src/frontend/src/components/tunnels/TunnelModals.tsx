@@ -68,31 +68,37 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, onLeftGrou
                 tunnelId={scriptModal.tunnelId}
                 sshPort={scriptModal.sshPort}
             />
+            {/* 下面四個視窗關閉時保留是哪條通道（關閉動畫期間內容不會消失），換一條就重新掛載：在上一條按的儲存、送出晚回來，
+                也不會把那一條的帳號、名單、申請放進這一條的視窗。
+                These four keep their tunnel while closing (the content survives the close animation) and are remounted for
+                another one: a save made on the last tunnel that comes back late cannot put its accounts, people or requests
+                into this one's dialog. */}
             <ManageUsersModal
+                key={`users-${usersModal.tunnelId}`}
                 isOpen={usersModal.isOpen}
-                onClose={() => setUsersModal({ isOpen: false, tunnelId: null, readOnly: usersModal.readOnly })}
+                onClose={() => setUsersModal({ ...usersModal, isOpen: false })}
                 tunnelId={usersModal.tunnelId}
                 readOnly={usersModal.readOnly}
             />
             <ShareModal
+                key={`share-${shareModal.tunnelId}`}
                 isOpen={shareModal.isOpen}
-                onClose={() => setShareModal({ isOpen: false, tunnelId: null })}
+                onClose={() => setShareModal({ ...shareModal, isOpen: false })}
                 tunnelId={shareModal.tunnelId}
                 // 擁有者和「管理」都能改；其他人只能看。/ The owner and ADMIN change it; anyone else only looks.
                 readOnly={shareModal.tunnelId ? !tunnels.find((x) => x.id === shareModal.tunnelId)?.can_share : false}
             />
 
             <RequestAccessDialog
+                key={`request-${requestModal.tunnelId}`}
                 isOpen={requestModal.isOpen}
                 onClose={() => setRequestModal({ ...requestModal, isOpen: false })}
                 tunnelId={requestModal.tunnelId}
                 tunnelName={tunnels.find((tn) => tn.id === requestModal.tunnelId)?.host_friendly_name}
             />
 
-            {/* 關閉時保留 id / 名稱，關閉動畫期間內容不會消失；換一條隧道就重新掛載（選項與結果重來）。
-                Keep id / name while closing so the content survives the close animation; remount per tunnel. */}
             <DeleteTunnelDialog
-                key={deleteConfirm.tunnelId ?? "none"}
+                key={`delete-${deleteConfirm.tunnelId}`}
                 isOpen={deleteConfirm.isOpen}
                 tunnelId={deleteConfirm.tunnelId}
                 name={deleteConfirm.name}

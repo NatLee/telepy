@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useToast } from "@/components/ui/Toast";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useReads } from "@/hooks/useReads";
 import { coversTunnel } from "@/lib/commandRules";
 import { useI18n } from "@/lib/i18n";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
@@ -53,40 +54,54 @@ export function useCommandRulesPage(view: RulesView = "mine") {
         [router, tunnelId, tab, base],
     );
 
+    const { read: readRules, reset: forgetRules } = useReads();
     const loadRules = useCallback(async (): Promise<boolean> => {
-        try {
-            // 我的頁面選了隧道：另外問那條隧道上生效的規則（別人的也在裡面）。/ Mine + a tunnel: also the rules in force there.
-            const perTunnel = view === "mine" && tunnelId;
-            const [list, tr] = await Promise.all([apiFetch("/api/command-rules"), perTunnel ? apiFetch(`/api/reverse/server/${tunnelId}/command-rules`) : Promise.resolve(null)]);
-            if (list.ok) setData((await list.json()) as RulesList);
-            if (tr?.ok) setTunnelRules((await tr.json()) as TunnelRules);
-            else setTunnelRules(null);
-            const ok = list.ok && (tr === null || tr.ok);
-            setFailed(!ok);
-            return ok;
-        } catch {
-            setFailed(true);
-            return false;
-        }
-    }, [tunnelId, view]);
+        let ok = false;
+        await readRules(
+            async () => {
+                // 我的頁面選了隧道：另外問那條隧道上生效的規則（別人的也在裡面）。/ Mine + a tunnel: also the rules in force there.
+                const perTunnel = view === "mine" && tunnelId;
+                const [list, tr] = await Promise.all([apiFetch("/api/command-rules"), perTunnel ? apiFetch(`/api/reverse/server/${tunnelId}/command-rules`) : Promise.resolve(null)]);
+                const answer = { ok: list.ok && (tr === null || tr.ok), rules: list.ok ? ((await list.json()) as RulesList) : null, there: tr?.ok ? ((await tr.json()) as TunnelRules) : null };
+                ok = answer.ok;
+                return answer;
+            },
+            (answer) => {
+                if (answer.rules) setData(answer.rules);
+                setTunnelRules(answer.there);
+                setFailed(!answer.ok);
+            },
+            { failed: () => setFailed(true) },
+        );
+        return ok;
+    }, [tunnelId, view, readRules]);
 
+    const { read: readHistory, reset: forgetHistory } = useReads();
+    // 讀不到就留著現有的，下次通知再抓。/ A failed read keeps what is shown; read again on the next notification.
     const loadHistory = useCallback(async () => {
         if (view !== "mine") return;
-        try {
-            const res = await apiFetch(`/api/command-requests?limit=300${tunnelId ? `&tunnel_id=${tunnelId}` : ""}`);
-            if (res.ok) setHistory(((await res.json()) as { requests: CommandRequest[] }).requests);
-        } catch {
-            /* 下次通知再抓。/ Retried on the next notification. */
-        }
-    }, [tunnelId, view]);
+        await readHistory(
+            async () => {
+                const res = await apiFetch(`/api/command-requests?limit=300${tunnelId ? `&tunnel_id=${tunnelId}` : ""}`);
+                return res.ok ? ((await res.json()) as { requests: CommandRequest[] }).requests : null;
+            },
+            setHistory,
+            { quiet: true },
+        );
+    }, [tunnelId, view, readHistory]);
 
     useEffect(() => {
         const first = setTimeout(() => {
             void loadRules();
             void loadHistory();
         }, 0);
-        return () => clearTimeout(first);
-    }, [loadRules, loadHistory]);
+        return () => {
+            clearTimeout(first);
+            // 換了一條通道：還在路上的是另一條的。/ Another tunnel: what is on its way is the other one's.
+            forgetRules();
+            forgetHistory();
+        };
+    }, [loadRules, loadHistory, forgetRules, forgetHistory]);
 
     // 申請 / 決定一來就重抓紀錄（同一輪的幾則合併成一次）。/ Refetch the history on requests and decisions (coalesced).
     const refetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -96,10 +111,11 @@ export function useCommandRulesPage(view: RulesView = "mine") {
     }, [loadHistory]);
     useEffect(() => () => {
         if (refetchTimer.current) clearTimeout(refetchTimer.current);
-    }, []);
+    }, [refetchSoon]);
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.COMMAND_APPROVAL_REQUESTED]: refetchSoon,
         [NOTIFICATION_ACTIONS.COMMAND_APPROVAL_DECIDED]: refetchSoon,
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: refetchSoon,
     });
 
     /** 新增或修改；欄位錯誤回傳給表單。/ Create or change; field errors go back to the form. */

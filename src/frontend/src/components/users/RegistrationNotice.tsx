@@ -9,6 +9,7 @@
  */
 import { useToast } from "@/components/ui/Toast";
 import { reloadRegisterQueue } from "@/hooks/useRegisterQueue";
+import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -16,11 +17,16 @@ import { useNotificationHandlers } from "@/lib/websocket";
 export function RegistrationNotice() {
     const { t } = useI18n();
     const { showToast } = useToast();
+    const { user: me } = useAuth();
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.REGISTRATION_REQUESTED]: (msg) => {
             const user = String(msg.username ?? "");
             showToast(t(msg.method === "google" ? "registrations.toastGoogle" : "registrations.toast", { user }), "info");
             void reloadRegisterQueue();
+        },
+        // 等待清單只有管理員讀得到。/ Only administrators can read the waiting list.
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => {
+            if (me?.is_superuser) void reloadRegisterQueue();
         },
     });
     return null;

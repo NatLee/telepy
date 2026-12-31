@@ -53,8 +53,9 @@ export function useProxy(scope: "mine" | "all" = "mine") {
         () => ({
             [NOTIFICATION_ACTIONS.PROXY_SESSION_OPENED]: () => void loadSessions(),
             [NOTIFICATION_ACTIONS.PROXY_SESSION_CLOSED]: () => void loadSessions(),
+            [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void load(),
         }),
-        [loadSessions]
+        [load, loadSessions]
     );
     useNotificationHandlers(handlers);
 

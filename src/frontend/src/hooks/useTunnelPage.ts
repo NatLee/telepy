@@ -10,6 +10,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, readJson } from "@/lib/api";
+import { useOnlinePorts } from "@/hooks/useOnlinePorts";
+import { useReads } from "@/hooks/useReads";
+import type { Ports } from "@/lib/onlinePorts";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import type { Tunnel } from "@/types/tunnel";
@@ -35,7 +38,7 @@ const RELOAD_ON = [
     NOTIFICATION_ACTIONS.DEVICE_INSTALL_UPDATED,
 ] as const;
 
-type Fetched = { kind: "ok"; tunnel: Tunnel; online: boolean; latency: number | null } | { kind: "missing" } | { kind: "error" };
+type Fetched = { kind: "ok"; tunnel: Tunnel; ports: Ports; latency: number | null } | { kind: "missing" } | { kind: "error" };
 
 /** 讀列表、挑出這一條（不碰 React 狀態）。/ Read the list and pick this tunnel (no React state). */
 async function fetchTunnel(id: number): Promise<Fetched> {
@@ -46,7 +49,7 @@ async function fetchTunnel(id: number): Promise<Fetched> {
         const found = (data.tunnels ?? []).find((t) => t.id === id);
         if (!found) return { kind: "missing" };
         const rtt = data.latency?.[String(found.reverse_port)];
-        return { kind: "ok", tunnel: found, online: data.ports?.[String(found.reverse_port)] === true, latency: typeof rtt === "number" ? rtt : null };
+        return { kind: "ok", tunnel: found, ports: data.ports ?? {}, latency: typeof rtt === "number" ? rtt : null };
     } catch {
         return { kind: "error" };
     }
@@ -57,51 +60,54 @@ export function useTunnelPage(id: number | null) {
     const [state, setState] = useState<TunnelPageState>("loading");
     // 讀到的是哪條：換了 id 就先當作載入中，不必在 effect 裡清空。/ Which id was loaded: another id reads as loading.
     const [loadedId, setLoadedId] = useState<number | null>(null);
-    const [online, setOnline] = useState(false);
+    const { ports, asking } = useOnlinePorts();
     const [latency, setLatency] = useState<number | null>(null);
     const portRef = useRef<number | null>(null);
 
-    // 讀到結果後才 setState（在 await 之後），effect 本身不直接改狀態。/ State changes only after the await.
-    const apply = useCallback(
-        (r: Fetched) => {
-            if (r.kind === "error") {
-                setState((s) => (s === "ok" ? s : "error"));
-                return;
-            }
-            setLoadedId(id);
-            if (r.kind === "missing") {
-                setTunnel(null);
-                setState("missing");
-                return;
-            }
-            portRef.current = r.tunnel.reverse_port;
-            setTunnel(r.tunnel);
-            setOnline(r.online);
-            setLatency(r.latency);
-            setState("ok");
+    const { read, changed, reset } = useReads();
+    // 畫面上的那一份說的是什麼。/ What the answer on screen said.
+    const onScreen = useRef<Fetched["kind"]>("error");
+    const fetchPage = useCallback(
+        async (quiet: boolean): Promise<Fetched["kind"]> => {
+            if (!id) return "missing";
+            const online = asking();
+            let kind: Fetched["kind"] = "error";
+            const outcome = await read(
+                async () => {
+                    const r = await fetchTunnel(id);
+                    kind = r.kind;
+                    return r.kind === "error" ? null : r;
+                },
+                (r) => {
+                    onScreen.current = r.kind;
+                    setLoadedId(id);
+                    if (r.kind === "missing") {
+                        setTunnel(null);
+                        setState("missing");
+                        return;
+                    }
+                    portRef.current = r.tunnel.reverse_port;
+                    setTunnel(r.tunnel);
+                    online(r.ports);
+                    setLatency(r.latency);
+                    setState("ok");
+                },
+                { quiet, failed: () => setState((s) => (s === "ok" ? s : "error")) },
+            );
+            // 有更新的答案在畫面上：這一次說的不算了。/ A newer answer is on screen: what this one says no longer counts.
+            return outcome === "overtaken" ? onScreen.current : kind;
         },
-        [id],
+        [id, read, asking],
     );
-
     /** 重讀，並說讀到了什麼（`error` 時畫面照舊）。/ Read again and say what came back (on `error` the page stays as it was). */
-    const load = useCallback(async (): Promise<Fetched["kind"]> => {
-        if (!id) return "missing";
-        const r = await fetchTunnel(id);
-        apply(r);
-        return r.kind;
-    }, [id, apply]);
+    const load = useCallback(() => fetchPage(true), [fetchPage]);
 
     useEffect(() => {
         if (!id) return;
-        let cancelled = false;
-        (async () => {
-            const r = await fetchTunnel(id);
-            if (!cancelled) apply(r);
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, [id, apply]);
+        void fetchPage(false);
+        // 換了一條通道：還在路上的是另一條的。/ Another tunnel: what is on its way is the other one's.
+        return reset;
+    }, [id, fetchPage, reset]);
 
     // 連續的通知合併成一次重抓。/ Bursts coalesce into one refetch.
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -114,31 +120,26 @@ export function useTunnelPage(id: number | null) {
     }, [load]);
     useEffect(() => () => {
         if (timer.current) clearTimeout(timer.current);
-    }, []);
+    }, [reloadSoon]);
 
     const handlers: Record<string, (msg: Record<string, unknown>) => void> = {
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS_DATA]: (msg) => {
-            if (Array.isArray(msg.data) && portRef.current !== null) setOnline(msg.data.map(String).includes(String(portRef.current)));
-        },
+        [NOTIFICATION_ACTIONS.NOTICES_MISSED]: () => void load(),
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg) => {
-            if (msg.port !== undefined && String(msg.port) === String(portRef.current)) {
-                setOnline(msg.status === "connected");
-                reloadSoon();
-            }
+            if (String(msg.port) === String(portRef.current)) reloadSoon();
         },
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_LATENCY]: (msg) => {
             const map = msg.latency as Record<string, number> | undefined;
             const rtt = map && portRef.current !== null ? map[String(portRef.current)] : undefined;
-            if (typeof rtt === "number") setLatency(rtt);
+            if (typeof rtt === "number") changed(() => setLatency(rtt));
         },
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_HEALTH]: (msg) => {
             const health = msg.health;
-            if (msg.tunnel_id === id && (health === "online" || health === "degraded" || health === "offline")) setTunnel((t) => (t ? { ...t, health } : t));
+            if (msg.tunnel_id === id && (health === "online" || health === "degraded" || health === "offline")) changed(() => setTunnel((t) => (t ? { ...t, health } : t)));
         },
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_PRESENCE]: (msg) => {
             if (msg.tunnel_id !== id || typeof msg.count !== "number") return;
             const count = msg.count;
-            setTunnel((t) => (t ? { ...t, presence: { count, sessions: t.presence?.sessions ?? null } } : t));
+            changed(() => setTunnel((t) => (t ? { ...t, presence: { count, sessions: t.presence?.sessions ?? null } } : t)));
             reloadSoon();
         },
     };
@@ -149,6 +150,7 @@ export function useTunnelPage(id: number | null) {
     }
     useNotificationHandlers(handlers);
 
+    const online = tunnel !== null && ports[String(tunnel.reverse_port)] === true;
     const current = loadedId === id;
     return { tunnel: current ? tunnel : null, state: current ? state : !id ? "missing" : state === "error" ? "error" : "loading", online, latency, reload: load };
 }

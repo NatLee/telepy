@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::alerts::{Alert, Alerts, Condition};
-use super::ports::{transitions, Debouncer, LatencyThrottle};
+use super::ports::{back_as_before, transitions, Debouncer, LatencyThrottle};
 use crate::db::{self, tunnels::Tunnel};
 use crate::presence;
 use crate::state::AppState;
@@ -27,6 +27,8 @@ pub struct Runner {
     alerts: HashMap<i64, Alerts>,
     /// 每個開著推播的人自己的計時（用他自己選的延遲）。/ Alert timers per person with push on (their own delay).
     push_alerts: HashMap<i64, Alerts>,
+    /// 連上或斷開過、還沒定案的 port（`ports::back_as_before`）。/ Ports that came or went and are not decided yet.
+    moved: BTreeSet<i64>,
 }
 
 /// 把到期 / 結束的狀態告警送給一個 webhook（它有訂的才送）。/ Send status alerts to one webhook (subscribed ones only).
@@ -122,6 +124,7 @@ async fn audiences(state: &AppState, tunnels: &[Tunnel]) -> sqlx::Result<HashMap
 }
 
 pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
+    runner.moved.extend(state.status.take_moved().into_iter().map(i64::from));
     let raw = state.status.ports_status(&state.db).await?;
     let tunnels = db::tunnels::all(&state.db).await?;
     let audience = audiences(state, &tunnels).await?;
@@ -218,25 +221,41 @@ pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
 
     let previous = state.status.committed_ports();
     let now = runner.debouncer.apply(&raw, &previous);
-    if now == previous {
+    let changed = now != previous;
+    // 斷了一下又回來（或連上一下又斷）不通知，但頁面讀的是當下的狀態，剛好在那時讀的那一頁記錯了：回到原樣時把清單再送一次。
+    // A short drop (or a moment online) is not announced, but pages read the state of the moment, so one that read right
+    // then has it wrong: once things are as they were, the list goes out again.
+    let back = back_as_before(&mut runner.moved, &raw, &previous, &now);
+    if !changed && back.is_empty() {
         return Ok(());
     }
 
-    // 個人化狀態快照：只含該使用者看得到、且目前 online 的 port。
+    // 個人化狀態快照：該使用者看得到、且目前 online 的 port。變了：有在線裝置的人都送；回到原樣：看得到那個 port 的人才送，
+    // 空的也送。/ Each person's own list: the ports they see that are online. On a change it goes to everybody with one
+    // online; for a port back as before to whoever sees that port, even when their list is empty.
     let mut user_ports: HashMap<i64, BTreeSet<i64>> = HashMap::new();
+    let mut told: HashSet<i64> = HashSet::new();
     for t in &tunnels {
-        if now.get(&t.reverse_port).copied().unwrap_or(false) {
-            for uid in audience.get(&t.id).into_iter().flatten() {
-                user_ports.entry(*uid).or_default().insert(t.reverse_port);
+        let online = now.get(&t.reverse_port).copied().unwrap_or(false);
+        for uid in viewers(t.id) {
+            let ports = user_ports.entry(*uid).or_default();
+            if online {
+                ports.insert(t.reverse_port);
+            }
+            if (changed && online) || back.contains(&t.reverse_port) {
+                told.insert(*uid);
             }
         }
     }
-    for (uid, ports) in user_ports {
-        state.hub.notify_user(uid, &json!({
+    for (uid, ports) in user_ports.iter().filter(|(uid, _)| told.contains(uid)) {
+        state.hub.notify_user(*uid, &json!({
             "action": "UPDATE-TUNNEL-STATUS-DATA",
             "data": ports.iter().collect::<Vec<_>>(),
             "details": "Reverse server status have been updated",
         }));
+    }
+    if !changed {
+        return Ok(());
     }
 
     let tr = transitions(&previous, &now);
