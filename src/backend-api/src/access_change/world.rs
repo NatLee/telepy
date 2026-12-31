@@ -212,8 +212,22 @@ impl World {
     /// What a group share really gives, from now on: what it promises ([`World::promised`]) while it counts, and nothing while it is paused or once it is over.
     pub(super) fn gives(&self, share: i64) -> Timeline {
         let Some(s) = self.shares.get(&share) else { return Timeline::nothing() };
-        let seen = self.over_time(s.tunnel, |t| if t.given_by_groups().0.contains(&share) { s.row().access(t.tunnel) } else { Access::none() });
+        let seen = self.over_time(s.tunnel, |t| if t.given_by_groups().0.iter().any(|r| r.id == share) { s.row().access(t.tunnel) } else { Access::none() });
         Timeline::build(&self.now, &seen.keys().cloned().collect(), |at| seen.get(at).cloned().unwrap_or_else(Access::none))
+    }
+
+    /// 每個人經由哪些群組進得來，從現在起的任何一刻。給得比別的少的、給得一樣的、他有自己的分享所以現在用不到的，都在：要把他擋在外面，每一個都得處理。
+    /// Through which groups each person gets onto a tunnel, at any moment from now on. One that gives less than another, or just the same, is among them, and so is one they
+    /// don't go by because they have a share of their own: to keep them out, each has to be dealt with.
+    pub fn groups_letting_in(&self, tunnel: i64) -> BTreeMap<i64, BTreeSet<i64>> {
+        let given = |t: &OnTunnel| t.given_by_groups().0.iter().filter_map(|r| Some((t.shares.get(&r.id)?.group, r.reaches().collect::<Vec<_>>()))).collect::<Vec<_>>();
+        let mut all: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        for (group, people) in self.over_time(tunnel, given).into_values().flatten() {
+            for person in people {
+                all.entry(person).or_default().insert(group);
+            }
+        }
+        all
     }
 
     /// 這個人的名字；不認得的寫編號。/ This person's name; the id for someone unknown.
@@ -231,7 +245,7 @@ impl World {
         let mut active = BTreeSet::new();
         for mut t in self.tunnels.keys().filter_map(|id| self.on(*id)) {
             t.settle_until(&self.now);
-            active.extend(t.given_by_groups().0);
+            active.extend(t.given_by_groups().0.iter().map(|r| r.id));
         }
         active
     }
@@ -358,7 +372,7 @@ impl OnTunnel<'_> {
     /// maker manages the tunnel; a raise to ADMIN makes them manage it too, but only while the row it sits on stands.
     /// So it starts with no raise counting and adds them round by round until nothing changes: two people can't keep each
     /// other in through each other's groups.
-    fn given_by_groups(&self) -> (BTreeSet<i64>, BTreeMap<i64, Want>) {
+    fn given_by_groups(&self) -> (Vec<Rule>, BTreeMap<i64, Want>) {
         let candidates: Vec<Candidate> = self.shares.iter().filter_map(|(id, s)| self.candidate(*id, s)).collect();
         let direct = self.rows.iter().filter(|(_, r)| r.group_share.is_none()).map(|(p, r)| ((self.id, *p), r.level_now())).collect();
         let mut held = Held { direct, raised: HashMap::new() };
@@ -368,7 +382,7 @@ impl OnTunnel<'_> {
             let standing = self.rows.iter().filter(|(p, r)| r.group_share.is_some() && wants.contains_key(p));
             let raised: HashMap<(i64, i64), Permission> = standing.filter_map(|(p, r)| Some(((self.id, *p), r.raise.as_ref()?.level))).collect();
             if raised == held.raised {
-                return (rules.iter().map(|r| r.id).collect(), wants);
+                return (rules, wants);
             }
             held.raised = raised;
         }

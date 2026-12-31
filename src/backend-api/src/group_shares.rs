@@ -33,6 +33,14 @@ pub struct Rule {
     pub members: Vec<i64>,
 }
 
+impl Rule {
+    /// 它給得到的人。主人不需要；分享的人也不從自己的群組分享拿到（不然他被收回 ADMIN 後還留著）。
+    /// Whom it gives anything. The owner needs none; the sharer gets nothing from their own group share (else they'd keep it after losing ADMIN).
+    pub fn reaches(&self) -> impl Iterator<Item = i64> + '_ {
+        self.members.iter().copied().filter(|person| *person != self.owner_id && *person != self.shared_by)
+    }
+}
+
 /// 一位成員在一條通道上該有的分享（他的每個群組合起來）。/ What a member should hold on a tunnel (all their groups merged).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Want {
@@ -51,12 +59,7 @@ pub fn wants(rules: &[Rule]) -> BTreeMap<(i64, i64), Want> {
     let mut sorted: Vec<&Rule> = rules.iter().collect();
     sorted.sort_by_key(|r| r.id);
     for r in sorted {
-        for &u in &r.members {
-            // 主人不需要；分享的人也不從自己的群組分享拿到（不然他被收回 ADMIN 後還留著）。
-            // The owner needs none; the sharer gets nothing from their own group share (else they'd keep it after losing ADMIN).
-            if u == r.owner_id || u == r.shared_by {
-                continue;
-            }
+        for u in r.reaches() {
             match out.get_mut(&(r.tunnel_id, u)) {
                 None => {
                     out.insert(

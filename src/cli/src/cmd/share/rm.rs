@@ -1087,18 +1087,21 @@ mod tests {
         };
         let mut heidi = person(9, "heidi", "admin", vec![], through(31, 12, "ops"));
         heidi["ahead"] = json!([{ "from": noon, "held": night }]);
-        let shares = vec![paused(32, 13, "day", "carol"), paused(34, 15, "night", "dave"), share(31, 12, "ops", "admin", None, &["heidi"])];
+        let shares = vec![paused(32, 13, "day", "carol"), paused(34, 15, "night", "dave"), paused(35, 16, "dawn", "gina"), share(31, 12, "ops", "admin", None, &["heidi"])];
         let on = tunnel("online", false, vec![person(6, "erin", "view", vec![], json!({ "without_own": night })), heidi], shares);
         let tunnels = [on.device.tunnel.clone()];
         let spot = |who: &'static str| Spot { tunnels: &tunnels, on: &on, who: on.people.find(who).unwrap(), typed: (Some("nas"), Some(who)) };
         let step = |from: Option<&str>, after: &Value| json!({ "from": from, "before": view, "after": after, "more": false });
         let mut entry = moves("erin", true, view.clone(), Value::Null);
         entry["steps"] = json!([step(None, &Value::Null), step(Some(noon), &day), step(Some(two), &Value::Null), step(Some(three), &night)]);
+        // dawn 之後也讓人進來，只是給得比別的少：每一刻都不會寫它，伺服器另外說。/ dawn lets them in later as well, and gives less than another: no moment names it, the server tells it apart.
+        entry["via_groups"] = json!([{ "id": 16, "name": "dawn" }, { "id": 13, "name": "day" }, { "id": 15, "name": "night" }]);
         let told = told(vec![entry], json!([]));
         let way_out = lines(&[
-            "To keep erin out, take them out of group:day (carol can do that), group:night (dave can do that).",
+            "To keep erin out, take them out of group:day (carol can do that), group:night (dave can do that), group:dawn (gina can do that).",
             "Or stop sharing nas with the whole group: telepy share rm nas group:day",
             "Or stop sharing nas with the whole group: telepy share rm nas group:night",
+            "Or stop sharing nas with the whole group: telepy share rm nas group:dawn",
         ]);
         let asked = [
             format!("erin (erin@example.com) is in group:day as well. Without settings of their own they are out for now, and get into nas again from {} on, with what the group gives (view, pi, until {}):", at(noon), at(two)),

@@ -236,7 +236,7 @@ test("whose share ends goes by a group at once, or from some moment on, or by no
         b && [
             `${access(b.now)}${lasts(b.now)} → ${b.then.group}: ${access(b.then)}${b.then.more ? ", more" : ""}${b.then.from ? ` from ${clock(b.then.from)}` : ""}${lasts(b.then)}`,
             ...b.later.map((m) => `${m.group ?? "-"}: ${moved(m)}`),
-            `${b.more ? "gives" : "takes"}${b.others.length > 0 ? `, also through ${b.others.join(" ")}` : ""}`,
+            `${b.more ? "gives" : "takes"}${b.groups.length > 1 ? `, also through ${b.groups.slice(1).map((g) => g.name).join(" ")}` : ""}`,
         ];
     const cases: [string, At[], string[] | null][] = [
         ["nothing is left", [[null, own, null]], null],
@@ -266,12 +266,32 @@ test("whose share ends goes by a group at once, or from some moment on, or by no
     for (const [what, steps, want] of cases) assert.deepEqual(told(back(steps)), want, what);
     const after = { permission: "admin", everyAccount: true, accounts: [], group: "ops", groupId: 7, owner: "dave", expiresAt: null, more: true, from: null };
     const now = { permission: "view", everyAccount: false, accounts: ["pi"], until: EVENING, turns: true };
-    assert.deepEqual(back([[null, own, by("ops", "admin", []), true], [EVENING, by("ops", "admin", []), by("ops", "admin", [])]]), { now, then: { ...after, until: null, turns: false }, later: [], others: [], more: true });
+    assert.deepEqual(back([[null, own, by("ops", "admin", []), true], [EVENING, by("ops", "admin", []), by("ops", "admin", [])]]), { now, then: { ...after, until: null, turns: false }, later: [], groups: [{ id: 7, name: "ops", owner: "dave" }], more: true });
     // 只說得出兩刻的時候也一樣。/ The same where only two moments are told.
     assert.deepEqual(told(back([], { steps: null, more: true, before: own, after: null, later: { from: NOON, before: null, after: by("ops", "admin", []) }, until: null })), cases[5][2]);
     // 沒有列出每一刻的，群組給的到什麼時候寫在那一份裡。/ Where the moments aren't listed, until when the group gives it is written on what it gives.
     assert.deepEqual(told(back([], { steps: null, more: false, before: own, after: until(EVENING, by("ops", "view", [])), later: null, until: null })), ["View, account pi → ops: View, no accounts ends 10:40", "takes"]);
     assert.equal(goesBackTo(looked([dave(by("ops", "admin", []))]), 99), null, "somebody else");
+});
+
+test("keeping somebody out takes every group that lets them in: each is told once, the one they go by first", () => {
+    const by = (group: string, level: string) => held(level, ["pi"], group);
+    const said = (name: string, owner: string | null) => ({ id: ["night", "ops", "day", "leads"].indexOf(name) + 6, name, members: 2, personal: owner !== null, owner });
+    const [night, ops, day, leads] = [said("night", null), said("ops", "dave"), said("day", "frank"), said("leads", "dave")];
+    const once: At[] = [[null, held("admin"), by("ops", "edit")]];
+    const twice: At[] = [...once, [NOON, held("admin"), by("leads", "view")]];
+    const cases: [string, At[], unknown, string[]][] = [
+        ["only the one they go by", once, [ops], ["ops of dave"]],
+        ["one that gives less is among them", once, [day, night, ops], ["ops of dave", "day of frank", "night"]],
+        ["the moments name some of them as well", twice, [leads, night, ops], ["ops of dave", "leads of dave", "night"]],
+        ["what can't be read is left out", once, [null, 3, { id: "x", name: "x" }, { id: 4 }, night], ["ops of dave", "night"]],
+        // 伺服器沒說的話，就是每一刻寫著的那幾個。/ Where the server doesn't tell, those the moments name.
+        ["not told", twice, null, ["ops of dave", "leads of dave"]],
+    ];
+    for (const [what, moments, via_groups, want] of cases) {
+        const back = goesBackTo(looked([entry(5, "erin", moments, { named: true, via_groups })]), 5)!;
+        assert.deepEqual(back.groups.map((g) => (g.owner === null ? g.name : `${g.name} of ${g.owner}`)), want, what);
+    }
 });
 
 test("an answer that is not a list of who changes is none", () => {
